@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -15,10 +16,12 @@ import (
 // fakeOrca answers worker-start and send the way the Orca CLI's --json
 // envelope does, and records each call.
 type fakeOrca struct {
-	mu     sync.Mutex
-	starts [][]string
-	sends  [][]string
-	dirs   []string
+	mu      sync.Mutex
+	folder  bool // the caller is a folder workspace: a start without --repo is refused
+	refused int
+	starts  [][]string
+	sends   [][]string
+	dirs    []string
 }
 
 func newFakeOrca(t *testing.T) *fakeOrca {
@@ -37,6 +40,12 @@ func (fo *fakeOrca) run(_ context.Context, dir string, args ...string) ([]byte, 
 	}
 	switch strings.Join(args[:2], " ") {
 	case "orchestration worker-start":
+		if fo.folder && flag(args, "--repo") == "" {
+			fo.refused++
+			b, _ := json.Marshal(map[string]any{"ok": false, "error": map[string]string{"code": "invalid_argument",
+				"message": "A worker started from a folder workspace needs --repo to create a worktree."}})
+			return b, nil
+		}
 		fo.starts = append(fo.starts, args)
 		n := itoa(len(fo.starts))
 		return reply(map[string]any{"dispatchId": "ctx_" + n, "taskId": "task_" + n, "state": "ready",
@@ -205,5 +214,109 @@ func TestDispatchOrca_DryRunRestartAndOneBackend(t *testing.T) {
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, ItemsDir, i1, OrcaBriefFile)); err != nil || !strings.Contains(string(b), "item "+i1) {
 		t.Fatalf("the brief is kept beside the item's attempts: %v", err)
+	}
+}
+
+// gitCheckout makes a Git checkout whose origin is the feature's repository
+// (github.com/org/app) and returns its path.
+func gitCheckout(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	if r, err := filepath.EvalSymlinks(d); err == nil {
+		d = r
+	}
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"remote", "add", "origin", "https://github.com/org/app.git"}} {
+		cmd := exec.Command("git", append([]string{"-C", d}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+	return d
+}
+
+// From a bot's chat (a folder workspace) Orca refuses new-child without
+// --repo: the dispatch names the checkout it runs in, the feature's
+// repository, and the worker starts.  From elsewhere there is no checkout
+// to name, and the refusal says where to run the dispatch.
+func TestDispatchOrca_FromAFolderWorkspace(t *testing.T) {
+	newFakeMultica(t)
+	fo := newFakeOrca(t)
+	fo.folder = true
+	dir, _ := newFeature(t)
+	i1, _ := AddItem(dir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := DispatchOrca(dir, OrcaDispatchOptions{Dir: t.TempDir()})
+	if err == nil || !strings.Contains(err.Error(), "inside a checkout of github.com/org/app") || len(fo.starts) != 0 {
+		t.Fatalf("outside the repository the refusal must say where to run: %v", err)
+	}
+
+	co := gitCheckout(t)
+	if _, err := DispatchOrca(dir, OrcaDispatchOptions{Dir: co}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	a := fo.startedFor(f, i1)
+	if a == nil || flag(a, "--repo") != "path:"+co || flag(a, "--worktree") != "new-child" || f.Orca.Items[i1].Dispatch != "ctx_1" {
+		t.Fatalf("i1 starts with --repo path:%s: %q, %+v", co, fo.starts, f.Orca)
+	}
+}
+
+// An item whose worker was started by hand has a pull request but no Orca
+// link.  The dispatch adopts it: its merge is recorded, so its dependent
+// starts on the base instead of its merged branch; an item stacked on it
+// is linked with that base item; and with no worker to message, the
+// restack is left to the user.
+func TestDispatchOrca_AdoptsAHandStartedItem(t *testing.T) {
+	fm := newFakeMultica(t)
+	fo := newFakeOrca(t)
+	dir, _ := newFeature(t)
+	i1, _ := AddItem(dir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	i2, _ := AddItem(dir, ItemSpec{Title: ptr("two"), Type: ptr("build"), DependsOn: &[]string{i1}})
+	i3, _ := AddItem(dir, ItemSpec{Title: ptr("three"), Type: ptr("build"), DependsOn: &[]string{i1}})
+	i4, _ := AddItem(dir, ItemSpec{Title: ptr("four"), Type: ptr("build"), DependsOn: &[]string{i3}})
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+	opts := OrcaDispatchOptions{Dir: "/coord"}
+
+	// i1 and i3 were started by hand; i3 stacked on i1's branch.
+	writeAttempt(t, dir, i1, 1, "complete", "done", "gate")
+	u1 := writePR(t, dir, i1, 1, "b1", "main")
+	writeAttempt(t, dir, i3, 1, "complete", "done", "gate")
+	writePR(t, dir, i3, 1, "b3", "b1")
+	fm.prStates[u1] = "MERGED"
+
+	acts, err := DispatchOrca(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	o1, o3 := f.Orca.Items[i1], f.Orca.Items[i3]
+	if o1 == nil || o1.Dispatch != "" || o1.Base != "main" || o1.Merged == nil || o1.Merged.SHA != "abc123merge" {
+		t.Fatalf("i1 is adopted with its merge recorded: %+v\n%s", o1, actionText(acts))
+	}
+	if o3 == nil || o3.Base != "b1" || o3.BaseItem != i1 {
+		t.Fatalf("i3 is adopted stacked on i1: %+v", o3)
+	}
+	if a := fo.startedFor(f, i2); a == nil || flag(a, "--base-branch") != "main" {
+		t.Fatalf("i2 starts on main once i1 merged: %q\n%s", fo.starts, actionText(acts))
+	}
+	if fo.startedFor(f, i1) != nil || fo.startedFor(f, i3) != nil {
+		t.Fatalf("an adopted item is not started again: %q", fo.starts)
+	}
+	text := actionText(acts)
+	if !strings.Contains(text, i1+": adopted") || !strings.Contains(text, i3+": "+i1+" merged: restack this item onto main") || len(fo.sends) != 0 {
+		t.Fatalf("the adoption and the restack left to the user are reported, nothing sent: %q\n%s", fo.sends, text)
+	}
+
+	if acts, err := DispatchOrca(dir, opts); err != nil || strings.Contains(actionText(acts), "adopted") {
+		t.Fatalf("an item is adopted once: %v\n%s", err, actionText(acts))
+	}
+	if a := fo.startedFor(f, i4); a == nil || flag(a, "--base-branch") != "b3" || f.Orca.Items[i4].BaseItem != i3 {
+		t.Fatalf("i4 stacks on the adopted i3: %q", fo.starts)
 	}
 }

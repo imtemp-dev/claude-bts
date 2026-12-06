@@ -209,6 +209,7 @@ func TestPublishAndDispatch(t *testing.T) {
 	c1, c2, c3 := fm.byItem(i1), fm.byItem(i2), fm.byItem(i3)
 	if c1 == nil || c2 == nil || c3 == nil {
 		t.Fatalf("every confirmed item gets a sub-issue: %v", acts)
+		return // staticcheck (SA5011) does not see that Fatalf stops here
 	}
 	if c1.Status != "todo" || c3.Status != "todo" || c2.Status != "backlog" {
 		t.Fatalf("ready items start, i2 waits: %s %s %s", c1.Status, c2.Status, c3.Status)

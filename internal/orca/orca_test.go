@@ -3,6 +3,9 @@ package orca
 import (
 	"context"
 	"errors"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"testing"
 )
@@ -122,5 +125,95 @@ func TestInOrca(t *testing.T) {
 				t.Errorf("InOrcaTerminal() = %t, want %t", got, c.inTerm)
 			}
 		})
+	}
+}
+
+// A caller in a folder workspace (a bot's chat) is refused without --repo:
+// the start is repeated once with the repo selector.  A caller in a Git
+// worktree starts as before, without --repo.
+func TestWorkerStart_RepoOnlyWhenOrcaAsks(t *testing.T) {
+	ok := `{"ok":true,"result":{"dispatchId":"ctx_1","taskId":"task_1","runId":"run_1","state":"ready"}}`
+	refused := `{"ok":false,"error":{"code":"invalid_argument","message":"A worker started from a folder workspace needs --repo to create a worktree."}}`
+	spec := WorkerSpec{SpecFile: "/b.md", Name: "f-001-i2", Agent: "claude", Repo: "path:/src/app"}
+
+	var calls [][]string
+	var replies []string
+	seq := func(rs ...string) {
+		calls, replies = nil, rs
+		t.Cleanup(SetRunner(func(_ context.Context, _ string, args ...string) ([]byte, error) {
+			calls = append(calls, args)
+			r := replies[0]
+			replies = replies[1:]
+			return []byte(r), nil
+		}))
+	}
+	seq(refused, ok)
+	w, err := WorkerStart(context.Background(), "/p", spec)
+	if err != nil || w.Dispatch != "ctx_1" {
+		t.Fatalf("WorkerStart = %+v, %v", w, err)
+	}
+	if len(calls) != 2 || contains(calls[0], "--repo") || !reflect.DeepEqual(calls[1][len(calls[1])-3:], []string{"--repo", "path:/src/app", "--json"}) {
+		t.Errorf("calls %q", calls)
+	}
+
+	args := fake(t, ok)
+	if _, err := WorkerStart(context.Background(), "/p", spec); err != nil || contains(*args, "--repo") {
+		t.Errorf("a start Orca takes must not pass --repo: %q, %v", *args, err)
+	}
+
+	// Another refusal is not retried, and without a selector there is
+	// nothing to retry with.
+	other := `{"ok":false,"error":{"code":"invalid_argument","message":"unknown agent"}}`
+	seq(other, ok)
+	if _, err := WorkerStart(context.Background(), "/p", spec); err == nil || len(calls) != 1 {
+		t.Errorf("another refusal: %v after %d calls", err, len(calls))
+	}
+	seq(refused, ok)
+	spec.Repo = ""
+	var oe *Error
+	if _, err := WorkerStart(context.Background(), "/p", spec); !errors.As(err, &oe) || len(calls) != 1 {
+		t.Errorf("no selector: %v after %d calls", err, len(calls))
+	}
+}
+
+func contains(args []string, s string) bool {
+	for _, a := range args {
+		if a == s {
+			return true
+		}
+	}
+	return false
+}
+
+// The selector names the main checkout, from the checkout or any linked
+// worktree of it; outside a repository there is none.
+func TestRepoSelector(t *testing.T) {
+	main := t.TempDir()
+	if r, err := filepath.EvalSymlinks(main); err == nil {
+		main = r
+	}
+	git := func(dir string, args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %q: %v: %s", args, err, out)
+		}
+	}
+	git(main, "init", "-q", "-b", "main")
+	git(main, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "--allow-empty", "-m", "c")
+	sub := filepath.Join(main, "sub")
+	if err := os.Mkdir(sub, 0755); err != nil {
+		t.Fatal(err)
+	}
+	wt := filepath.Join(t.TempDir(), "wt")
+	git(main, "worktree", "add", "-q", wt)
+	for _, dir := range []string{main, sub, wt} {
+		if got := RepoSelector(dir); got != "path:"+main {
+			t.Errorf("RepoSelector(%s) = %q, want path:%s", dir, got, main)
+		}
+	}
+	if got := RepoSelector(t.TempDir()); got != "" {
+		t.Errorf("outside a repository: %q", got)
 	}
 }

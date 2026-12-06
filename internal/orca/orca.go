@@ -201,6 +201,12 @@ type WorkerSpec struct {
 	Agent    string
 	Model    string // "" for the person's own settings
 	Run      string // the Run to join; "" makes Orca bind a new one to the caller
+	// Repo is the Orca repo selector (path:<checkout>) of the repository
+	// the child worktree belongs to.  It is passed only when Orca refuses
+	// the start without it: a caller in a folder workspace (a bot's chat)
+	// has no Git worktree for new-child to nest under, while a caller in a
+	// Git worktree keeps the start Orca derives from that worktree.
+	Repo string
 }
 
 // Worker is what worker-start reported.
@@ -234,6 +240,9 @@ func WorkerStart(ctx context.Context, dir string, w WorkerSpec) (*Worker, error)
 		args = append(args, "--run", w.Run)
 	}
 	res, err := call(ctx, dir, args...)
+	if err != nil && w.Repo != "" && needsRepo(err) {
+		res, err = call(ctx, dir, append(args, "--repo", w.Repo)...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -285,6 +294,29 @@ func WorkerStart(ctx context.Context, dir string, w WorkerSpec) (*Worker, error)
 		return out, fmt.Errorf("orca worker %s failed at %s: %s", r.DispatchID, r.FailedStage, r.LastError)
 	}
 	return out, nil
+}
+
+// needsRepo reports whether Orca refused a worker start because the caller
+// is a folder workspace and the new worktree needs --repo.  The refusal
+// comes before Orca creates anything, so the start can be repeated with it.
+func needsRepo(err error) bool {
+	var e *Error
+	return errors.As(err, &e) && e.Code == "invalid_argument" && strings.Contains(e.Message, "--repo")
+}
+
+// RepoSelector is the Orca repo selector for the Git repository holding
+// dir: path:<its main checkout>, the path `orca repo list` registers.  It
+// is "" outside a Git repository or for a bare one.
+func RepoSelector(dir string) string {
+	out, err := exec.Command("git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir").Output()
+	if err != nil {
+		return ""
+	}
+	common := filepath.Clean(strings.TrimSpace(string(out)))
+	if filepath.Base(common) != ".git" {
+		return "" // bare, or a separate git dir: no checkout to name
+	}
+	return "path:" + filepath.Dir(common)
 }
 
 // Send mails a message to one worker (dispatch id).  A working worker gets
