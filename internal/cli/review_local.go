@@ -126,9 +126,10 @@ func printLinks(l pages.Links) {
 }
 
 // openInBrowser shows the page: in Orca's own browser beside the terminal
-// when the session runs in Orca, otherwise in the system browser.
+// when the session runs in an Orca terminal, otherwise in the system
+// browser.
 func openInBrowser(root, link string) {
-	if orca.InOrca() {
+	if orca.InOrcaTerminal() {
 		dir := root
 		if dir == "" {
 			dir, _ = os.Getwd()

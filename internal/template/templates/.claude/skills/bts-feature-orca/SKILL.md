@@ -2,7 +2,7 @@
 name: bts-feature-orca
 description: >
   Coordinate a confirmed bts feature whose items run as Orca workers: from
-  your own Claude session in an Orca terminal, start the ready items (each a
+  a Claude session Orca runs (a terminal, or a bot's chat), start the ready items (each a
   recipe in its own child worktree), answer the workers' questions and
   confirmations, start what their finished work unblocks, and hand restacks
   to them after merges.  Use when the user wants a feature run on Orca.
@@ -23,8 +23,9 @@ ready or merge a pull request: ready and merge are the user's.
 
 ## Before the first dispatch
 
-1. `bts orca status` must say this session runs in an Orca terminal.  If it
-   does not, tell the user to open this session in Orca and stop: Orca wakes
+1. `bts orca status` must say this session runs in an Orca terminal or in
+   an Orca session without a terminal (a bot's chat).  If it says outside
+   Orca, tell the user to open this session in Orca and stop: Orca wakes
    only the session that started the workers.
 2. `bts feature status <feature>`: the feature is confirmed.  If it has no
    confirmed plan, settle it with the user first: `bts feature create`,
@@ -43,8 +44,8 @@ ready or merge a pull request: ready and merge are the user's.
 
 ## When Orca wakes you
 
-Run the `check` command the wake names and handle the whole batch, then end
-your turn.  Reply to a question with
+In a terminal, run the `check` command the wake names; in a chat, each
+message arrives whole.  Handle the whole batch, then end your turn.  Reply to a question with
 `orca orchestration reply --id <message id> --body "..."`.
 
 - **A scope or spec to confirm.**  Compare it with the feature's confirmed

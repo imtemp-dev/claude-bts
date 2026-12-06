@@ -302,7 +302,7 @@ func dispatchOrca(cmd *cobra.Command, fid, dir string) ([]feature.Action, error)
 		return actions, err
 	}
 	if !opts.DryRun && !orca.InOrca() {
-		return nil, errors.New("run this from your Claude session in an Orca terminal: Orca binds the workers to the session that " +
+		return nil, errors.New("run this from a Claude session Orca runs (an Orca terminal or a bot's chat): Orca binds the workers to the session that " +
 			"starts them and wakes it when they ask or finish, so a session outside Orca would never hear from them")
 	}
 	return feature.DispatchOrca(dir, opts)

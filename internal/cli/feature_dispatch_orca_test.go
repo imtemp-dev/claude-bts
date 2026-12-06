@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/imtemp-dev/claude-bts/internal/feature"
+	"github.com/imtemp-dev/claude-bts/internal/orca"
 	"github.com/spf13/pflag"
 )
 
@@ -71,8 +72,7 @@ func confirmedOrcaFeature(t *testing.T) (dir, id, item string) {
 func TestFeatureDispatchViaOrca_Policy(t *testing.T) {
 	calls := fakeOrca(t)
 	_, fid, item := confirmedOrcaFeature(t)
-	t.Setenv("ORCA_PANE_KEY", "")
-	t.Setenv("ORCA_AGENT_PANE", "")
+	outsideOrca(t)
 
 	ask := editGoFixture(t, "r-fd1", "build", "draft", "")
 	out := runFeatureDispatch(t, ask, fid, "--via", "orca")
@@ -81,7 +81,7 @@ func TestFeatureDispatchViaOrca_Policy(t *testing.T) {
 		t.Fatalf("ask must show the plan and the --yes command and start nothing, got %q, calls %q", out, *calls)
 	}
 
-	if out := runFeatureDispatch(t, ask, fid, "--via", "orca", "--yes"); !strings.Contains(out, "Orca terminal") || len(*calls) != 0 {
+	if out := runFeatureDispatch(t, ask, fid, "--via", "orca", "--yes"); !strings.Contains(out, "outside Orca") || len(*calls) != 0 {
 		t.Fatalf("outside Orca a real start must be refused, got %q, calls %q", out, *calls)
 	}
 
@@ -92,5 +92,48 @@ func TestFeatureDispatchViaOrca_Policy(t *testing.T) {
 
 	if out := runFeatureDispatch(t, ask, fid, "--via", "jira"); !strings.Contains(out, "--via takes multica or orca") {
 		t.Fatalf("an unknown backend must be refused, got %q", out)
+	}
+}
+
+// outsideOrca clears every variable that puts a session in Orca, so a test
+// runs the same from a plain shell, an Orca terminal or an Orca chat.
+func outsideOrca(t *testing.T) {
+	t.Helper()
+	for _, v := range append(orca.Vars(), "ORCA_STRUCTURED_SESSION") {
+		t.Setenv(v, "")
+	}
+}
+
+// A session Orca runs without a terminal pane, such as a bot's chat, can
+// coordinate: Orca binds the workers to it by its session id and wakes it.
+// Dispatch gets past the guard to worker-start (#59).
+func TestFeatureDispatchViaOrca_FromABotSession(t *testing.T) {
+	calls := fakeOrca(t)
+	_, fid, item := confirmedOrcaFeature(t)
+	outsideOrca(t)
+	t.Setenv("ORCA_AGENT_SESSION_ID", "bot-session-1")
+	t.Setenv("ORCA_STRUCTURED_SESSION", "1")
+
+	root := editGoFixture(t, "r-fd3", "build", "draft", "")
+	out := runFeatureDispatch(t, root, fid, "--via", "orca", "--yes")
+	if strings.Contains(out, "Orca terminal") || strings.Contains(out, "outside Orca") {
+		t.Fatalf("a bot session is in Orca, got %q", out)
+	}
+	var started []string
+	for _, c := range *calls {
+		if len(c) > 1 && c[0] == "orchestration" && c[1] == "worker-start" {
+			started = c
+		}
+	}
+	if started == nil {
+		t.Fatalf("dispatch must start %s's worker from a bot session, got %q, calls %q", item, out, *calls)
+	}
+
+	// The marker alone names no caller Orca could wake.
+	*calls = nil
+	outsideOrca(t)
+	t.Setenv("ORCA_STRUCTURED_SESSION", "1")
+	if out := runFeatureDispatch(t, root, fid, "--via", "orca", "--yes"); !strings.Contains(out, "outside Orca") || len(*calls) != 0 {
+		t.Fatalf("without a session id a real start must be refused, got %q, calls %q", out, *calls)
 	}
 }

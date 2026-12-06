@@ -48,7 +48,7 @@ var orcaStatusCmd = &cobra.Command{
 			return err
 		}
 		fmt.Printf("orca.launch:  %s\n", settings.Orca.LaunchPolicy())
-		fmt.Printf("this session: %s\n", map[bool]string{true: "in an Orca terminal", false: "outside Orca"}[orca.InOrca()])
+		fmt.Printf("this session: %s\n", orcaSessionKind())
 		bin, err := orca.Binary()
 		if err != nil {
 			fmt.Printf("CLI:          %v\n", err)
@@ -65,6 +65,18 @@ var orcaStatusCmd = &cobra.Command{
 		fmt.Printf("app:          running=%t runtime reachable=%t version=%s\n", st.Running, st.Reachable, st.Version)
 		return nil
 	},
+}
+
+// orcaSessionKind says where this session runs, as `bts orca status`
+// prints it.
+func orcaSessionKind() string {
+	switch {
+	case orca.InOrcaTerminal():
+		return "in an Orca terminal"
+	case orca.InOrca():
+		return "in an Orca session without a terminal (a bot's chat or a chat worker): it can coordinate workers, and pages open in the system browser"
+	}
+	return "outside Orca"
 }
 
 // continueSkill is the skill a fresh session runs to pick a recipe up
