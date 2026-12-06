@@ -117,15 +117,32 @@ func RepoAt(dir string) (*Repo, error) {
 	}
 	r.Key = RepoKey(r.URL)
 	if r.Key == "" {
-		name := filepath.Base(common)
-		if name == ".git" {
-			name = filepath.Base(filepath.Dir(common))
-		}
-		name = strings.TrimSuffix(name, ".git")
-		sum := sha256.Sum256([]byte(common))
-		r.Key = "local/" + slugOr(name, "repo") + "-" + hex.EncodeToString(sum[:])[:8]
+		r.Key = localKey(common)
 	}
 	return r, nil
+}
+
+// localKey is the key of a repository with no origin: local/<name>-<hash of
+// its git common dir>.
+func localKey(common string) string {
+	name := filepath.Base(common)
+	if name == ".git" {
+		name = filepath.Base(filepath.Dir(common))
+	}
+	name = strings.TrimSuffix(name, ".git")
+	sum := sha256.Sum256([]byte(common))
+	return "local/" + slugOr(name, "repo") + "-" + hex.EncodeToString(sum[:])[:8]
+}
+
+// Matches reports whether key names this repository: its key, or the local
+// key its git common dir gives.  A feature created before the repository
+// had an origin keeps its local key (its store path), and a checkout of
+// the same repository still matches it once origin was added.
+func (r *Repo) Matches(key string) bool {
+	if r == nil || key == "" {
+		return false
+	}
+	return key == r.Key || (r.CommonDir != "" && key == localKey(r.CommonDir))
 }
 
 // DefaultBase is the branch origin/HEAD names, else "main".
