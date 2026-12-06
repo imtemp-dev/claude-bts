@@ -39,7 +39,10 @@ ready or merge a pull request: ready and merge are the user's.
    start, each on its base branch.  Under `orca.launch: ask` (the default)
    ask the user once whether to run the feature on Orca; on their yes run it
    again with `--yes`, and pass `--yes` on this feature's later dispatches.
-   Under `orca.launch: auto` it starts them at once.
+   Under `orca.launch: auto` it starts them at once.  Run it from inside a
+   checkout of the feature's repository: from a bot's chat (a folder
+   workspace) Orca needs that repository named to make each worker's
+   worktree, and dispatch names the checkout it runs in.
 4. End your turn.  Orca wakes you when a worker asks something or finishes.
 
 ## When Orca wakes you
@@ -78,6 +81,11 @@ message arrives whole.  Handle the whole batch, then end your turn.  Reply to a 
   one, run `bts feature dispatch <feature> --via orca --yes`: it records the
   merge, starts what waited for it, and asks a stacked item's worker to
   restack onto the base branch.
+- **An item started by hand** (its worker was not started by dispatch):
+  once its recipe opened a pull request (`bts feature pr`), dispatch adopts
+  it, so its merge is recorded and its dependents leave its branch.  bts has
+  no worker to message for it: a restack it needs is reported for you to
+  pass on to whoever runs it.
 - When dispatch says every item is settled with its draft pull request,
   give the user one summary per item: what it delivered, its pull request,
   and anything held.  Ready and merge stay theirs.

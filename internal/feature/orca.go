@@ -150,11 +150,29 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			isReady[r.ID] = true
 		}
 
+		// An item whose worker was started by hand has a pull request but no
+		// worker bts started: it is linked here, so its merge is recorded and
+		// its dependents leave its branch once it merged.
+		adopted := adoptOpened(dir, f)
+		for _, id := range adopted {
+			oi := link.Items[id]
+			what := "adopted: its pull request is on " + oi.Base
+			if oi.BaseItem != "" {
+				what += " (stacked on " + oi.BaseItem + ")"
+			}
+			actions = append(actions, Action{Item: id, What: what + "; bts started no worker for it, so it can message none"})
+		}
+		changed = changed || len(adopted) > 0
+
 		// Merges first, so a merge seen now frees what waited for it.
 		merged, did := recordMerges(dir, f, prs, func(string) string { return "" })
 		actions = append(actions, merged...)
 		changed = changed || did
 
+		repo := ""
+		if !o.DryRun {
+			repo = orcaRepo(o.Dir, f)
+		}
 		start := func(p PlanItem, base, baseItem, verb string) error {
 			what := verb + " on " + base
 			if baseItem != "" {
@@ -171,8 +189,12 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			w, err := orca.WorkerStart(ctx, o.Dir, orca.WorkerSpec{
 				SpecFile: brief, Title: fmt.Sprintf("%s %s: %s", f.ID, p.ID, p.Title),
 				Name: orcaWorktreeName(f, p.ID), Base: base, Agent: o.Agent, Model: o.Model, Run: link.Run,
+				Repo: repo,
 			})
 			if err != nil {
+				if repo == "" && strings.Contains(err.Error(), "--repo") {
+					err = fmt.Errorf("%w (run the dispatch from inside a checkout of %s, which bts names to Orca as the worker's repository)", err, f.Repo.Key)
+				}
 				return fmt.Errorf("start the worker for %s: %w", p.ID, err)
 			}
 			if link.Run == "" {
@@ -206,7 +228,7 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			oi := link.Items[p.ID]
 			switch {
 			case is.State == StateSkipped || is.State == StateDeferred:
-				if oi != nil {
+				if oi != nil && oi.Dispatch != "" {
 					actions = append(actions, Action{Item: p.ID, Note: true,
 						What: fmt.Sprintf("%s by the user; its worker %s is left for the user to close", is.State, oi.Dispatch)})
 				}
@@ -246,6 +268,11 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if !reachedBase(f, oi.BaseItem) {
 				actions = append(actions, Action{Item: id, Note: true,
 					What: fmt.Sprintf("restack waits: %s merged into %s, not %s", oi.BaseItem, under.Merged.Into, f.BaseBranch)})
+				continue
+			}
+			if oi.Dispatch == "" {
+				actions = append(actions, Action{Item: id, Note: true,
+					What: fmt.Sprintf("%s merged: restack this item onto %s with bts feature restack %s %s in its worktree; bts started no worker for it to ask", oi.BaseItem, f.BaseBranch, f.ID, id)})
 				continue
 			}
 			if o.DryRun {
@@ -296,6 +323,64 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		return detail, nil
 	})
 	return actions, err
+}
+
+// orcaRepo is the Orca repo selector for the worker's new worktree: the
+// checkout the dispatch runs in, when it is the feature's repository.
+// Orca needs it only from a folder workspace (orca.WorkerSpec.Repo).
+func orcaRepo(dir string, f *Feature) string {
+	if r, err := RepoAt(dir); err != nil || r.Key != f.Repo.Key {
+		return ""
+	}
+	return orca.RepoSelector(dir)
+}
+
+// adoptOpened links each item that has a pull request but no backend link
+// (its worker was started by hand, not by a dispatch) as an Orca item with
+// no dispatch: its base is the pull request's base, stacked on the item
+// whose pull request's branch that is.  It returns the items it linked.
+// Linked, the item's merge is recorded like any other, and chooseBase stops
+// stacking its dependents on its branch once it reached the base.
+func adoptOpened(dir string, f *Feature) []string {
+	if f.Multica != nil && len(f.Multica.Items) > 0 {
+		return nil
+	}
+	var adopted []string
+	for i := range f.Items {
+		it := &f.Items[i]
+		if branchOf(f, it.ID) != nil {
+			continue
+		}
+		pr, _ := itemPR(dir, it)
+		if pr == nil {
+			continue
+		}
+		oi := &OrcaItem{At: now(), ItemBranch: ItemBranch{Base: pr.Base}}
+		if oi.Base == "" {
+			oi.Base = f.BaseBranch
+		}
+		if oi.Base != f.BaseBranch {
+			for j := range f.Items {
+				o := &f.Items[j]
+				if o.ID == it.ID {
+					continue
+				}
+				if op, _ := itemPR(dir, o); op != nil && op.Branch == oi.Base {
+					oi.BaseItem = o.ID
+					break
+				}
+			}
+		}
+		if f.Orca == nil {
+			f.Orca = &OrcaLink{}
+		}
+		if f.Orca.Items == nil {
+			f.Orca.Items = map[string]*OrcaItem{}
+		}
+		f.Orca.Items[it.ID] = oi
+		adopted = append(adopted, it.ID)
+	}
+	return adopted
 }
 
 // recordMerges records each dispatched item's pull request that the read

@@ -303,9 +303,19 @@ func readPRStates(dir string) map[string]prRead {
 		return nil
 	}
 	out := map[string]prRead{}
-	for _, id := range branchIDs(f) {
+	ids := branchIDs(f)
+	if f.Multica == nil || len(f.Multica.Items) == 0 {
+		// An Orca dispatch adopts an item whose worker was started by hand
+		// (adoptOpened): its pull request is read as well.
+		for _, it := range f.Items {
+			if branchOf(f, it.ID) == nil {
+				ids = append(ids, it.ID)
+			}
+		}
+	}
+	for _, id := range ids {
 		it := f.Item(id)
-		if it == nil || branchOf(f, id).Merged != nil {
+		if b := branchOf(f, id); it == nil || (b != nil && b.Merged != nil) {
 			continue
 		}
 		pr, _ := itemPR(dir, it)
