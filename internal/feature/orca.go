@@ -326,10 +326,12 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 }
 
 // orcaRepo is the Orca repo selector for the worker's new worktree: the
-// checkout the dispatch runs in, when it is the feature's repository.
+// checkout the dispatch runs in, when it is the feature's repository (by
+// its key, or by its local key for a feature created before it had an
+// origin).
 // Orca needs it only from a folder workspace (orca.WorkerSpec.Repo).
 func orcaRepo(dir string, f *Feature) string {
-	if r, err := RepoAt(dir); err != nil || r.Key != f.Repo.Key {
+	if r, err := RepoAt(dir); err != nil || !r.Matches(f.Repo.Key) {
 		return ""
 	}
 	return orca.RepoSelector(dir)

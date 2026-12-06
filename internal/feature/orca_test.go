@@ -320,3 +320,51 @@ func TestDispatchOrca_AdoptsAHandStartedItem(t *testing.T) {
 		t.Fatalf("i4 stacks on the adopted i3: %q", fo.starts)
 	}
 }
+
+// #75: a feature created before its repository had an origin is stored
+// under a local key.  A dispatch from a checkout of that repository, origin
+// added since, still names it to Orca, and the store path is unchanged.
+func TestDispatchOrca_LocalKeyAfterOriginWasAdded(t *testing.T) {
+	newFakeMultica(t)
+	fo := newFakeOrca(t)
+	fo.folder = true
+	t.Setenv(StoreEnv, t.TempDir())
+	co := gitCheckout(t)
+	gitIn(t, co, "remote", "remove", "origin")
+	repo, err := RepoAt(co)
+	if err != nil || !strings.HasPrefix(repo.Key, "local/") {
+		t.Fatalf("no origin: %+v, %v", repo, err)
+	}
+	dir, _, _, err := Create(CreateOptions{Title: "local first", Repo: repo, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, IntentFile), []byte("# Intent\n\nOne.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	i1, _ := AddItem(dir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, co, "remote", "add", "origin", "https://github.com/org/app.git")
+
+	if _, err := DispatchOrca(dir, OrcaDispatchOptions{Dir: co}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	if a := fo.startedFor(f, i1); a == nil || flag(a, "--repo") != "path:"+co {
+		t.Fatalf("i1 starts with --repo path:%s: %q", co, fo.starts)
+	}
+	if f.Repo.Key != repo.Key {
+		t.Fatalf("the feature keeps its key and store path: %q, want %q", f.Repo.Key, repo.Key)
+	}
+}
+
+func gitIn(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %q: %v: %s", args, err, out)
+	}
+}

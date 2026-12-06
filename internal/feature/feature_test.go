@@ -326,3 +326,30 @@ func TestBeginClaimOnlyOneWins(t *testing.T) {
 		t.Fatalf("%d concurrent claims won, want exactly 1: %v", wins, results)
 	}
 }
+
+// A feature created before the repository had an origin keeps its local
+// key; a checkout of the same repository, or a worktree of it, still
+// matches it once origin was added.  Another repository does not.
+func TestRepoMatchesALocalKeyAfterOriginWasAdded(t *testing.T) {
+	local := gitRepo(t, "")
+	before, err := RepoAt(local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run(t, local, "git", "remote", "add", "origin", "https://github.com/org/app.git")
+	wt := filepath.Join(t.TempDir(), "wt")
+	run(t, local, "git", "worktree", "add", "-q", "-b", "w", wt)
+	for _, dir := range []string{local, wt} {
+		after, err := RepoAt(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after.Key != "github.com/org/app" || !after.Matches(before.Key) || !after.Matches(after.Key) {
+			t.Errorf("%s: key %q must match both %q and itself", dir, after.Key, before.Key)
+		}
+	}
+	other, _ := RepoAt(gitRepo(t, ""))
+	if other.Matches(before.Key) || other.Matches("github.com/org/app") || other.Matches("") {
+		t.Errorf("another repository must not match: %q", other.Key)
+	}
+}
