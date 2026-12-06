@@ -231,12 +231,14 @@ var reviewAttachCmd = &cobra.Command{
 
 // openReviewInOrca shows a newly attached review page in Orca's own
 // browser, in a tab beside the session's terminal, when the session runs
-// in Orca and the project has not turned orca.launch off.  Claude Code
+// in an Orca terminal and the project has not turned orca.launch off.  A
+// session without a pane (a bot's chat) has nothing to split the tab
+// beside, and its user is often not at this Mac.  Claude Code
 // opens a published artifact in the system browser, away from the Orca
 // window the user works in.  A failure is a notice, never an error: the
 // link is printed above either way.
 func openReviewInOrca(root, url string) {
-	if !orca.InOrca() {
+	if !orca.InOrcaTerminal() {
 		return
 	}
 	openInOrcaTab(root, url, "[bts] opened in Orca's browser beside this terminal (sign in to claude.ai there once if it asks)")

@@ -45,7 +45,7 @@ func TestReviewAttach_OpensInOrca(t *testing.T) {
 		return []byte(`{"ok":true,"result":{"browserPageId":"p1"}}`), nil
 	}))
 
-	t.Setenv("ORCA_AGENT_PANE", "")
+	outsideOrca(t)
 	t.Setenv("ORCA_PANE_KEY", "pk:1")
 	const artifact = "review:\n  surface: artifact\n"
 	root := editGoFixture(t, "r-ro1", "build", "discovery", artifact)
@@ -69,6 +69,13 @@ func TestReviewAttach_OpensInOrca(t *testing.T) {
 	runReviewAttach(t, outside, "r-ro3", "--url", "https://claude.ai/artifact/D", "--point", "intent")
 	if len(tabs) != 2 {
 		t.Fatalf("off, or outside Orca, opens nothing: %q", tabs)
+	}
+	// A bot's chat has no terminal to split a tab beside.
+	t.Setenv("ORCA_AGENT_SESSION_ID", "bot-session-1")
+	bot := editGoFixture(t, "r-ro4", "build", "discovery", artifact)
+	runReviewAttach(t, bot, "r-ro4", "--url", "https://claude.ai/artifact/E", "--point", "intent")
+	if len(tabs) != 2 {
+		t.Fatalf("a session without a terminal opens no tab: %q", tabs)
 	}
 }
 

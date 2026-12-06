@@ -78,14 +78,49 @@ func TestBinary_PrefersORCA_CLI_COMMAND(t *testing.T) {
 	}
 }
 
-func TestInOrca(t *testing.T) {
-	t.Setenv("ORCA_PANE_KEY", "")
-	t.Setenv("ORCA_AGENT_PANE", "")
-	if InOrca() {
-		t.Error("no Orca variable, not in Orca")
+// Outside Orca: none of the variables Orca sets.  So the tests run the
+// same in a plain shell, an Orca terminal and an Orca chat session.
+func clearOrca(t *testing.T) {
+	t.Helper()
+	for _, v := range append(Vars(), "ORCA_STRUCTURED_SESSION", "ORCA_ENVIRONMENT") {
+		t.Setenv(v, "")
 	}
-	t.Setenv("ORCA_PANE_KEY", "abc:def")
-	if !InOrca() {
-		t.Error("ORCA_PANE_KEY set, in Orca")
+}
+
+// A terminal pane is in Orca and in an Orca terminal; a session Orca runs
+// without one (a bot's chat, a chat worker) is in Orca, where it can
+// coordinate workers, but has no terminal to split a browser tab beside.
+// ORCA_STRUCTURED_SESSION alone names no caller, and ORCA_CLI_COMMAND or
+// ORCA_ENVIRONMENT can be set outside any session.
+func TestInOrca(t *testing.T) {
+	cases := []struct {
+		name           string
+		env            map[string]string
+		inOrca, inTerm bool
+	}{
+		{"outside", nil, false, false},
+		{"terminal pane", map[string]string{"ORCA_PANE_KEY": "abc:def", "ORCA_TERMINAL_HANDLE": "term_1"}, true, true},
+		{"older terminal pane", map[string]string{"ORCA_AGENT_PANE": "1"}, true, true},
+		{"bot chat", map[string]string{"ORCA_AGENT_SESSION_ID": "s-1", "ORCA_STRUCTURED_SESSION": "1",
+			"ORCA_CLI_COMMAND": "/opt/orca", "ORCA_ENVIRONMENT": "local"}, true, false},
+		{"chat worker", map[string]string{"ORCA_TERMINAL_HANDLE": "structworker_1", "ORCA_STRUCTURED_SESSION": "1"}, true, false},
+		{"marker alone", map[string]string{"ORCA_STRUCTURED_SESSION": "1"}, false, false},
+		{"CLI and environment only", map[string]string{"ORCA_CLI_COMMAND": "/opt/orca", "ORCA_ENVIRONMENT": "local"}, false, false},
+		{"blank values", map[string]string{"ORCA_PANE_KEY": " ", "ORCA_AGENT_SESSION_ID": ""}, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			clearOrca(t)
+			t.Setenv("ORCA_CLI_COMMAND", "")
+			for k, v := range c.env {
+				t.Setenv(k, v)
+			}
+			if got := InOrca(); got != c.inOrca {
+				t.Errorf("InOrca() = %t, want %t", got, c.inOrca)
+			}
+			if got := InOrcaTerminal(); got != c.inTerm {
+				t.Errorf("InOrcaTerminal() = %t, want %t", got, c.inTerm)
+			}
+		})
 	}
 }

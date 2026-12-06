@@ -37,12 +37,42 @@ var appBundles = []string{
 	"~/Applications/Orca.app/Contents/Resources/bin/orca",
 }
 
-// InOrca reports whether this process runs in a terminal Orca manages:
-// Orca sets ORCA_PANE_KEY (or the older ORCA_AGENT_PANE) there, and hooks
-// inherit it from the Claude Code session they run in.
-func InOrca() bool {
-	return os.Getenv("ORCA_PANE_KEY") != "" || os.Getenv("ORCA_AGENT_PANE") != ""
+// paneVars are what Orca sets in a terminal it manages: ORCA_PANE_KEY (or
+// the older ORCA_AGENT_PANE).  Hooks inherit them from the Claude Code
+// session they run in.
+var paneVars = []string{"ORCA_PANE_KEY", "ORCA_AGENT_PANE"}
+
+// sessionVars name the caller in an agent session Orca runs without a
+// terminal pane: a bot's chat, or a supervised chat worker (a structured
+// session).  The orca CLI resolves the orchestration caller from them, so
+// a Run binds to that session and Orca wakes it like a terminal session.
+// ORCA_STRUCTURED_SESSION alone is not enough: Orca calls it a marker that
+// names no one, and refuses to guess the caller from it.
+var sessionVars = []string{"ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE"}
+
+// Vars are every variable InOrca and InOrcaTerminal read, for tests that
+// must run as if outside Orca whichever session runs them.
+func Vars() []string { return append(append([]string{}, paneVars...), sessionVars...) }
+
+func anySet(vars []string) bool {
+	for _, v := range vars {
+		if strings.TrimSpace(os.Getenv(v)) != "" {
+			return true
+		}
+	}
+	return false
 }
+
+// InOrcaTerminal reports whether this process runs in a terminal pane Orca
+// manages, beside which Orca's browser can split a tab.
+func InOrcaTerminal() bool { return anySet(paneVars) }
+
+// InOrca reports whether this process runs in an agent session Orca
+// manages and can wake: a terminal pane, or a session without one (a bot's
+// chat, a chat worker).  Either one can coordinate workers: Orca binds
+// them to the session that starts them and wakes it when they ask or
+// finish.
+func InOrca() bool { return InOrcaTerminal() || anySet(sessionVars) }
 
 // Binary finds the orca CLI the way Orca's own guide does: ORCA_CLI_COMMAND
 // when Orca set it; on Linux `orca-ide`, or `orca` only inside an Orca
