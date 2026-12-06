@@ -2,6 +2,13 @@
 # Pre-commit hook: fast checks before committing
 set -e
 
+# Git runs this hook with GIT_DIR, GIT_INDEX_FILE and the like pointing at
+# this repository (in a linked worktree too).  The tests run git in their
+# own temporary repositories; with those variables inherited, their git
+# commands hit this one instead: re-initialise it bare, commit, rename
+# branches and push to origin.
+unset $(git rev-parse --local-env-vars)
+
 echo "pre-commit: go build..."
 go build ./...
 
