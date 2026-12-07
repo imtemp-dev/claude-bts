@@ -402,11 +402,14 @@ func (t *trackedFiles) withTail(root, rel string) []string {
 // wireframe says will be created is info, not a missing file (trial
 // problem #4: four of five domain-verify criticals on true-shark, three of
 // five on r-003, were these), and so is a file a wireframe `delete` row
-// removes, once it is gone (bts #55).
+// removes, once it is gone (bts #55).  In a build or blueprint recipe
+// whose wireframe does not exist yet, nothing can plan a file, so a
+// missing one is info until the wireframe decides (bts #19, #60).
 func checkCodeReferences(content string, projectRoot, docDir string, result *VerifyResult) {
 	planned := plannedFiles(docDir)
 	deleted := deletedFiles(docDir)
 	completed := docDir != "" && recipePhaseOf(docDir) == "complete"
+	beforeWireframe := wireframePending(docDir)
 	var tracked trackedFiles
 	filePaths := extractFilePaths(content)
 	for _, fp := range filePaths {
@@ -500,6 +503,16 @@ func checkCodeReferences(content string, projectRoot, docDir string, result *Ver
 					Detail:   fmt.Sprintf("%d files the wireframe plans to create match this path (%s): name the one meant from the project root", len(cands), strings.Join(cands, ", ")),
 				})
 				result.Summary.Major++
+			} else if beforeWireframe {
+				// The domain model comes before the wireframe, and names
+				// the files the change will create (bts #19, #60).
+				result.Issues = append(result.Issues, Issue{
+					Category: "file_ref",
+					Claim:    fp,
+					Severity: SeverityInfo,
+					Detail:   "Not found, and the recipe has no wireframe yet to plan it: once wireframe.md exists, its File Structure must create it or the reference counts as missing",
+				})
+				result.Summary.Info++
 			} else {
 				result.Issues = append(result.Issues, Issue{
 					Category: "file_ref",
@@ -606,6 +619,22 @@ func plannedFiles(docDir string) map[string]bool {
 		out[filepath.ToSlash(filepath.Clean(strings.TrimSpace(g.Path)))] = true
 	}
 	return out
+}
+
+// wireframePending reports whether docDir is a build or blueprint recipe,
+// the types that plan their files in a wireframe, whose wireframe.md does
+// not exist yet.
+func wireframePending(docDir string) bool {
+	if docDir == "" {
+		return false
+	}
+	switch recipeTypeOf(docDir) {
+	case "build", "blueprint":
+	default:
+		return false
+	}
+	_, err := os.Stat(filepath.Join(docDir, "wireframe.md"))
+	return os.IsNotExist(err)
 }
 
 // deletedFiles are the files the recipe's wireframe removes, from its File
