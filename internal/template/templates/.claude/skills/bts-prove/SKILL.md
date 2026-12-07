@@ -38,6 +38,10 @@ a journey the map lacks.
 bts prove plan {id} --journey <name> [--journey <name>...] --feature features/<file>.md
 ```
 
+Each `--journey` value is one name, commas included.  A journey planned by
+mistake comes off the plan with `bts prove plan {id} --drop "<name>"`, as
+long as it was never driven.
+
 Name the invariants each journey's run observes with `--inv INV-...`
 (call plan once per journey when the lists differ).  An invariant whose
 mutation edited only prompt text (a SKILL.md section, a knowledge file,

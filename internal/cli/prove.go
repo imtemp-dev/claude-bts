@@ -30,7 +30,10 @@ import (
 func init() {
 	rootCmd.AddCommand(proveCmd)
 	proveCmd.AddCommand(provePlanCmd, proveRunCmd, proveDeferCmd, proveStatusCmd)
-	provePlanCmd.Flags().StringSlice("journey", nil, "A user journey this change touches (repeatable)")
+	// A journey's name is a sentence and may hold commas, so --journey and
+	// --drop take each value whole (bts #51).
+	provePlanCmd.Flags().StringArray("journey", nil, "A user journey this change touches, its name taken whole (repeat the flag for each journey)")
+	provePlanCmd.Flags().StringArray("drop", nil, "A planned journey to remove because it was planned by mistake (repeatable); a journey with a recorded drive keeps it")
 	provePlanCmd.Flags().String("feature", "", "The feature-map file the journeys come from")
 	provePlanCmd.Flags().String("no-surface", "", "Record that the change has no user-facing surface, with the reason")
 	provePlanCmd.Flags().StringSlice("inv", nil, "Invariants the named journeys' runs observe (repeatable or comma-separated); an invariant guarded by prompt text must be named on a journey")
@@ -66,13 +69,21 @@ var provePlanCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		journeys, _ := cmd.Flags().GetStringSlice("journey")
+		journeys, _ := cmd.Flags().GetStringArray("journey")
+		drops, _ := cmd.Flags().GetStringArray("drop")
 		feature, _ := cmd.Flags().GetString("feature")
 		noSurface, _ := cmd.Flags().GetString("no-surface")
 		invs, _ := cmd.Flags().GetStringSlice("inv")
-		rec, err := executeProvePlan(root, args[0], journeys, feature, noSurface, invs...)
-		if err != nil {
-			return err
+		var rec *state.ProveRecord
+		if len(drops) == 0 || len(journeys) > 0 || noSurface != "" || len(invs) > 0 {
+			if rec, err = executeProvePlan(root, args[0], journeys, feature, noSurface, invs...); err != nil {
+				return err
+			}
+		}
+		if len(drops) > 0 {
+			if rec, err = executeProveDrop(root, args[0], drops); err != nil {
+				return err
+			}
 		}
 		printProveStatus(rec)
 		return nil
@@ -215,6 +226,52 @@ func executeProvePlan(root, recipeID string, journeys []string, feature, noSurfa
 		result = "plan: no user-facing surface: " + rec.NoSurface
 	}
 	appendEvidenceChangelog(root, recipeID, "prove", result, hash)
+	return rec, nil
+}
+
+// executeProveDrop removes journeys planned by mistake: a name split at its
+// commas left fragments in prove.json that could only be deferred (bts
+// #51).  A journey with a recorded drive is not dropped, since its run is
+// evidence whether it passed or failed.  Nothing is removed unless every
+// name can be.
+func executeProveDrop(root, recipeID string, names []string) (*state.ProveRecord, error) {
+	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
+		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
+	}
+	var rec *state.ProveRecord
+	var dropped []string
+	err := state.UpdateProveRecord(root, recipeID, func(r *state.ProveRecord) error {
+		seen := map[string]bool{}
+		for _, name := range names {
+			name = strings.TrimSpace(name)
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			j := r.Journeys[name]
+			switch {
+			case j == nil:
+				planned := "none"
+				if len(r.Journeys) > 0 {
+					planned = strings.Join(sortedJourneys(r), "; ")
+				}
+				return fmt.Errorf("%q is not a planned journey (planned: %s)", name, planned)
+			case j.Run != nil:
+				return fmt.Errorf("%q has a recorded drive, which stays as evidence; only a journey that was never driven can be dropped", name)
+			}
+			dropped = append(dropped, name)
+		}
+		for _, name := range dropped {
+			delete(r.Journeys, name)
+		}
+		rec = r
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	hash, _ := engine.CodeHash(root, recipeID)
+	appendEvidenceChangelog(root, recipeID, "prove", "plan: dropped "+strings.Join(dropped, "; "), hash)
 	return rec, nil
 }
 
