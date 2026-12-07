@@ -100,16 +100,7 @@ func illegalCellsByInvariant(domainPath string) map[string][]string {
 	if err != nil {
 		return out
 	}
-	inSection := false
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !inSection {
-			inSection = domainIllegalSectionRe.MatchString(trimmed)
-			continue
-		}
-		if strings.HasPrefix(trimmed, "## ") {
-			break
-		}
+	for _, trimmed := range illegalSectionLines(string(data)) {
 		if !strings.HasPrefix(trimmed, "|") {
 			continue
 		}

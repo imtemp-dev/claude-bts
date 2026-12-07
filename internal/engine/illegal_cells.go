@@ -90,17 +90,8 @@ func readIllegalSection(domainPath string) (cells, unlabelled []string, err erro
 	if err != nil {
 		return nil, nil, err
 	}
-	inSection := false
 	seen := map[string]bool{}
-	for _, line := range strings.Split(string(data), "\n") {
-		trimmed := strings.TrimSpace(line)
-		if !inSection {
-			inSection = domainIllegalSectionRe.MatchString(trimmed)
-			continue
-		}
-		if strings.HasPrefix(trimmed, "## ") && !domainIllegalSectionRe.MatchString(trimmed) {
-			break
-		}
+	for _, trimmed := range illegalSectionLines(string(data)) {
 		if !strings.HasPrefix(trimmed, "|") {
 			continue
 		}
@@ -137,8 +128,34 @@ func rowRef(row string) string {
 	return string(r)
 }
 
-// domainIllegalSectionRe finds domain.md § 4, where ILLEGAL cells live.
-var domainIllegalSectionRe = regexp.MustCompile(`(?i)^##\s*4\.?\s*Combinatorial\s+State\s+Space\b`)
+// domainIllegalSectionRe finds domain.md § 4, where ILLEGAL cells live, at
+// level 2 or 3.  The domain-model skill writes `### 4. Combinatorial State
+// Space`, and a reader of `##` only found no cell in such a file, so the
+// illegal-cell checks passed silently (bts #4).  Group 1 is the heading's
+// level, as invariantsHeadingRe's is for § 2.
+var domainIllegalSectionRe = regexp.MustCompile(`(?i)^(#{2,3})\s*4\.?\s*Combinatorial\s+State\s+Space\b`)
+
+// illegalSectionLines are domain.md § 4's lines, trimmed: after its
+// heading, up to the next heading of the same level or above.  A deeper
+// heading inside § 4 (an axis under `### 4.`) does not end it.
+func illegalSectionLines(content string) []string {
+	var out []string
+	level := 0
+	for _, line := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if level == 0 {
+			if m := domainIllegalSectionRe.FindStringSubmatch(trimmed); m != nil {
+				level = len(m[1])
+			}
+			continue
+		}
+		if h := lineHeadingLevel(trimmed); h > 0 && h <= level && !domainIllegalSectionRe.MatchString(trimmed) {
+			break
+		}
+		out = append(out, trimmed)
+	}
+	return out
+}
 
 // illegalMarkerRe finds the marker that opens a cell's label: the
 // uppercase word, optionally bold, then a colon or a dash.  Group 1 is a
