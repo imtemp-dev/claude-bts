@@ -180,3 +180,22 @@ func TestRoundCap(t *testing.T) {
 		t.Error("max_rounds=0 must disable the cap")
 	}
 }
+
+// bts #53: a design or analyze recipe ends at its finalized document, so
+// the round cap tells it to finalize; a recipe with an implement phase is
+// told to start implementing.
+func TestCapMessage_RemedyFitsTheRecipeType(t *testing.T) {
+	v := ConvergenceVerdict{Rounds: 6, RoundCap: 6}
+	for recipeType, want := range map[string]string{
+		"design": "copy draft.md to final.md", "analyze": "copy draft.md to final.md",
+		"blueprint": "start implementing", "build": "start implementing", "fix": "start implementing", "": "start implementing",
+	} {
+		msg := v.CapMessage("draft.md", recipeType)
+		if !strings.Contains(msg, want) || !strings.Contains(msg, "verify.max_rounds=6") {
+			t.Errorf("%q: the cap message must name %q and the cap:\n%s", recipeType, want, msg)
+		}
+		if want != "start implementing" && strings.Contains(msg, "implementing") {
+			t.Errorf("%q has no implement phase:\n%s", recipeType, msg)
+		}
+	}
+}

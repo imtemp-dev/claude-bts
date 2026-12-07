@@ -343,7 +343,10 @@ function so the loop has one oracle rather than two. Set
   `## Known Uncertainties`, each with the `Opens-with:` command that
   would settle it, and start implementing — a compiler and one test run
   answer in seconds what the next round would spend a full document read
-  arguing about.
+  arguing about.  A design or analyze recipe has no implement phase: it
+  finalizes instead (draft.md to final.md).  When the owner raises
+  `verify.max_rounds` above the rounds recorded, or sets it to 0, the
+  next round may run, and the stop hook lets the turn end for it.
 
 This is enforced in code (`internal/engine/convergence.go`), not by
 self-counting. Recipes measured before it existed ran up to 15 verify

@@ -484,6 +484,81 @@ func TestBlindStop_RoundCapFailed_ReportsTheCap(t *testing.T) {
 	}
 }
 
+// bts #53: the owner raised verify.max_rounds after round 6 hit the cap of
+// 6, to run two more rounds.  The hook judged by the cap round 6 recorded
+// and kept blocking until another round was logged.  It reads the current
+// setting: a cap raised above the rounds recorded, or turned off, lets the
+// next round run, and a cap left as it was or lowered still blocks.
+func TestBlindStop_RoundCapRaised_LetsTheNextRoundRun(t *testing.T) {
+	for _, tc := range []struct {
+		maxRounds string
+		block     bool
+	}{
+		{"8", false}, // raised: rounds 7 and 8 may run
+		{"0", false}, // turned off
+		{"6", true},  // unchanged
+		{"4", true},  // lowered
+	} {
+		root, recipeID := setupStopRoot(t)
+		var entries []state.VerifyLogEntry
+		for i := 1; i <= 6; i++ {
+			e := state.VerifyLogEntry{Iteration: i, Critical: 0, Major: 0, MinorResolvable: 10, Doc: "draft.md",
+				Status: "continue", Budget: 3, RoundCap: 6, Timestamp: time.Now().UTC().Format(time.RFC3339)}
+			if i == 6 {
+				e.Status, e.FailedBy = "failed", state.FailedByRoundCap
+			}
+			entries = append(entries, e)
+		}
+		writeVerifyLog(t, root, recipeID, entries)
+		recordVerification(t, root, recipeID)
+		if err := os.WriteFile(filepath.Join(root, ".bts", "config", "settings.yaml"),
+			[]byte("verify:\n  max_rounds: "+tc.maxRounds+"\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+
+		out := blindStop(t, root)
+		if blocked := out.Decision == "block"; blocked != tc.block {
+			t.Errorf("verify.max_rounds now %s after 6 rounds hit a cap of 6: block=%v, want %v (%s)",
+				tc.maxRounds, blocked, tc.block, out.Reason)
+		}
+	}
+}
+
+// bts #53: a design or analyze recipe ends at its finalized document and
+// has no implement phase, so the round cap's remedy for it is to finalize,
+// not to start implementing.
+func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
+	for _, tc := range []struct {
+		recipeType, want, never string
+	}{
+		{"design", "final.md", "start implementing"},
+		{"analyze", "final.md", "start implementing"},
+		{"blueprint", "start implementing", "final.md"},
+	} {
+		root, recipeID := setupStopRoot(t)
+		r, err := state.LoadRecipeState(root, recipeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Type = tc.recipeType
+		if err := state.SaveRecipeState(root, r); err != nil {
+			t.Fatal(err)
+		}
+		writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
+			{Iteration: 6, Critical: 0, Major: 1, Doc: "draft.md", Status: "failed",
+				Budget: 3, RoundCap: 6, FailedBy: state.FailedByRoundCap,
+				Timestamp: time.Now().UTC().Format(time.RFC3339)},
+		})
+		recordVerification(t, root, recipeID)
+
+		out := blindStop(t, root)
+		if out.Decision != "block" || !strings.Contains(out.Reason, tc.want) || strings.Contains(out.Reason, tc.never) {
+			t.Errorf("a %s recipe at the round cap: want a block naming %q and not %q, got %q %q",
+				tc.recipeType, tc.want, tc.never, out.Decision, out.Reason)
+		}
+	}
+}
+
 // A log written before FailedBy existed still has to say something
 // useful, so an unstamped failure keeps the budget wording.
 func TestBlindStop_LegacyFailedRound_KeepsBudgetWording(t *testing.T) {
