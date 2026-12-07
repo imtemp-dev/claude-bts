@@ -484,7 +484,11 @@ Only the CLI writes it; never edit it by hand.
   text.  The patch is stored under `mutations/`, may change only the
   recipe's code files, and never a test.  `--not-mutable "<reason>"` writes
   `not_mutable`; `--rerun` reapplies every stored patch to the current code
-  (with `--setup`, in place of each run's stored setup).  A run that
+  (with `--setup`, in place of each run's stored setup).  A patch that no
+  longer applies with its full context, after an edit near the mutation,
+  is placed with `git apply -C1`, then `-C0` when every hunk removes a
+  line, and `applied_with` records which; one whose mutated lines changed
+  is refused, to be written anew.  A run that
   failed for want of a dependency records it as `missing_dependency`, and
   its error names `--setup`, as does a failed run where no setup ran.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
