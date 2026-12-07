@@ -357,12 +357,25 @@ var recipeLogCmd = &cobra.Command{
 			// mid-upgrade) but it is never silent — a round with no
 			// declared dimensions is incomparable with every round that
 			// declares them, which quietly costs the budget its meaning.
+			isBuild, recipeType := false, ""
+			if rs, err := state.LoadRecipeState(root, recipeID); err == nil {
+				isBuild, recipeType = rs.Type == "build", rs.Type
+			}
+			// A fix recipe's FIX DONE gate (handleFixDone) reads tests and
+			// the prove records, never a round's dimensions, and its Step 6
+			// records each round as verify only (bts #58).  Nothing below
+			// tells it a round cannot count toward completion.
+			dimsGateCompletion := recipeType != "fix"
 			if len(dims) == 0 {
+				completion := ", and it cannot count toward completion — " +
+					"recording nothing is not a claim that every pass ran"
+				if !dimsGateCompletion {
+					completion = ""
+				}
 				fmt.Fprintf(os.Stderr,
 					"[bts] note: no --dimension recorded for this round. It is compared only against other "+
-						"dimensionless rounds by the convergence budget, and it cannot count toward completion — "+
-						"recording nothing is not a claim that every pass ran. Add one per pass that actually ran, "+
-						"e.g. --dimension verify --dimension audit.\n")
+						"dimensionless rounds by the convergence budget%s. Add one per pass that actually ran, "+
+						"e.g. --dimension verify --dimension audit.\n", completion)
 			}
 			docBase := ""
 			if doc != "" {
@@ -495,11 +508,6 @@ var recipeLogCmd = &cobra.Command{
 			// state.VerifyLogEntry.DocHash.
 			stampContentHashes(root, recipeID, doc, entry)
 
-			isBuild, recipeType := false, ""
-			if rs, err := state.LoadRecipeState(root, recipeID); err == nil {
-				isBuild, recipeType = rs.Type == "build", rs.Type
-			}
-
 			status := "continue"
 			switch {
 			case !entry.FullPass && isBuild && strings.EqualFold(docBase, "final.md"):
@@ -522,7 +530,7 @@ var recipeLogCmd = &cobra.Command{
 				fmt.Fprintf(os.Stderr, "[bts] note: clean triple on a scoped delta round — "+
 					"not recorded as converged. A delta pass never re-read the untouched "+
 					"sections against the edits. Re-run with --scope full.\n")
-			case !entry.HasAllDimensions():
+			case !entry.HasAllDimensions() && dimsGateCompletion:
 				// Recording nothing is not recording everything. The
 				// earlier form exempted dimensionless rounds, so the
 				// caller who declared `--dimension verify` truthfully was
@@ -794,7 +802,8 @@ var recipeLogCmd = &cobra.Command{
 			//
 			// Not for a build recipe: its one review of final.md is a
 			// verify round, and its gate (build_review_clean) counts it.
-			if len(dims) > 0 && !entry.HasAllDimensions() && !isBuild {
+			// Not for a fix recipe either: FIX DONE reads no dimensions.
+			if len(dims) > 0 && !entry.HasAllDimensions() && !isBuild && dimsGateCompletion {
 				qualifying := 0
 				for i := range scopedHistory {
 					if scopedHistory[i].HasAllDimensions() && scopedHistory[i].FullPass {

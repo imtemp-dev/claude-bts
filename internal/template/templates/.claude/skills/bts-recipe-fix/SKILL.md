@@ -291,6 +291,10 @@ bts recipe log {id} --doc .bts/specs/recipes/{id}/fix-spec.md \
   --critical N --major N --minor-resolvable N
 ```
 
+Verify alone is this step's bar: `<bts>FIX DONE</bts>` reads the tests
+and the prove records, not a round's dimensions, so no audit pass is
+needed here.
+
 Neither `--action` nor `--phase` belongs on that call. They select the
 changelog and phase-change modes, where the counts are accepted and
 dropped — which is what this step used to do, so the convergence budget
