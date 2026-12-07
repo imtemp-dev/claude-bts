@@ -345,7 +345,10 @@ Task object required fields:
   reported as `removal_pending` (major); a helper only the scope's own or
   removed code used, and no other file names, may go with it.  `__doc__`
   stands for the module docstring or leading comment, for a row whose
-  change edits only that.
+  change edits only that.  A name keeps its dots (`Server.Handle`,
+  `storage.buckets.clips`).  A file that declares no symbols (a config
+  or data file, documentation, a dotfile such as `.gitignore`) may
+  leave it empty.
 
 Task object optional fields:
 - `depends_on` (array of strings): task IDs this depends on

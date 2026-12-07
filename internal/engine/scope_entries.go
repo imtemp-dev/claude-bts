@@ -15,6 +15,26 @@ import (
 //     which no identifier spells, so it is never looked for either.
 const scopeDocToken = "__doc__"
 
+// nonCodeExts are config and data formats, which declare no symbols a
+// modify scope could name.
+var nonCodeExts = map[string]bool{
+	".toml": true, ".yaml": true, ".yml": true, ".json": true, ".jsonc": true, ".ini": true,
+	".cfg": true, ".conf": true, ".properties": true, ".env": true, ".xml": true,
+}
+
+// isNonCodeFile reports whether a task's file declares no symbols: its
+// documentation, a config or data file, or a dotfile such as .gitignore
+// or .env.example that is not in a language the scope report reads.  A
+// modify task on such a file needs no scope (bts #71); one it declares is
+// still checked.
+func isNonCodeFile(p string) bool {
+	ext := strings.ToLower(filepath.Ext(p))
+	if isDocPath(p) || nonCodeExts[ext] {
+		return true
+	}
+	return strings.HasPrefix(filepath.Base(p), ".") && scopeLangs[ext] == nil
+}
+
 func isScopeRemoval(s string) bool {
 	s = strings.TrimSpace(s)
 	return len(s) > 1 && s[0] == '-'

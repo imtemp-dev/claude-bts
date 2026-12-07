@@ -222,7 +222,7 @@ func checkSymbolPresence(task *state.Task, fileContent string) []state.Structure
 	// declaration but got deleted during implementation.
 	if task.Action == "modify" && !isLegacyScope(task.ModifyScope) {
 		for _, sym := range presentScope(task.ModifyScope) {
-			if !ContainsSymbol(fileContent, sym) {
+			if !ContainsSymbol(fileContent, sym) && !declaresName(task.File, fileContent, sym) {
 				findings = append(findings, state.StructureFinding{
 					TaskID:   task.ID,
 					Category: "symbol_missing",
