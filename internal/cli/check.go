@@ -41,7 +41,8 @@ Runs the deterministic per-task checks defined in Phase 10:
   - scope_violation: a modify task changed a public top-level symbol
                      outside its modify_scope, or a private helper that
                      something outside the scope uses (compared with the
-                     file at git HEAD; Python, Go, TypeScript/JavaScript)
+                     file at git HEAD; Python, Go, TypeScript/JavaScript;
+                     in a test file the tests count as in scope)
   - owner_drift:     the file is the module domain.md §2 names as an
                      invariant's owner, and the member its Enforcement
                      point names (Owner.member()) is no longer declared
