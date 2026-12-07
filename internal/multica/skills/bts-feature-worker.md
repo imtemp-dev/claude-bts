@@ -24,7 +24,7 @@ Read the whole context document before anything else.  It is your intent: the fe
 
 The recipe asks for three confirmations that normally come from the user.
 
-- **Intent.**  The feature's confirmation covers it:
+- **Intent.**  `recipe create` wrote the recipe's `intent.md` from the feature's confirmed intent and this item, and the feature's confirmation covers it:
 
   ```bash
   bts recipe confirm <recipe> intent --by feature

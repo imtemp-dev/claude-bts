@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
 // Served records what a context document was built from, so a later change
@@ -163,6 +165,64 @@ func Context(featureID, itemID, worktree string) (string, *Served, error) {
 		}
 	}
 	return b.String(), served, nil
+}
+
+// ItemIntent is the intent.md `bts recipe create` writes for an item's
+// recipe (bts #45, #92): the item, its place in the plan, and the
+// feature's confirmed intent, which is the item's.  Its own Status line
+// reads EXPLORING until `bts recipe confirm <recipe> intent --by feature`
+// records the feature's confirmation; the feature intent's own status line
+// is left out, so the document has one.
+func ItemIntent(featureID, itemID, recipeID string) (string, error) {
+	dir, err := Find(featureID)
+	if err != nil {
+		return "", err
+	}
+	f, err := Load(dir)
+	if err != nil {
+		return "", err
+	}
+	snap, err := ReadConfirmed(dir, f)
+	if err != nil {
+		return "", err
+	}
+	if snap == nil {
+		return "", fmt.Errorf("feature %s is not confirmed yet", f.ID)
+	}
+	var item *PlanItem
+	for i := range snap.Plan {
+		if snap.Plan[i].ID == itemID {
+			item = &snap.Plan[i]
+		}
+	}
+	if item == nil {
+		return "", fmt.Errorf("item %s is not in confirmation %d of %s", itemID, snap.N, f.ID)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Intent: %s\n\nStatus: EXPLORING\n\n", item.Title)
+	fmt.Fprintf(&b, "Item %s of feature %s (%s), from its confirmation %d.  The feature's confirmed intent below is this recipe's, for this item's part of the plan; "+
+		"`bts feature context %s %s` serves the contracts and what earlier items delivered.  "+
+		"Written by `bts recipe create`; confirm it with `bts recipe confirm %s intent --by feature`.\n\n",
+		item.ID, f.ID, f.Title, snap.N, f.ID, item.ID, recipeID)
+	fmt.Fprintf(&b, "## This Item\n\n- %s: %s (%s", item.ID, item.Title, item.Type)
+	if item.Express {
+		b.WriteString(", express")
+	}
+	b.WriteString(")\n")
+	if len(item.DependsOn) > 0 {
+		fmt.Fprintf(&b, "- Depends on: %s\n", strings.Join(item.DependsOn, ", "))
+	}
+	var body []string
+	dropped := false
+	for _, l := range strings.Split(strings.TrimSpace(string(snap.Intent)), "\n") {
+		if !dropped && state.DocStatus(l) != "" {
+			dropped = true
+			continue
+		}
+		body = append(body, l)
+	}
+	fmt.Fprintf(&b, "\n## Feature Intent\n\n%s\n", demote(strings.TrimSpace(strings.Join(body, "\n"))))
+	return b.String(), nil
 }
 
 // demote pushes a document's headings one level down, so it nests under the

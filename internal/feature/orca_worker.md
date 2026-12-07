@@ -36,7 +36,7 @@ bts feature context {{.Feature}} {{.Item}}                     # the confirmed i
 
 The recipe asks for three confirmations that normally come from the user.
 
-- **Intent.**  The feature's confirmation covers it: `bts recipe confirm <recipe> intent --by feature`.
+- **Intent.**  `recipe create` wrote the recipe's `intent.md` from the feature's confirmed intent and this item, and the feature's confirmation covers it: `bts recipe confirm <recipe> intent --by feature`.
 - **Scope.**  When `scope.md` is written, ask the coordinator with its In Scope and Out of Scope lists and end your turn.  When the answer reads "Scope confirmed within confirmation N: ...", record it with `bts recipe confirm <recipe> scope --by manager --answer "$(cat "$f")"`, the answer written to `$f` as § Messages shows.  Any other answer is a change to make: revise `scope.md` and ask again.
 - **Spec.**  Before implementation starts (`/bts-implement`, or a fix recipe's Step 7), ask the same way with the spec's parts and their files, each invariant with its owner and test, and the Known Uncertainties, a line each.  Record "Spec confirmed within confirmation N: ..." the same way, with `bts recipe confirm <recipe> spec --by manager --answer "$(cat "$f")"`.
 
