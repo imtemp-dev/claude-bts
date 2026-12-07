@@ -182,7 +182,8 @@ If tasks.json exists in the recipe directory:
    task. Derive the list from the row's `Responsibility` cell and the
    contract the blueprint states for that unit — the symbols that must
    change for the invariant it owns to hold. A modify task without
-   scope raises `modify_scope_required` (major) at `bts validate`;
+   scope raises `modify_scope_required` (major) at `bts validate`,
+   unless its file declares no symbols (config, docs, a dotfile);
    declared symbols absent from the target file raise
    `scope_symbol_missing` (critical) at IMPLEMENT DONE.
 

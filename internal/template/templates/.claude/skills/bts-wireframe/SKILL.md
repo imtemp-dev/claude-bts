@@ -142,7 +142,10 @@ directly and every row becomes a task, so it is parsed, not just read:
   scope comes from it, and `bts check task` reports edits outside it.
   A symbol the change removes is written `-name` (`modify
   scope=render,-legacy_render`); a row that edits only the module
-  docstring is `modify scope=__doc__`.
+  docstring is `modify scope=__doc__`.  A name keeps its dots: a Go
+  method is `Server.Handle`, a config key `storage.buckets.clips`.  A
+  row on a file that declares no symbols (a config or data file,
+  documentation, a dotfile such as `.gitignore`) may be plain `modify`.
   The Action cell holds nothing else; notes go in Responsibility.
 - `generate` marks a file a generator writes from the code: an OpenAPI
   document, client types generated from it, generated headers. It is not

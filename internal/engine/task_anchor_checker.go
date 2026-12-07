@@ -20,8 +20,16 @@ var finalTaskAnchorRe = regexp.MustCompile(
 
 // scopeSuffixRe extracts the scope= value from the trailing text of an
 // anchor. Only the first match is used; further tokens are ignored so
-// authors can add informal notes after the scope.
-var scopeSuffixRe = regexp.MustCompile(`\bscope=(-?[A-Za-z_][A-Za-z0-9_,\-\s]*)`)
+// authors can add informal notes after the scope.  The value is a comma
+// list of scopeNamePat names: a name keeps its dots, so a dotted config
+// key (`storage.buckets.clips`) or a Go method (`Server.Handle`) is not
+// cut at its first segment (bts #88).  A dot that ends a name, or a space
+// that is not before a comma, ends the list.
+var scopeSuffixRe = regexp.MustCompile(`\bscope=(` + scopeNamePat + `(?:\s*,\s*` + scopeNamePat + `)*)`)
+
+// scopeNamePat is one scope name: an identifier with an optional removal
+// mark, and dotted segments after it.
+const scopeNamePat = `-?[A-Za-z_][A-Za-z0-9_\-]*(?:\.[A-Za-z0-9_\-]+)*`
 
 // TaskAnchorKey is the normalized "{path} {action}" string used to
 // match final.md anchors against tasks.json Task.Anchor values.
@@ -336,7 +344,8 @@ type taskScopeMinimal struct {
 //
 // Findings:
 //   - modify_scope_required — Action=="modify" but ModifyScope empty
-//     AND the anchor has no scope= suffix.  MAJOR
+//     AND the anchor has no scope= suffix, on a file that declares
+//     symbols (isNonCodeFile).  MAJOR
 //   - scope_mismatch — ModifyScope disagrees with the anchor's scope=
 //     (e.g. spec says {a,b}, tasks.json says {a,c}).  MAJOR
 //   - scope_symbol_missing — a declared symbol cannot be found in the
@@ -388,7 +397,10 @@ func CheckModifyScope(finalPath, tasksPath, projectRoot string) []Issue {
 		// modify_scope_required: both Task.ModifyScope and the anchor's
 		// scope= must supply SOMETHING. If both are empty we cannot
 		// verify anything and the task is effectively unbounded.
-		if len(t.ModifyScope) == 0 && !anchorHasScope {
+		// A file that declares no symbols (a dotfile, a config or data
+		// file, documentation) has none to name, so it needs no scope
+		// (bts #71).
+		if len(t.ModifyScope) == 0 && !anchorHasScope && !isNonCodeFile(t.File) {
 			issues = append(issues, Issue{
 				Category: "modify_scope",
 				Claim:    "modify_scope_required: " + t.ID,
@@ -525,7 +537,9 @@ func missingSymbolsInFile(root, file string, symbols []string) []string {
 		if sym == "" {
 			continue
 		}
-		if !ContainsSymbol(content, sym) {
+		// A Go method is named `Recv.Method` in a scope, which no text in the
+		// file spells; declaresName reads the declarations for it.
+		if !ContainsSymbol(content, sym) && !declaresName(file, content, sym) {
 			missing = append(missing, sym)
 		}
 	}
