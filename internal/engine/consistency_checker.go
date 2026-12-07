@@ -396,9 +396,11 @@ func (t *trackedFiles) withTail(root, rel string) []string {
 // (`.bts/...`) keeps its dot.  A file the document or the recipe's
 // wireframe says will be created is info, not a missing file (trial
 // problem #4: four of five domain-verify criticals on true-shark, three of
-// five on r-003, were these).
+// five on r-003, were these), and so is a file a wireframe `delete` row
+// removes, once it is gone (bts #55).
 func checkCodeReferences(content string, projectRoot, docDir string, result *VerifyResult) {
 	planned := plannedFiles(docDir)
+	deleted := deletedFiles(docDir)
 	completed := docDir != "" && recipePhaseOf(docDir) == "complete"
 	var tracked trackedFiles
 	filePaths := extractFilePaths(content)
@@ -414,11 +416,22 @@ func checkCodeReferences(content string, projectRoot, docDir string, result *Ver
 			}
 		}
 		if _, err := os.Stat(absPath); os.IsNotExist(err) {
-			// In a completed recipe a planned file that is gone is drift,
-			// not a file to be created: after true-shark completed, a PR
-			// review deleted one and verify still called it "to be
-			// created" (trial problem #92).
-			if completed && planned[filepath.ToSlash(filepath.Clean(fp))] {
+			key := filepath.ToSlash(filepath.Clean(fp))
+			if deleted[key] && !planned[key] {
+				// A delete row's file is meant to be gone once the change
+				// is made (bts #55).
+				result.Issues = append(result.Issues, Issue{
+					Category: "file_ref",
+					Claim:    fp,
+					Severity: SeverityInfo,
+					Detail:   "Removed, as the wireframe's delete row plans",
+				})
+				result.Summary.Info++
+			} else if completed && planned[key] {
+				// In a completed recipe a planned file that is gone is drift,
+				// not a file to be created: after true-shark completed, a PR
+				// review deleted one and verify still called it "to be
+				// created" (trial problem #92).
 				result.Issues = append(result.Issues, Issue{
 					Category: "file_ref",
 					Claim:    fp,
@@ -586,6 +599,25 @@ func plannedFiles(docDir string) map[string]bool {
 	}
 	for _, g := range ParseWireframeGenerateRows(string(data)) {
 		out[filepath.ToSlash(filepath.Clean(strings.TrimSpace(g.Path)))] = true
+	}
+	return out
+}
+
+// deletedFiles are the files the recipe's wireframe removes, from its File
+// Structure `delete` rows; empty when the document is not in a recipe.
+func deletedFiles(docDir string) map[string]bool {
+	out := map[string]bool{}
+	if docDir == "" {
+		return out
+	}
+	data, err := os.ReadFile(filepath.Join(docDir, "wireframe.md"))
+	if err != nil {
+		return out
+	}
+	for _, k := range ParseWireframeFileTable(string(data)) {
+		if strings.EqualFold(strings.TrimSpace(k.Action), "delete") {
+			out[filepath.ToSlash(filepath.Clean(strings.TrimSpace(k.Path)))] = true
+		}
 	}
 	return out
 }
