@@ -292,6 +292,12 @@ Enforced in `internal/engine/completion_evidence.go` +
 function so the loop has one oracle rather than two. Set
 `verify.confirm_passes: 1` to restore the old single-round rule.
 
+A fix recipe ends with `<bts>FIX DONE</bts>`, which reads the tests and
+the prove records, not this evidence.  Its fix-spec.md rounds are verify
+only (/bts-recipe-fix Step 6), so `bts recipe log` does not tell them
+they cannot count or ask for audit.  The convergence budget and round
+cap below still apply to them.
+
 ## Convergence {gate: hard}
 
 - critical + major must reach 0 for Level 3.
