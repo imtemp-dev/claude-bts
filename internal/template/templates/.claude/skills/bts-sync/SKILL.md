@@ -183,9 +183,15 @@ when multiple apply:
   - `test:<name>`   — row surfaced by a failing or category="spec" test
   - `midrun:<win>`  — row surfaced by a mid-run review (reviews/midrun-*.md)
 
-**Severity**: critical / major / minor / info. `bts validate` enforces
-the vocabulary; missing or invalid Driver / Severity / ID blocks
-`<bts>IMPLEMENT DONE</bts>`.
+A prefix needs its id (`prove` alone is invalid; `prove:<journey>` is
+not), and a plain word such as `scope` or `implement` is not a driver:
+a row this compare found is `code-diff`.
+
+**Severity**: critical / major / minor / info. `bts validate` lists
+every row's problem at once, with the driver an invalid token most
+likely means. A row without an ID or a Driver blocks
+`<bts>IMPLEMENT DONE</bts>`, and the refusal lists every problem in the
+file.
 
 ## Step 6: Log and Validate
 
