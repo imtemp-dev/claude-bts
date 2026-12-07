@@ -21,6 +21,31 @@ worktree, worked by an Orca worker that `bts feature dispatch` started from
 this session.  You never write an item's code, never push, and never open,
 ready or merge a pull request: ready and merge are the user's.
 
+## Message text
+
+Never put message text in double quotes: the shell runs backticked text
+and `$(...)` inside them, so a message that quotes a command would run it.
+Write the text in a quoted heredoc, which the shell leaves as written: on
+stdin with `--body-file -` for a reply or a message to a worker, and into
+a file for the user's words you record with `--answer`, passed as
+`"$(cat "$f")"`.  A short subject goes in single quotes.  Not
+`"$(cat <<'MSG' ...)"`: macOS's bash 3.2 cannot parse a heredoc inside
+`$(...)` whose text holds an apostrophe.
+
+```bash
+orca orchestration reply --id <message id> --body-file - <<'MSG'
+Scope confirmed within confirmation <n>: <one line on why>
+MSG
+```
+
+```bash
+f=$(mktemp)
+cat > "$f" <<'MSG'
+<their words>
+MSG
+bts feature confirm <feature> --answer "$(cat "$f")"
+```
+
 ## Before the first dispatch
 
 1. `bts orca status` must say this session runs in an Orca terminal or in
@@ -33,8 +58,9 @@ ready or merge a pull request: ready and merge are the user's.
    `review.surface: local` (the default) or `artifact` the user reviews and
    confirms it on a page (/bts-review-page § Feature), recorded with
    `bts feature confirm <feature> --via review --hash <fingerprint>
-   --answer "<their words>"`; otherwise ask, and record
-   `bts feature confirm <feature> --answer "<their words>"`.
+   --answer` and their words; otherwise ask, and record
+   `bts feature confirm <feature> --answer` and their words (§ Message
+   text).
 3. `bts feature dispatch <feature> --via orca` shows the workers that would
    start, each on its base branch.  Under `orca.launch: ask` (the default)
    ask the user once whether to run the feature on Orca; on their yes run it
@@ -49,7 +75,8 @@ ready or merge a pull request: ready and merge are the user's.
 
 In a terminal, run the `check` command the wake names; in a chat, each
 message arrives whole.  Handle the whole batch, then end your turn.  Reply to a question with
-`orca orchestration reply --id <message id> --body "..."`.
+`orca orchestration reply --id <message id>`, the body as § Message text
+shows.
 
 - **A scope or spec to confirm.**  Compare it with the feature's confirmed
   intent and contracts (`bts feature path <feature>`, then `intent.md` and
@@ -70,9 +97,10 @@ message arrives whole.  Handle the whole batch, then end your turn.  Reply to a 
 - **`worker_done`, failed, or an escalation** (a worker stopped without
   reporting).  Read why (`orca orchestration worker-read --dispatch <id>`),
   then send the worker guidance
-  (`orca orchestration send --to dispatch:<id> --subject "..." --body "..."`)
-  or tell the user.  Release an item's attempt only on the user's word
-  (`bts feature item release <feature> <item> --answer "<their words>"`);
+  (`orca orchestration send --to dispatch:<id> --subject '...'
+  --body-file -` with the body on stdin) or tell the user.  Release an
+  item's attempt only on the user's word (`bts feature item release
+  <feature> <item> --answer "$(cat "$f")"`, their words written to `$f`);
   the next dispatch starts it again.
 
 ## Merges and the end

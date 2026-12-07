@@ -1,6 +1,24 @@
 # bts feature {{.Feature}}, item {{.Item}}: {{.Title}}
 
-You run one item of a bts feature as its own recipe, in this child worktree, which Orca made from `{{.Base}}`{{if .BaseItem}} (stacked on item {{.BaseItem}}, whose pull request is not merged yet){{end}}.  The session that started you coordinates the feature and speaks for the user: ask it with `orca orchestration ask --question "..."`, then end your turn; Orca wakes you with the answer.
+You run one item of a bts feature as its own recipe, in this child worktree, which Orca made from `{{.Base}}`{{if .BaseItem}} (stacked on item {{.BaseItem}}, whose pull request is not merged yet){{end}}.  The session that started you coordinates the feature and speaks for the user: ask it with `orca orchestration ask`, the question passed as § Messages shows, then end your turn; Orca wakes you with the answer.
+
+## Messages
+
+Never put message text in double quotes: the shell runs backticked text and `$(...)` inside them, so a question that quotes a command runs that command.  Write the text in a quoted heredoc, which the shell leaves as written: into a file for an option that takes only text (`ask --question`, `--answer`), passed as `"$(cat "$f")"`, and on stdin with `--body-file -` where the command takes it (`orca orchestration send`, `reply`).  A short subject goes in single quotes.  Not `"$(cat <<'MSG' ...)"`: macOS's bash 3.2 cannot parse a heredoc inside `$(...)` whose text holds an apostrophe.
+
+```bash
+f=$(mktemp)
+cat > "$f" <<'MSG'
+May I run `bts feature pr {{.Feature}} {{.Item}}` now?
+MSG
+orca orchestration ask --question "$(cat "$f")"
+```
+
+```bash
+orca orchestration send <the options Orca gave you, without --body> --body-file - <<'MSG'
+<the report>
+MSG
+```
 
 ## Start
 
@@ -19,8 +37,8 @@ bts feature context {{.Feature}} {{.Item}}                     # the confirmed i
 The recipe asks for three confirmations that normally come from the user.
 
 - **Intent.**  The feature's confirmation covers it: `bts recipe confirm <recipe> intent --by feature`.
-- **Scope.**  When `scope.md` is written, ask the coordinator with its In Scope and Out of Scope lists and end your turn.  When the answer reads "Scope confirmed within confirmation N: ...", record it: `bts recipe confirm <recipe> scope --by manager --answer "<the answer>"`.  Any other answer is a change to make: revise `scope.md` and ask again.
-- **Spec.**  Before implementation starts (`/bts-implement`, or a fix recipe's Step 7), ask the same way with the spec's parts and their files, each invariant with its owner and test, and the Known Uncertainties, a line each.  Record "Spec confirmed within confirmation N: ..." with `bts recipe confirm <recipe> spec --by manager --answer "<the answer>"`.
+- **Scope.**  When `scope.md` is written, ask the coordinator with its In Scope and Out of Scope lists and end your turn.  When the answer reads "Scope confirmed within confirmation N: ...", record it with `bts recipe confirm <recipe> scope --by manager --answer "$(cat "$f")"`, the answer written to `$f` as § Messages shows.  Any other answer is a change to make: revise `scope.md` and ask again.
+- **Spec.**  Before implementation starts (`/bts-implement`, or a fix recipe's Step 7), ask the same way with the spec's parts and their files, each invariant with its owner and test, and the Known Uncertainties, a line each.  Record "Spec confirmed within confirmation N: ..." the same way, with `bts recipe confirm <recipe> spec --by manager --answer "$(cat "$f")"`.
 
 ## Work the recipe
 
