@@ -190,8 +190,9 @@ For each invariant in Section 2, describe ONE scenario that WOULD
 violate it if the enforcement mechanism were removed. This feeds the
 falsifiers: each illegal cell above needs a test that the transition is
 refused, tagged `[illegal-cell: <label>]` on its row in final.md
-(`bts validate` checks it), and the prove stage's able-to-fail run breaks
-that enforcement to show the test catches it.
+(`bts validate` checks it; in a design or blueprint recipe `bts verify
+draft.md` checks the draft's rows each round), and the prove stage's
+able-to-fail run breaks that enforcement to show the test catches it.
 
 | Invariant | Violating scenario | Enforcement checked |
 |-----------|---------------------|---------------------|

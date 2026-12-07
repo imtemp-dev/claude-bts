@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 
@@ -10,16 +11,21 @@ import (
 
 // CheckIllegalCellFalsifiers checks that every illegal cell domain.md § 4
 // declares has a test that the transition is refused: a
-// `[illegal-cell: <label>]` tag on that test's row in final.md § 2.
-// Returns one critical issue per untagged cell.
-func CheckIllegalCellFalsifiers(domainPath, finalPath string) []Issue {
+// `[illegal-cell: <label>]` tag on that test's row in docPath, final.md
+// § 2 or, while the spec loop runs, draft.md (bts #57).  Returns one
+// critical issue per untagged cell.
+func CheckIllegalCellFalsifiers(domainPath, docPath string) []Issue {
 	cells, err := parseIllegalCells(domainPath)
 	if err != nil || len(cells) == 0 {
 		return nil
 	}
-	data, err := os.ReadFile(finalPath)
+	data, err := os.ReadFile(docPath)
 	if err != nil {
 		return nil
+	}
+	where := filepath.Base(docPath)
+	if strings.EqualFold(where, "final.md") {
+		where = "final.md § 2"
 	}
 	covered := map[string]bool{}
 	for _, m := range illegalCellTagRe.FindAllStringSubmatch(string(data), -1) {
@@ -32,7 +38,7 @@ func CheckIllegalCellFalsifiers(domainPath, finalPath string) []Issue {
 				Category: "falsify",
 				Claim:    "untested_illegal_cell: " + cell,
 				Severity: "critical",
-				Detail:   "domain.md §4 declares cell '" + cell + "' ILLEGAL but no falsifier row in final.md § 2 carries `[illegal-cell: " + cell + "]`. Write a test that the transition is refused, tag its row, and (in a build recipe) record it with `bts falsifier run`.",
+				Detail:   "domain.md §4 declares cell '" + cell + "' ILLEGAL but no falsifier row in " + where + " carries `[illegal-cell: " + cell + "]`. Write a test that the transition is refused, tag its row, and (in a build recipe) record it with `bts falsifier run`.",
 			})
 		}
 	}
