@@ -10,7 +10,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -435,11 +437,12 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 	if err != nil {
 		return nil, fmt.Errorf("copy project: %w", err)
 	}
-	apply := exec.Command("git", "apply", "--whitespace=nowarn", "-")
-	apply.Dir = dir
-	apply.Stdin = bytes.NewReader(patch)
-	if out, err := apply.CombinedOutput(); err != nil {
-		return nil, fmt.Errorf("the patch does not apply to the current code: %v: %s", err, strings.TrimSpace(string(out)))
+	appliedWith, err := applyMutation(dir, patch)
+	if err != nil {
+		return nil, err
+	}
+	if appliedWith != "" {
+		fmt.Fprintf(sink, "[bts] %s: the patch no longer applies with its full context, since lines near the mutation changed; placed with git apply %s\n", inv, appliedWith)
 	}
 	var output bytes.Buffer
 	if setup != "" {
@@ -468,6 +471,7 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 		Patch:             patchRel,
 		PatchHash:         state.ContentHash(patch),
 		Files:             files,
+		AppliedWith:       appliedWith,
 		Setup:             setup,
 		Command:           falsifierCmd,
 		ExitCode:          run.ExitCode,
@@ -479,6 +483,87 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 		Isolation:         isolation,
 		RunAt:             time.Now().UTC().Format(time.RFC3339),
 	}, nil
+}
+
+// applyMutation applies a mutation patch in dir, a copy of the project:
+// as written, then with one line of context each side (-C1), then, when
+// every hunk removes a line that places it, with none (-C0).  A stored
+// patch carries three lines of context, so an edit near the mutation, a
+// comment included, stopped it applying though the mutated lines were
+// the same, and each round the patch was rebuilt by hand (bts #22).  It
+// returns the option that placed the patch, "" when it applied as
+// written; git apply changes nothing when it fails.
+func applyMutation(dir string, patch []byte) (string, error) {
+	apply := func(opt string) ([]byte, error) {
+		args := []string{"apply", "--whitespace=nowarn"}
+		if opt != "" {
+			args = append(args, opt)
+		}
+		cmd := exec.Command("git", append(args, "-")...)
+		cmd.Dir = dir
+		cmd.Stdin = bytes.NewReader(patch)
+		return cmd.CombinedOutput()
+	}
+	out, err := apply("")
+	if err == nil {
+		return "", nil
+	}
+	anchored := everyHunkRemoves(patch)
+	opts := []string{"-C1"}
+	if anchored {
+		opts = append(opts, "-C0")
+	}
+	for _, opt := range opts {
+		if _, rerr := apply(opt); rerr == nil {
+			return opt, nil
+		}
+	}
+	why := "the mutated lines changed, so the patch no longer says what to break: write a new mutation against the current code"
+	if !anchored {
+		why = "it does not apply with one line of context either, and a hunk that only adds lines cannot be placed without context: write a new mutation against the current code"
+	}
+	return "", fmt.Errorf("the patch does not apply to the current code: %s (%v: %s)", why, err, strings.TrimSpace(string(out)))
+}
+
+var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
+
+// everyHunkRemoves reports whether each hunk of a unified diff removes at
+// least one line, which places the hunk when its context is dropped.
+func everyHunkRemoves(patch []byte) bool {
+	count := func(s string) int {
+		if s == "" {
+			return 1
+		}
+		n, _ := strconv.Atoi(s)
+		return n
+	}
+	hunks, oldLeft, newLeft, removes := 0, 0, 0, false
+	for _, line := range strings.Split(string(patch), "\n") {
+		if oldLeft > 0 || newLeft > 0 {
+			switch {
+			case strings.HasPrefix(line, "-"):
+				oldLeft--
+				removes = true
+			case strings.HasPrefix(line, "+"):
+				newLeft--
+			case strings.HasPrefix(line, `\`): // "\ No newline at end of file"
+			default:
+				oldLeft--
+				newLeft--
+			}
+			if oldLeft <= 0 && newLeft <= 0 && !removes {
+				return false
+			}
+			continue
+		}
+		m := hunkHeaderRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		hunks++
+		oldLeft, newLeft, removes = count(m[1]), count(m[2]), false
+	}
+	return hunks > 0
 }
 
 // copyProjectTo copies the project's files into dir. In a git repository
