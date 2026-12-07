@@ -22,6 +22,7 @@ it itself in a fresh copy, and keeps only what fails again.
 ```bash
 bts interrogate prepare {id}            # two adversaries; one for an express recipe
 bts interrogate prepare {id} --adversaries 3   # a contested or security-sensitive change
+bts interrogate prepare {id} --setup "<command>"   # the copies need a setup the settings do not give
 ```
 
 An express build recipe (`Mode: express` in `bts recipe status`) takes one
@@ -35,6 +36,13 @@ hash, or for a recipe that names no code files (a fix recipe) the git
 commit and the files that differ from it. That record is what tells a
 small change after the run from a large one (After a large change,
 below).
+
+Each copy first runs the project's setup, as every copy bts makes does
+(Step 4).  When none applies and the project has ignored dependency
+directories (`node_modules`, a virtualenv), prepare names those the
+copies lack.  If the tests need them, run the setup in each seat's copy
+before Step 3, and give it to the later copies with `implement.setup_cmd`
+or `--setup`.
 
 ## Step 2: Write the intent
 
@@ -70,7 +78,8 @@ Read the dropped reasons; do not argue them back in.
 A copy holds what git lists, so an ignored virtualenv or `node_modules` is
 not in it.  Every copy (the adversaries' too) first runs the project's
 setup: `implement.setup_cmd` in `.bts/config/settings.yaml`, else the
-feature's setup, or `--setup "<command>"` on verify and `--recheck`.
+feature's setup, or `--setup "<command>"` on prepare (with or without
+`--rescope`), verify and `--recheck`, the same command each time.
 When reruns stop on a missing dependency and the recipe's own tests fail
 in such a copy too, verify records nothing and says so: give the copies a
 setup and verify again.  A recheck keeps those findings' status.
