@@ -31,6 +31,66 @@ var validDriverRe = regexp.MustCompile(
 	`^(?:code-diff|sync-check|interrogate:[\w\.\-]+|prove:[\w\.\-]+|review:[\w\.\-]+|test:[^,|]+|midrun:[\w\.\-]+|simulate:[\w\.\-]+)$`,
 )
 
+// DeviationDriverVocabulary is the driver list a message names: what
+// validDriverRe accepts, less the legacy simulate.
+const DeviationDriverVocabulary = "code-diff | sync-check | interrogate:<id> | prove:<journey> | review:<id> | test:<name> | midrun:<window>"
+
+// driverWords maps a word a writer reaches for to the driver it most
+// likely means (bts #84).  It only feeds a suggestion: the vocabulary
+// stays exact, so a document says which driver it means.
+var driverWords = map[string]string{
+	"code": "code-diff", "diff": "code-diff", "codediff": "code-diff", "code_diff": "code-diff", "code diff": "code-diff",
+	"scope": "code-diff", "implement": "code-diff", "implementation": "code-diff", "impl": "code-diff", "build": "code-diff",
+	"sync": "sync-check", "synccheck": "sync-check", "sync_check": "sync-check", "sync check": "sync-check",
+}
+
+// driverIDs are the drivers that take an id, with the id each names.
+var driverIDs = map[string]string{
+	"interrogate": "<id>", "prove": "<journey>", "review": "<id>", "test": "<name>", "midrun": "<window>",
+}
+
+// A bare finding id: a review's (CRT-001, MAJ-005, MIN-002, INF-001) or
+// an interrogate run's (F-001).
+var (
+	reviewFindingIDRe      = regexp.MustCompile(`^(?i:CRT|MAJ|MIN|INF)-\d+$`)
+	interrogateFindingIDRe = regexp.MustCompile(`^(?i:F)-\d+$`)
+)
+
+// suggestDriver names the driver an invalid token most likely means, or
+// "" when nothing is close: a common word (`scope` → code-diff), a
+// driver in the wrong case, a prefix without its id (`prove` →
+// prove:<journey>) or with another separator (`review MAJ-005`), or a
+// bare finding id (`MAJ-005` → review:MAJ-005).
+func suggestDriver(d string) string {
+	t := strings.TrimSpace(d)
+	low := strings.ToLower(t)
+	if s, ok := driverWords[low]; ok {
+		return s
+	}
+	if low == "code-diff" || low == "sync-check" {
+		return low
+	}
+	if id, ok := driverIDs[low]; ok {
+		return low + ":" + id
+	}
+	for p := range driverIDs {
+		if len(t) <= len(p)+1 || !strings.EqualFold(t[:len(p)], p) || !strings.ContainsRune(" :/=#-(", rune(t[len(p)])) {
+			continue
+		}
+		rest := strings.TrimSpace(strings.TrimSuffix(t[len(p)+1:], ")"))
+		if cand := p + ":" + rest; rest != "" && validDriverRe.MatchString(cand) {
+			return cand
+		}
+	}
+	if reviewFindingIDRe.MatchString(t) {
+		return "review:" + strings.ToUpper(t)
+	}
+	if interrogateFindingIDRe.MatchString(t) {
+		return "interrogate:" + strings.ToUpper(t)
+	}
+	return ""
+}
+
 // validSeverity is the set of severities acceptable in the Severity
 // column. info is included for completeness even though it is unusual
 // in a deviation context.
@@ -233,16 +293,22 @@ func CheckDeviationSchema(path string) []Issue {
 				Category: "deviation",
 				Claim:    "driver_missing: " + r.ID,
 				Severity: "critical",
-				Detail:   "deviation.md: " + r.ID + " (" + r.Section + ") has no Driver. Each row must cite code-diff | sync-check | simulate:{id} | review:{id} | test:{name} | midrun:{window}.",
+				Detail:   "deviation.md: " + r.ID + " (" + r.Section + ") has no Driver. Each row cites at least one of: " + DeviationDriverVocabulary + ".",
 			})
 		} else {
+			// Every bad driver of the row is reported, each with the
+			// driver it most likely means (bts #84).
 			for _, d := range r.Drivers {
 				if !validDriverRe.MatchString(d) {
+					hint := ""
+					if s := suggestDriver(d); s != "" {
+						hint = " did you mean `" + s + "`?"
+					}
 					issues = append(issues, Issue{
 						Category: "deviation",
 						Claim:    "driver_invalid: " + r.ID + ":" + d,
 						Severity: "major",
-						Detail:   "deviation.md: " + r.ID + " driver '" + d + "' is outside the vocabulary (code-diff|sync-check|interrogate:...|prove:...|review:...|test:...|midrun:...).",
+						Detail:   "deviation.md: " + r.ID + " driver '" + d + "' is outside the vocabulary;" + hint + " Drivers: " + DeviationDriverVocabulary + ".",
 					})
 				}
 			}

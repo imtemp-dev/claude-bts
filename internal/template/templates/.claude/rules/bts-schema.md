@@ -510,21 +510,26 @@ Recipe: {id}
 - Deviations: N
 
 ## Not Implemented
-| Item | File | Reason |
-|------|------|--------|
+| ID | Item | File | Driver | Severity | Reason |
+|----|------|------|--------|----------|--------|
 
 ## Spec Additions
-| Item | File | Description |
-|------|------|-------------|
+| ID | Item | File | Driver | Severity | Description |
+|----|------|------|--------|----------|-------------|
 
 ## Deviations
-| Item | Spec Says | Code Has | Resolution |
-|------|-----------|----------|------------|
+| ID | Item | Spec Says | Code Has | Driver | Severity | Resolution |
+|----|------|-----------|----------|--------|----------|------------|
 ```
 
 Required sections:
 - Summary with counts
 - Tables for each category (may be empty)
+
+Every row carries a unique `D-NNN` ID, at least one Driver (comma-separated:
+`code-diff | sync-check | interrogate:<id> | prove:<journey> | review:<id> |
+test:<name> | midrun:<window>`) and a Severity (critical / major / minor /
+info); `bts validate` checks them, as /bts-sync's Step 5 describes.
 
 ## project-status.md
 

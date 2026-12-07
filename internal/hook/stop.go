@@ -851,14 +851,22 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 	// must carry an ID, at least one Driver from the vocabulary, and a
 	// valid Severity. Critical-level findings (missing ID / missing
 	// driver) block completion; lower severities surface via
-	// `bts validate`.
-	for _, issue := range engine.CheckDeviationSchema(deviationPath) {
+	// `bts validate`.  The refusal names every problem in the file, not
+	// the first, so the writer fixes it in one pass (bts #84).
+	devIssues := engine.CheckDeviationSchema(deviationPath)
+	blocking := 0
+	for _, issue := range devIssues {
 		if issue.Severity == "critical" {
-			return blockOutput(fmt.Sprintf(
-				"deviation.md schema failure: %s — %s",
-				issue.Claim, issue.Detail,
-			)), nil
+			blocking++
 		}
+	}
+	if blocking > 0 {
+		var b strings.Builder
+		fmt.Fprintf(&b, "deviation.md schema failure: %d critical problem(s) block completion. Fix every row below in one pass (`bts validate` lists the same):", blocking)
+		for _, issue := range devIssues {
+			fmt.Fprintf(&b, "\n- [%s] %s", issue.Severity, issue.Detail)
+		}
+		return blockOutput(b.String()), nil
 	}
 
 	// 6. Modify scope gate (Phase 14): for Action=="modify" tasks,
