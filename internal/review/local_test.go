@@ -106,6 +106,20 @@ func TestLocalRound_ImportReadsDataAndMarksPicked(t *testing.T) {
 	}
 }
 
+// bts #61: importing from a local page that has no rounds yet told the
+// session to export the page with ArtifactData, the claude.ai flow.  A
+// local page's data is already on disk, so no round is waiting.
+func TestLocalRound_ImportWithNoRoundsIsNotAnExport(t *testing.T) {
+	_, sub := localPage(t)
+	rounds, err := Import(sub, "", 0)
+	if err != nil {
+		t.Fatalf("a local page with no rounds yet is not an error, got %v", err)
+	}
+	if len(rounds) != 0 {
+		t.Fatalf("imported %+v from a page with no rounds", rounds)
+	}
+}
+
 func TestLocalProposal_GoesStraightToThePage(t *testing.T) {
 	_, sub := localPage(t)
 	_ = PutDoc(sub, "notes", "n-1", map[string]interface{}{"label": "Purpose", "text": "Say more.", "kind": "note", "status": "submitted", "round": 1})

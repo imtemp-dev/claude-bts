@@ -94,7 +94,8 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 	// A local page's data is already on disk: no export, and the rounds
 	// taken are marked picked on the page as ArtifactData's update did.
 	local := s.Surface == SurfaceLocal
-	if local && strings.TrimSpace(dir) == "" {
+	fromPage := local && strings.TrimSpace(dir) == ""
+	if fromPage {
 		dir = DataPath(sub)
 	}
 	if strings.TrimSpace(dir) == "" {
@@ -109,6 +110,11 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		return nil, err
 	}
 	if len(rounds) == 0 {
+		// Read from a local page itself, no rounds means the user has
+		// sent none yet; there is nothing to export (bts #61).
+		if fromPage {
+			return nil, nil
+		}
 		return nil, fmt.Errorf("no rounds in %s: export the page's rounds and notes with ArtifactData out_dir first", dir)
 	}
 	before, err := currentHashes(sub)
