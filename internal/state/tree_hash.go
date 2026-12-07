@@ -97,7 +97,14 @@ func treeHashSkips(path string) bool {
 	if path == "" || strings.HasSuffix(path, "/") {
 		return true
 	}
-	switch strings.SplitN(path, "/", 2)[0] {
+	return IsToolingPath(path)
+}
+
+// IsToolingPath reports whether a project-relative path lies under .git/,
+// .bts/, .claude/ or .verify/: git's and bts's state, the agent's skills
+// and drive evidence, which TreeHash leaves out and no generator reads.
+func IsToolingPath(path string) bool {
+	switch strings.SplitN(filepath.ToSlash(filepath.Clean(path)), "/", 2)[0] {
 	case ".git", ".bts", ".claude", ".verify":
 		return true
 	}

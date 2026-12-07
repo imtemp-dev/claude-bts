@@ -37,9 +37,14 @@ type GeneratedRun struct {
 	FilesHash string   `json:"files_hash"`
 	Changed   []string `json:"changed,omitempty"` // paths the runs rewrote
 	Missing   []string `json:"missing,omitempty"` // paths absent after the runs
-	// CodeHash is engine.CodeHash after the last run.
+	// CodeHash is engine.GeneratorCodeHash after the last run: the recipe's
+	// code files less the agent's tooling (.claude/, .bts/, .verify/).
 	CodeHash string `json:"code_hash,omitempty"`
-	RunAt    string `json:"run_at"`
+	// CodeFiles is each of those files with its hash, so a stale check can
+	// name what changed (engine.GeneratorCodeFiles); absent on the tree
+	// fallback and on records written before it.
+	CodeFiles map[string]string `json:"code_files,omitempty"`
+	RunAt     string            `json:"run_at"`
 }
 
 // Passed reports whether every generator ran and exited 0, and every

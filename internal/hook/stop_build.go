@@ -375,15 +375,18 @@ func generatedCurrent(root, recipeID string) *HookOutput {
 	if err != nil {
 		return blockOutput(fmt.Sprintf("build-evidence.json is unreadable (%v). Run `bts check generated %s`.", err, recipeID))
 	}
-	hash, herr := engine.CodeHash(root, recipeID)
+	// The code the generators read: the agent's tooling (.claude/ and the
+	// like) is no input to a generator (bts #96).
+	hash, herr := engine.GeneratorCodeHash(root, recipeID)
 	if herr != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
+	codeFiles, _ := engine.GeneratorCodeFiles(root, recipeID)
 	_, filesHash, ferr := engine.GeneratedFiles(root, engine.GenerateRowPaths(rows))
 	if ferr != nil {
 		return blockOutput(fmt.Sprintf("The generated files are unreadable (%v).", ferr))
 	}
-	if reason := engine.CheckGeneratedCurrent(ev.Generated, rows, hash, filesHash, recipeID); reason != "" {
+	if reason := engine.CheckGeneratedCurrent(ev.Generated, rows, hash, codeFiles, filesHash, recipeID); reason != "" {
 		return blockOutput(reason)
 	}
 	return nil

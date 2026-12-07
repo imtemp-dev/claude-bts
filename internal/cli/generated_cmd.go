@@ -95,12 +95,22 @@ func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer
 			return nil, err
 		}
 		g.Runs = append(g.Runs, run)
-		g.CodeHash = run.CodeHash
 		// A later generator usually reads an earlier one's output (types
 		// from the OpenAPI document), so a failure stops the chain.
 		if !run.Passed() {
 			break
 		}
+	}
+	// The code the generators read: the recipe's code files less the
+	// agent's tooling, each named so a stale check can say which changed
+	// (bts #96).
+	code, herr := engine.GeneratorCodeHash(root, recipeID)
+	if herr != nil {
+		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this check records none)\n", herr)
+	}
+	g.CodeHash = code
+	if files, ferr := engine.GeneratorCodeFiles(root, recipeID); ferr == nil {
+		g.CodeFiles = files
 	}
 
 	after, filesHash, err := engine.GeneratedFiles(root, paths)

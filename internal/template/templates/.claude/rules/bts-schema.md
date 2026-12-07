@@ -491,10 +491,14 @@ Only the CLI writes it; never edit it by hand.
   `generate` rows name, in row order, stopping at the first failure, and
   writes `generated`: the runs, the rows' paths, `files_hash` over them
   after the runs, the paths the runs rewrote (`changed`) or did not write
-  (`missing`), and `code_hash`.  Gate `generated_current` at IMPLEMENT DONE
-  counts it only when every run passed, the rows still name the same
-  paths and generators, and both `code_hash` and `files_hash` still match
-  the disk.
+  (`missing`), and `code_hash` with `code_files` (each file's hash).  The
+  code is the recipe's code files less the agent's tooling (`.claude/`,
+  `.bts/`, `.verify/`), which no generator reads, so editing a skill's
+  flows does not make the check stale.  Gate `generated_current` at
+  IMPLEMENT DONE counts it only when every run passed, the rows still name
+  the same paths and generators, and both `code_hash` and `files_hash`
+  still match the disk; when the code moved, it names the files that
+  changed.
 
 ## final.md: Known Uncertainties
 

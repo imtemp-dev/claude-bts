@@ -104,7 +104,7 @@ func TestCheckGeneratedCurrent(t *testing.T) {
 			FilesHash: "f1", CodeHash: "c1",
 		}
 	}
-	if got := CheckGeneratedCurrent(nil, nil, "c1", "f1", "r-1"); got != "" {
+	if got := CheckGeneratedCurrent(nil, nil, "c1", nil, "f1", "r-1"); got != "" {
 		t.Fatalf("no generate rows, no gate: %q", got)
 	}
 	cases := []struct {
@@ -126,7 +126,7 @@ func TestCheckGeneratedCurrent(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := CheckGeneratedCurrent(c.g, c.rows, c.code, c.file, "r-1")
+			got := CheckGeneratedCurrent(c.g, c.rows, c.code, nil, c.file, "r-1")
 			if c.want == "" && got != "" || c.want != "" && !strings.Contains(got, c.want) {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
