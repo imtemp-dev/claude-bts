@@ -595,6 +595,9 @@ run. For each Uncertainty entry:
 3. Do NOT delete entries. The Known Uncertainties section is a persistent
    audit trail showing which runtime concerns were raised and how they
    were addressed.
+4. Run `bts validate`: it names each line written like a resolution that
+   the completion gate will not count (`resolution_malformed`).  Fix
+   those before logging.
 
 Log:
 ```bash

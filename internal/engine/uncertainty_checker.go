@@ -2,6 +2,7 @@ package engine
 
 import (
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -45,12 +46,38 @@ func CheckKnownUncertainties(finalPath string) (all []UncertaintyEntry, unresolv
 	if err != nil {
 		return nil, nil, err
 	}
-	content := string(data)
+	for _, b := range uncertaintyBlocks(string(data)) {
+		headingLine := strings.SplitN(b.text, "\n", 2)[0]
+		entry := UncertaintyEntry{
+			Heading:    strings.TrimSpace(strings.TrimPrefix(headingLine, "###")),
+			ID:         b.id,
+			LineNumber: b.line,
+			Status:     classifyResolution(b.text),
+		}
+		all = append(all, entry)
+		if entry.Status == "" {
+			unresolved = append(unresolved, entry)
+		}
+	}
+	return all, unresolved, nil
+}
 
+// uncertaintyBlock is one `### U-NNN` entry: its id, the 1-based line of
+// its heading in the document, and its text from the heading to the next
+// entry or the end of the section.
+type uncertaintyBlock struct {
+	id   string
+	line int
+	text string
+}
+
+// uncertaintyBlocks splits the "## Known Uncertainties" section of a
+// document into its entries, or returns nil when there is no section.
+func uncertaintyBlocks(content string) []uncertaintyBlock {
 	// Locate the section. Without a header, there are no entries to check.
 	loc := uncertaintySectionRe.FindStringIndex(content)
 	if loc == nil {
-		return nil, nil, nil
+		return nil
 	}
 
 	// Scope the parse to the section body: from the end of the header
@@ -68,6 +95,7 @@ func CheckKnownUncertainties(finalPath string) (all []UncertaintyEntry, unresolv
 	bodyStartLine := strings.Count(content[:bodyStart], "\n") + 1
 
 	// Walk entries: split the body at each ### U-NNN heading.
+	var blocks []uncertaintyBlock
 	headings := uncertaintyHeadingRe.FindAllStringSubmatchIndex(body, -1)
 	for i, m := range headings {
 		// m = [full-start, full-end, id-start, id-end]
@@ -76,22 +104,84 @@ func CheckKnownUncertainties(finalPath string) (all []UncertaintyEntry, unresolv
 		if i+1 < len(headings) {
 			entryEnd = headings[i+1][0]
 		}
-		block := body[entryStart:entryEnd]
+		blocks = append(blocks, uncertaintyBlock{
+			id:   strings.TrimSpace(body[m[2]:m[3]]),
+			line: bodyStartLine + strings.Count(body[:entryStart], "\n"),
+			text: body[entryStart:entryEnd],
+		})
+	}
+	return blocks
+}
 
-		headingLine := strings.SplitN(block, "\n", 2)[0]
-		id := strings.TrimSpace(block[m[2]-m[0] : m[3]-m[0]])
-		entry := UncertaintyEntry{
-			Heading:    strings.TrimSpace(strings.TrimPrefix(headingLine, "###")),
-			ID:         id,
-			LineNumber: bodyStartLine + strings.Count(body[:entryStart], "\n"),
-			Status:     classifyResolution(block),
-		}
-		all = append(all, entry)
-		if entry.Status == "" {
-			unresolved = append(unresolved, entry)
+// UncertaintyResolutionFormat is the resolution line the IMPLEMENT DONE
+// gate counts, as a message states it.
+const UncertaintyResolutionFormat = "`Resolved [L4]: <observation>` (a test or command confirmed it; `[L5]` when the app was driven), `Diverged: <observation>` or `Still-unknown: <reason>`, at the start of its own line; a part goes in parentheses or after `for` before the level (`Resolved (reads) [L4]: …`)"
+
+// resolutionLikeRe finds a line in an entry that reads as an attempt at a
+// resolution: after any indentation, list marker or emphasis, one of the
+// three markers (or `still unknown`, or `Resolution:`) starts it.
+var resolutionLikeRe = regexp.MustCompile(`(?i)^([ \t]*(?:[-*+>][ \t]+|\d+[.)][ \t]+)?(?:\*\*|__|\*|_)?)(resolved\b|diverged\b|still[- ]unknown\b|resolution[ \t]*(?:\*\*|__)?[ \t]*:)`)
+
+// CheckUncertaintyResolutions reports each line of a "## Known
+// Uncertainties" entry that starts like a resolution but that the
+// IMPLEMENT DONE gate will not count (bts #85), so it is named when it
+// is written rather than at the end of the recipe.  An entry with no
+// resolution line is still open, which is not a format error: entries are
+// classified at /bts-implement Step 5.7.  A missing file is no issue.
+func CheckUncertaintyResolutions(path string) []Issue {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var issues []Issue
+	for _, b := range uncertaintyBlocks(string(data)) {
+		for i, line := range strings.Split(b.text, "\n") {
+			reason := resolutionProblem(line)
+			if reason == "" {
+				continue
+			}
+			lineNo := b.line + i
+			issues = append(issues, Issue{
+				Category: "known_uncertainties",
+				Claim:    "resolution_malformed: " + b.id + " (line " + itoa(lineNo) + ")",
+				Severity: "major",
+				Detail: filepath.Base(path) + " line " + itoa(lineNo) + ": " + b.id + " `" + strings.TrimSpace(line) + "` will not count at IMPLEMENT DONE: " +
+					reason + ". Write " + UncertaintyResolutionFormat + ".",
+			})
 		}
 	}
-	return all, unresolved, nil
+	return issues
+}
+
+// resolutionProblem says why a line that starts like a resolution will
+// not count, or returns "" when the line counts or is no resolution.
+func resolutionProblem(line string) string {
+	m := resolutionLikeRe.FindStringSubmatch(line)
+	if m == nil {
+		return ""
+	}
+	if r := uncertaintyResolRe.FindStringSubmatch(line); r != nil {
+		if !strings.EqualFold(r[1], "resolved") {
+			return ""
+		}
+		switch {
+		case r[2] == "":
+			return "Resolved needs a level, [L4] or [L5]"
+		case r[2] < "4":
+			return "[L" + r[2] + "] is a reasoned resolution, and Resolved counts only with [L4] or [L5]"
+		}
+		return ""
+	}
+	word := strings.ToLower(m[2])
+	switch {
+	case m[1] != "":
+		return "a marker starts its line bare, with no indentation, list marker or emphasis"
+	case strings.HasPrefix(word, "resolution"):
+		return "Resolution: is not a marker"
+	case strings.HasPrefix(word, "still unknown"):
+		return "the marker is Still-unknown, with a hyphen"
+	}
+	return "after the marker comes only a part in parentheses or after `for`, then a level, then a colon and the text"
 }
 
 // classifyResolution returns the lower-cased marker ("resolved" |
