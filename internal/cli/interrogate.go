@@ -22,6 +22,7 @@ import (
 //
 //   bts interrogate prepare <id> [--adversaries 2]   copies + seats
 //   bts interrogate prepare <id> --rescope           one seat on what changed since the last round
+//   bts interrogate prepare <id> --setup "<cmd>"     each copy runs it first (both forms)
 //   bts interrogate verify <id>                      rerun every finding the current round reported
 //   bts interrogate verify <id> --recheck            rerun open and fixed findings after fixes
 //   bts interrogate waive <id> --finding F-001 --reason "..."
@@ -50,6 +51,7 @@ func init() {
 	interrogateCmd.AddCommand(interrogatePrepareCmd, interrogateVerifyCmd, interrogateWaiveCmd)
 	interrogatePrepareCmd.Flags().Int("adversaries", 2, "Adversary seats: 2, or 3 for a contested or security-sensitive change; an express recipe takes 1 by default, up to 3 (with --rescope: 1 by default, up to 3)")
 	interrogatePrepareCmd.Flags().Bool("rescope", false, "After a large change to a verified run: a new round on the files changed since the last one")
+	interrogatePrepareCmd.Flags().String("setup", "", "Command run in each adversary's copy first, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup)")
 	interrogateVerifyCmd.Flags().Bool("recheck", false, "After fixes: rerun open and fixed findings on the current code")
 	interrogateVerifyCmd.Flags().Int("timeout", 600, "Seconds before each run is killed")
 	interrogateVerifyCmd.Flags().String("setup", "", "Command run in each rerun's copy first, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup)")
@@ -87,12 +89,13 @@ var interrogatePrepareCmd = &cobra.Command{
 		}
 		n, _ := cmd.Flags().GetInt("adversaries")
 		rescope, _ := cmd.Flags().GetBool("rescope")
+		setup, _ := cmd.Flags().GetString("setup")
 		var run *state.InterrogateRun
 		if rescope {
 			if !cmd.Flags().Changed("adversaries") {
 				n = 1
 			}
-			run, err = executeInterrogateRescope(root, args[0], n)
+			run, err = executeInterrogateRescopeWith(root, args[0], n, setup, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -108,7 +111,7 @@ var interrogatePrepareCmd = &cobra.Command{
 			if !cmd.Flags().Changed("adversaries") {
 				n = 0 // the recipe's own default: 1 for express, else 2
 			}
-			run, err = executeInterrogatePrepare(root, args[0], n)
+			run, err = executeInterrogatePrepareWith(root, args[0], n, setup, cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -329,9 +332,14 @@ type adversaryReport struct {
 	} `json:"findings"`
 }
 
-// executeInterrogatePrepare seats n adversaries; n 0 is the recipe's
-// default, one seat for an express recipe and two for any other.
 func executeInterrogatePrepare(root, recipeID string, n int) (*state.InterrogateRun, error) {
+	return executeInterrogatePrepareWith(root, recipeID, n, "", os.Stderr)
+}
+
+// executeInterrogatePrepareWith seats n adversaries; n 0 is the recipe's
+// default, one seat for an express recipe and two for any other.  Each
+// copy first runs copySetup(setupFlag); what that says goes to sink.
+func executeInterrogatePrepareWith(root, recipeID string, n int, setupFlag string, sink io.Writer) (*state.InterrogateRun, error) {
 	recipe, err := state.LoadRecipeState(root, recipeID)
 	if err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
@@ -360,7 +368,7 @@ func executeInterrogatePrepare(root, recipeID string, n int) (*state.Interrogate
 	if n == 1 {
 		angles = []string{expressAngle}
 	}
-	if err := seatAdversaries(root, recipeID, run, angles); err != nil {
+	if err := seatAdversaries(root, recipeID, run, angles, setupFlag, sink); err != nil {
 		return nil, err
 	}
 	if err := state.SaveInterrogateRun(root, recipeID, run); err != nil {
@@ -371,11 +379,16 @@ func executeInterrogatePrepare(root, recipeID string, n int) (*state.Interrogate
 	return run, nil
 }
 
-// executeInterrogateRescope opens a new round on a verified run, scoped to
-// the files changed since the round before (trial problem #52): one seat
-// by default, attacking the change. The run's earlier findings stay, so a
-// fix they needed still has to hold on the current code.
 func executeInterrogateRescope(root, recipeID string, n int) (*state.InterrogateRun, error) {
+	return executeInterrogateRescopeWith(root, recipeID, n, "", os.Stderr)
+}
+
+// executeInterrogateRescopeWith opens a new round on a verified run, scoped
+// to the files changed since the round before (trial problem #52): one
+// seat by default, attacking the change. The run's earlier findings stay,
+// so a fix they needed still has to hold on the current code.  The new
+// seats' copies run copySetup(setupFlag) first.
+func executeInterrogateRescopeWith(root, recipeID string, n int, setupFlag string, sink io.Writer) (*state.InterrogateRun, error) {
 	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
@@ -430,7 +443,7 @@ func executeInterrogateRescope(root, recipeID string, n int) (*state.Interrogate
 		run.ScopeLines[f] = strings.Join(parts, ", ")
 	}
 	run.VerifiedAt = ""
-	if err := seatAdversaries(root, recipeID, run, angles); err != nil {
+	if err := seatAdversaries(root, recipeID, run, angles, setupFlag, sink); err != nil {
 		return nil, err
 	}
 	if err := state.SaveInterrogateRun(root, recipeID, run); err != nil {
@@ -443,8 +456,10 @@ func executeInterrogateRescope(root, recipeID string, n int) (*state.Interrogate
 }
 
 // seatAdversaries records what the code is now (CodeSeen) and gives each
-// angle a seat in run.CurrentRound() with its own copy of the project.
-func seatAdversaries(root, recipeID string, run *state.InterrogateRun, angles []string) error {
+// angle a seat in run.CurrentRound() with its own copy of the project,
+// which first runs copySetup(setupFlag).  With no setup it names the
+// project's ignored dependency directories the copies lack (bts #33).
+func seatAdversaries(root, recipeID string, run *state.InterrogateRun, angles []string, setupFlag string, sink io.Writer) error {
 	if err := os.MkdirAll(filepath.Join(state.RecipeDir(root, recipeID), "interrogate"), 0755); err != nil {
 		return err
 	}
@@ -453,7 +468,10 @@ func seatAdversaries(root, recipeID string, run *state.InterrogateRun, angles []
 		return fmt.Errorf("record the code the adversaries see: %w", err)
 	}
 	run.Seen = seen
-	setup := copySetup(root, recipeID, "")
+	setup := copySetup(root, recipeID, setupFlag)
+	if setup == "" {
+		warnNoSetup(root, sink)
+	}
 	for _, angle := range angles {
 		name := fmt.Sprintf("a%d", len(run.Adversaries)+1)
 		dir, err := os.MkdirTemp("", "bts-adversary-"+recipeID+"-"+name+"-")
@@ -468,7 +486,7 @@ func seatAdversaries(root, recipeID string, run *state.InterrogateRun, angles []
 			return fmt.Errorf("copy for %s: %w", name, err)
 		}
 		if setup != "" {
-			fmt.Fprintf(os.Stderr, "[bts] %s's copy ran setup: %s\n", name, setup)
+			fmt.Fprintf(sink, "[bts] %s's copy ran setup: %s\n", name, setup)
 		}
 		run.Adversaries = append(run.Adversaries, &state.Adversary{
 			Name: name, Angle: angle, Copy: dir, Round: run.CurrentRound(),

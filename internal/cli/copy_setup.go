@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path"
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
@@ -29,6 +31,49 @@ func copySetup(root, recipeID, flag string) string {
 		return feature.SetupFor(r)
 	}
 	return ""
+}
+
+// dependencyDirNames name the directories a package manager fills, which a
+// project's .gitignore keeps out of git and so out of every copy bts makes.
+var dependencyDirNames = map[string]bool{
+	"node_modules": true, "bower_components": true, ".venv": true, "venv": true, "vendor": true,
+}
+
+// ignoredDependencyDirs lists the project's dependency directories git
+// ignores (node_modules, a virtualenv), each with a trailing slash.  A copy
+// holds what git lists, so it has none of them until a setup makes them.
+// Outside git a copy holds everything, and the list is empty.
+func ignoredDependencyDirs(root string) []string {
+	out, err := exec.Command("git", "-C", root, "ls-files", "-o", "-i", "--exclude-standard", "--directory", "-z").Output()
+	if err != nil {
+		return nil
+	}
+	var dirs []string
+	for _, rel := range strings.Split(string(out), "\x00") {
+		if strings.HasSuffix(rel, "/") && !skipInCopy(rel) && dependencyDirNames[path.Base(rel)] {
+			dirs = append(dirs, rel)
+		}
+	}
+	return dirs
+}
+
+// warnNoSetup is said when no setup applies to the copies bts is about to
+// make: it names the project's ignored dependency directories they will
+// lack, which an adversary's tests may need (bts #33).  With none, it says
+// nothing.
+func warnNoSetup(root string, sink io.Writer) {
+	dirs := ignoredDependencyDirs(root)
+	if len(dirs) == 0 {
+		return
+	}
+	shown, more := dirs, ""
+	if len(shown) > 4 {
+		shown, more = shown[:4], fmt.Sprintf(" and %d more", len(dirs)-4)
+	}
+	fmt.Fprintf(sink, "[bts] no setup applies (no --setup, implement.setup_cmd or feature setup), and a copy holds only what git lists, "+
+		"so the copies lack the project's ignored %s%s.  If the tests need them, run your setup in each seat's copy before spawning "+
+		"the adversaries, and give it to the later copies too: implement.setup_cmd in .bts/config/settings.yaml, or --setup on verify.\n",
+		strings.Join(shown, ", "), more)
 }
 
 // runCopySetup runs setup in a copy.  An error means nothing run in the
