@@ -103,6 +103,17 @@ func ValidateRecipeDir(recipeDir string) ([]ValidationError, error) {
 		}
 	}
 
+	// 7e. final.md's Known Uncertainties: a resolution line the IMPLEMENT
+	// DONE gate will not count is named when it is written, not first at
+	// recipe finish (bts #85).
+	for _, issue := range CheckUncertaintyResolutions(filepath.Join(recipeDir, "final.md")) {
+		errors = append(errors, ValidationError{
+			File:    "final.md",
+			Field:   issue.Category,
+			Message: issue.Claim + " — " + issue.Detail,
+		})
+	}
+
 	// 7c/7d/8 (simulation DEVIATION consumption, test-to-scenario
 	// coverage, simulation scenario checks) are gone with simulation
 	// (prove-stage-design.md, decision 6). Old simulations/ files stay on

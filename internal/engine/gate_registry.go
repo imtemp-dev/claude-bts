@@ -162,9 +162,9 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "uncertainties_resolved",
-		Rule:        "bts-implement/SKILL.md §Step 5.7 + §Completion",
-		Enforcement: "internal/hook/stop.go:handleImplementDone",
-		Summary:     "IMPLEMENT DONE blocked unless every `## Known Uncertainties` entry carries Resolved:/Diverged:/Still-unknown:",
+		Rule:        "bts-implement/SKILL.md §Step 5.7 + §Completion + bts-schema.md final.md: Known Uncertainties",
+		Enforcement: "internal/hook/stop.go:handleImplementDone; bts validate names a malformed line early (internal/engine/uncertainty_checker.go:CheckUncertaintyResolutions)",
+		Summary:     "IMPLEMENT DONE blocked unless every `## Known Uncertainties` entry carries Resolved [L4|L5]:/Diverged:/Still-unknown:",
 	},
 	{
 		ID:          "task_anchor_coverage",

@@ -493,6 +493,35 @@ Only the CLI writes it; never edit it by hand.
   paths and generators, and both `code_hash` and `files_hash` still match
   the disk.
 
+## final.md: Known Uncertainties
+
+Each open question in a spec's `## Known Uncertainties` section is an
+entry headed `### U-NNN: <title>`, with a `Why-deferred:` or
+`Opens-with:` line while it is open.  /bts-implement Step 5.7 classifies
+it by adding one line that starts with a marker, bare (no indentation,
+list marker or emphasis):
+
+```markdown
+Resolved [L4]: `go test ./cache/...` covers the expiry path.
+Resolved [L5]: the checkout journey (bts prove) shows the total.
+Diverged: the code retries twice where the spec said once.
+Still-unknown: needs a real device; watch after release.
+Resolved (reads) [L4]: `TestRead` passes.
+Still-unknown for writes: no device here.
+```
+
+- `Resolved` needs a level: `[L4]` when a test or command confirmed it,
+  `[L5]` when the app was driven.  A reasoned (`[L1]`–`[L3]`) or
+  unlevelled `Resolved` does not count.
+- When the outcome differs by part, write one line per part, with the
+  part in parentheses or after `for` before the level.  The entry
+  counts as its least settled part.
+- IMPLEMENT DONE (and `bts recipe finish`) blocks while an entry has no
+  counted line.  `bts validate` names each line that starts like a
+  resolution but will not count (`Resolved:`, `- Resolved [L4]:`,
+  `**Diverged:**`, `Still unknown:`, `Resolution:`) as
+  `resolution_malformed`.
+
 ## deviation.md
 
 Located at `.bts/specs/recipes/{id}/deviation.md`. Markdown format:
