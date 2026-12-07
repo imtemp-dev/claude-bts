@@ -35,7 +35,7 @@ func init() {
 	f.String("inv", "", "Invariant id from domain.md § 2, e.g. INV-003")
 	f.String("patch", "", "Git-style unified diff (a/ and b/ paths) that breaks the invariant's guard in the recipe's code")
 	f.String("expect", "", "Text the failing run must print: the invariant's own test id")
-	f.String("setup", "", "Command run in the copy before the falsifier, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup)")
+	f.String("setup", "", "Command run in the copy before the falsifier, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup; with --rerun it replaces each run's stored setup)")
 	f.String("not-mutable", "", "Record that the invariant has no code guard to break, with the reason")
 	f.Bool("rerun", false, "Reapply every stored mutation to the current code and rerun its falsifier")
 	f.Int("timeout", 600, "Seconds before each run is killed")
@@ -63,7 +63,7 @@ var falsifierMutateCmd = &cobra.Command{
 
 		switch {
 		case rerun:
-			results, err := executeMutateRerun(root, id, timeout, os.Stdout)
+			results, err := executeMutateRerun(root, id, setup, timeout, os.Stdout)
 			var notRerun *notRerunError
 			if err != nil && !errors.As(err, &notRerun) {
 				return err
@@ -80,6 +80,9 @@ var falsifierMutateCmd = &cobra.Command{
 					bad++
 				}
 				fmt.Printf("  %-10s exit=%-3d %s\n", inv, r.ExitCode, mark)
+				if err := mutationError(inv, r); err != nil {
+					fmt.Printf("             %v\n", err)
+				}
 			}
 			if bad > 0 {
 				fmt.Printf("[bts] %d of %d falsifiers did not fail with their guard broken\n", bad, len(results))
@@ -121,7 +124,15 @@ var (
 	errMutationUnmatched = errors.New("the run failed, but the --expect text was not in its output; it may have failed at import or in another test. " +
 		"Break only the guard, or name the test that should fail with --expect")
 	errMutationTimedOut = errors.New("the run timed out; a broken guard must make the falsifier fail, not hang")
+	// errMutationNoEnvironment: the run stopped for want of a dependency
+	// and never reached the guard (bts #81).
+	errMutationNoEnvironment = errors.New("the copy holds only what git lists, so what an ignored directory holds " +
+		"(node_modules, a virtualenv) is not in it; " + mutationSetupRemedy)
 )
+
+// mutationSetupRemedy is how a copy gets its environment.
+const mutationSetupRemedy = "give the copy its environment with --setup \"<install command>\" (on --rerun too), " +
+	"or set implement.setup_cmd so every copy runs it"
 
 func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writer) (*state.MutationRun, error) {
 	f, _, err := loadFalsifierFor(root, recipeID, o.Inv)
@@ -185,7 +196,10 @@ func executeMutateNotMutable(root, recipeID, inv, reason string) error {
 	return nil
 }
 
-func executeMutateRerun(root, recipeID string, timeoutSec int, sink io.Writer) (map[string]*state.MutationRun, error) {
+// executeMutateRerun reapplies every stored mutation.  A non-empty setup
+// (--setup) replaces each run's stored setup, as it does on a first run;
+// otherwise a run repeats its own, else the project's (copySetup).
+func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink io.Writer) (map[string]*state.MutationRun, error) {
 	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
@@ -213,7 +227,10 @@ func executeMutateRerun(root, recipeID string, timeoutSec int, sink io.Writer) (
 			continue
 		}
 		fmt.Fprintf(sink, "\n[bts] %s: %s (patch %s)\n", inv, f.Command, prev.Patch)
-		setup := prev.Setup
+		setup := strings.TrimSpace(setupFlag)
+		if setup == "" {
+			setup = prev.Setup
+		}
 		if setup == "" {
 			setup = copySetup(root, recipeID, "")
 		}
@@ -440,19 +457,27 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 	if err := os.MkdirAll(logDir, 0755); err == nil {
 		_ = os.WriteFile(filepath.Join(logDir, "mutation-"+inv+".log"), output.Bytes(), 0644)
 	}
+	matched := bytes.Contains(output.Bytes(), []byte(expect))
+	missing := ""
+	if !matched && !run.TimedOut {
+		// A run that stopped for want of the environment never reached
+		// the guard (bts #81): the error names --setup, not the patch.
+		missing = engine.MissingDependency(output.Bytes(), run.ExitCode)
+	}
 	return &state.MutationRun{
-		Patch:     patchRel,
-		PatchHash: state.ContentHash(patch),
-		Files:     files,
-		Setup:     setup,
-		Command:   falsifierCmd,
-		ExitCode:  run.ExitCode,
-		TimedOut:  run.TimedOut,
-		Expect:    expect,
-		Matched:   bytes.Contains(output.Bytes(), []byte(expect)),
-		BaseHash:  baseHash,
-		Isolation: isolation,
-		RunAt:     time.Now().UTC().Format(time.RFC3339),
+		Patch:             patchRel,
+		PatchHash:         state.ContentHash(patch),
+		Files:             files,
+		Setup:             setup,
+		Command:           falsifierCmd,
+		ExitCode:          run.ExitCode,
+		TimedOut:          run.TimedOut,
+		Expect:            expect,
+		Matched:           matched,
+		MissingDependency: missing,
+		BaseHash:          baseHash,
+		Isolation:         isolation,
+		RunAt:             time.Now().UTC().Format(time.RFC3339),
 	}, nil
 }
 
@@ -545,6 +570,20 @@ func mutationError(inv string, m *state.MutationRun) error {
 		return fmt.Errorf("%s: %w", inv, errMutationTimedOut)
 	case m.ExitCode == 0:
 		return fmt.Errorf("%s: %w", inv, errMutationSurvived)
+	case !m.Matched && m.MissingDependency != "":
+		ran := ""
+		if m.Setup != "" {
+			ran = " although its setup ran (" + m.Setup + ")"
+		}
+		return fmt.Errorf("%s: the run stopped for want of a dependency (%s)%s, so it never reached the guard: %w",
+			inv, m.MissingDependency, ran, errMutationNoEnvironment)
+	case !m.Matched && m.Setup == "":
+		// A missing dependency need not print a sign bts reads (a test
+		// runner's own "preset not found"), so a run with no setup says
+		// that none ran (bts #81).
+		return fmt.Errorf("%s: %w. No setup ran in the copy (no --setup, implement.setup_cmd or feature setup), "+
+			"so it held only what git lists; if the run failed for a dependency it lacks, %s",
+			inv, errMutationUnmatched, mutationSetupRemedy)
 	case !m.Matched:
 		return fmt.Errorf("%s: %w", inv, errMutationUnmatched)
 	}

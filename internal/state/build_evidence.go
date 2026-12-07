@@ -109,6 +109,10 @@ type MutationRun struct {
 	// count. Matched records whether it did.
 	Expect  string `json:"expect"`
 	Matched bool   `json:"matched"`
+	// MissingDependency is what a failed run's output shows the copy
+	// lacked (a module, a package, the command), when it stopped before
+	// the guard for want of the environment (engine.MissingDependency).
+	MissingDependency string `json:"missing_dependency,omitempty"`
 	// BaseHash is the code hash of the unmutated tree the copy was taken
 	// from: the gate compares it with the code on disk.
 	BaseHash  string `json:"base_hash"`

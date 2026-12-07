@@ -497,7 +497,10 @@ keeps, and its test only has to stay green):
      mutation to make it pass.
    - "the --expect text was not in its output": the run failed somewhere
      else (import, another test, a file missing from the copy).  Break
-     only the guard.
+     only the guard.  When it adds "No setup ran in the copy", or says
+     "the run stopped for want of a dependency", the copy lacks its
+     environment: give it one with `--setup` or `implement.setup_cmd`
+     (below), not a new patch.
    - An invariant held by a type or a configuration, with no code guard:
      `bts falsifier mutate {id} --inv INV-NNN --not-mutable "<reason>"`.
 
@@ -511,7 +514,8 @@ keeps, and its test only has to stay green):
    two with `&&` when both are needed), by its absolute path in the
    project:
    `--setup 'mkdir -p .env.d && cp /abs/project/.env.d/test.env .env.d/'`.
-   `--rerun` repeats each run's setup.
+   `--rerun` repeats each run's setup; `--rerun --setup "<command>"`
+   replaces it for every run.
 
 A later code change (review fixes) makes the runs stale; the Completion
 step reruns them.
