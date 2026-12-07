@@ -31,8 +31,10 @@ func SeeCode(root, recipeID string) (*state.CodeSeen, error) {
 // run kept the code it saw (a git repository, bts 0.25 on), a file whose
 // change is comments only, or only what a rebase or merge brought in from
 // upstream, is set aside in CommentOnly or Upstream and does not count
-// (trial problems #139 and #140), and each counted file carries the line
-// ranges that changed.  ok=false when the run recorded nothing to compare
+// (trial problems #139 and #140); a file the round did not list is
+// compared with the commit it recorded (bts #56).  Each counted file
+// carries the line ranges that changed.  ok=false when the run recorded
+// nothing to compare
 // with: a run written before the record existed, or one taken outside a
 // git repository for a recipe that names no code files.
 func InterrogateDrift(root, recipeID string, run *state.InterrogateRun) (state.CodeChange, bool, error) {

@@ -149,8 +149,10 @@ such as `.md` do not count):
 A file whose only change is to comments, docstrings or blank lines does
 not count, and neither does what a rebase or merge brought in from
 upstream: bts kept the code the adversaries saw and carries the upstream
-change onto it before comparing. `bts interrogate verify {id} --recheck`
-names the files it set aside.
+change onto it before comparing. A file the round's task list did not
+name yet is compared with the commit the round started from, so a
+comment-only change there does not count either. `bts interrogate verify
+{id} --recheck` names the files it set aside.
 
 Then `interrogate_clean` blocks IMPLEMENT DONE and FIX DONE until a scoped
 round has attacked the change, and `bts interrogate verify {id}
