@@ -481,7 +481,10 @@ Only the CLI writes it; never edit it by hand.
   It counts as killed only when the run fails and prints the `--expect`
   text.  The patch is stored under `mutations/`, may change only the
   recipe's code files, and never a test.  `--not-mutable "<reason>"` writes
-  `not_mutable`; `--rerun` reapplies every stored patch to the current code.
+  `not_mutable`; `--rerun` reapplies every stored patch to the current code
+  (with `--setup`, in place of each run's stored setup).  A run that
+  failed for want of a dependency records it as `missing_dependency`, and
+  its error names `--setup`, as does a failed run where no setup ran.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
   matches the code on disk.
 - `bts check generated {id}` runs each generator the wireframe's

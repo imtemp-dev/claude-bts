@@ -166,7 +166,7 @@ func TestMutateRerun_KeepsWhatWasRecordedWhileItRan(t *testing.T) {
 		t.Fatal(err)
 	}
 	recordedMeanwhile(t, path, other, markINV002NotMutable(root, id))
-	if _, err := executeMutateRerun(root, id, 30, io.Discard); err != nil {
+	if _, err := executeMutateRerun(root, id, "", 30, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	ev, _ := state.LoadBuildEvidence(root, id)

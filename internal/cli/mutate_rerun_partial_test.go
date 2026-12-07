@@ -47,7 +47,7 @@ func TestMutateRerun_RecordsWhatRanWhenAPatchNoLongerApplies(t *testing.T) {
 	}
 	current, _ := engine.CodeHash(root, id)
 
-	results, err := executeMutateRerun(root, id, 30, io.Discard)
+	results, err := executeMutateRerun(root, id, "", 30, io.Discard)
 	if err == nil || !strings.Contains(err.Error(), "INV-001") || !strings.Contains(err.Error(), "--inv <id> --patch") {
 		t.Fatalf("INV-001's patch no longer applies: the rerun must say so with the next step, got %v", err)
 	}

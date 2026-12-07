@@ -165,7 +165,7 @@ func TestFalsifierMutate_NotMutableAndRerun(t *testing.T) {
 	if reason := engine.CheckFalsifiersAbleToFail(ev, []string{"INV-001"}, current, id); !strings.Contains(reason, "code changed after") {
 		t.Fatalf("a run on older code must be stale, got %q", reason)
 	}
-	results, err := executeMutateRerun(root, id, 30, io.Discard)
+	results, err := executeMutateRerun(root, id, "", 30, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}

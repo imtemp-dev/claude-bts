@@ -61,7 +61,7 @@ func TestFalsifierRepoint_FollowsARenamedTest(t *testing.T) {
 	if reason := engine.CheckFalsifiersAbleToFail(ev, []string{"INV-001"}, current, id); !strings.Contains(reason, "command changed") {
 		t.Fatalf("a mutation run under the old command proves nothing about the new one, got %q", reason)
 	}
-	results, err := executeMutateRerun(root, id, 30, io.Discard)
+	results, err := executeMutateRerun(root, id, "", 30, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
