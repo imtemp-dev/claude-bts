@@ -293,6 +293,34 @@ func scopeCovers(lang *scopeLang, d scopeDecl, scope []string) bool {
 	return false
 }
 
+// topLevelCode labels a user that is top-level code declaring nothing: a
+// script line, or in a jest file a `test(...)` or `describe(...)` call.
+const topLevelCode = "top-level code"
+
+// isTestDecl reports whether a declaration of a test file is a test: top-
+// level code that declares nothing (jest's `test(...)`, `describe(...)`
+// and hooks), a pytest test (`test*` functions, `Test*` classes), or a go
+// test function (`Test`, `Benchmark`, `Fuzz`, `Example`).
+func isTestDecl(file string, d scopeDecl) bool {
+	if d.name == "" {
+		return true
+	}
+	switch strings.ToLower(filepath.Ext(file)) {
+	case ".py":
+		return strings.HasPrefix(d.name, "test") || strings.HasPrefix(d.name, "Test")
+	case ".go":
+		if strings.Contains(d.name, ".") {
+			return false // a method
+		}
+		for _, p := range []string{"Test", "Benchmark", "Fuzz", "Example"} {
+			if strings.HasPrefix(d.name, p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // checkScopeChanges is the modify-scope report described at the top of
 // this file.
 func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post string) []state.StructureFinding {
@@ -308,6 +336,13 @@ func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post str
 		return nil
 	}
 	scope := scopeNames(fileScope(recipeDir, task))
+	// In a test file the tests are in scope (bts #25): a jest test is an
+	// anonymous callback and a pytest or go test function is one nobody
+	// names in scope=, and adding tests is what a task on a test file does.
+	testFile := IsTestPath(task.File)
+	inScope := func(d scopeDecl) bool {
+		return scopeCovers(lang, d, scope) || testFile && isTestDecl(task.File, d)
+	}
 
 	before := map[string]scopeDecl{}
 	beforeList := parseScopeDecls(lang, pre)
@@ -330,8 +365,9 @@ func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post str
 	// that call each other for a scoped symbol both stay allowed.
 	allowed := map[string]bool{}
 	users := map[string][]string{} // private, unscoped name -> the blocks that use it
+	allowed[topLevelCode] = testFile
 	for name, d := range now {
-		covered := scopeCovers(lang, d, scope)
+		covered := inScope(d)
 		allowed[name] = covered || !d.public
 		if covered || d.public {
 			continue
@@ -344,7 +380,7 @@ func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post str
 			if re.MatchString(u.text) {
 				label := u.name
 				if label == "" {
-					label = "top-level code"
+					label = topLevelCode
 				}
 				users[name] = append(users[name], label)
 			}
@@ -399,7 +435,7 @@ func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post str
 		if !isThere {
 			d = b
 		}
-		if scopeCovers(lang, d, scope) {
+		if inScope(d) {
 			continue
 		}
 		if d.public && how == "removed" && removedForScope(projectRoot, lang, task.File, name, beforeList, now, scope) {
