@@ -177,6 +177,11 @@ func VerifyDocument(docPath string, projectRoot string, checkCode bool) (*Verify
 	// too because that is the document /bts-implement reads.
 	if strings.EqualFold(base, "draft.md") || strings.EqualFold(base, "final.md") {
 		appendIssues(result, CheckFalsifierCoverage(docPath))
+		// Each ILLEGAL cell of domain.md § 4 beside it needs a tagged
+		// test row.  Checked on draft.md too, so an untagged cell is
+		// fixed in the loop, not first found once final.md exists and a
+		// change means another round (bts #57).
+		appendIssues(result, CheckIllegalCellFalsifiers(filepath.Join(filepath.Dir(docPath), "domain.md"), docPath))
 	}
 	// 5a'. A build recipe's final.md maps every In Scope item of scope.md
 	// to what holds it (trial problem #103).
