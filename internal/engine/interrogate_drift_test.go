@@ -235,3 +235,40 @@ func TestInterrogateDrift_WhatCannotBeSeparatedCounts(t *testing.T) {
 		t.Errorf("a record without content is compared by fingerprint, got %+v", c)
 	}
 }
+
+// bts #56: a code file the round did not list (the recipe's task list
+// grew after it) whose only change since the round is a comment is not a
+// new code file; compared with the commit the round recorded, it is
+// comments only.  One unchanged since is no change, one whose code changed
+// is still new to the adversaries, and one that did not exist then is new.
+func TestInterrogateDrift_AFileTheRoundDidNotListIsComparedWithItsBase(t *testing.T) {
+	root := driftRepo(t)
+	driftWrite(t, root, "a.py", "def a():\n    return 1\n")
+	driftWrite(t, root, "eval.py", "def serve():\n    # one request at a time\n    return 0\n")
+	driftWrite(t, root, "same.py", "def same():\n    return 2\n")
+	driftWrite(t, root, "code.py", "def code():\n    return 3\n")
+	driftCommit(t, root, "base")
+	seen, err := state.SeeFiles(root, []string{"a.py"})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	driftWrite(t, root, "eval.py", "def serve():\n    # one request at a time, in order\n    return 0\n")
+	driftWrite(t, root, "code.py", "def code():\n    return 4\n")
+	driftWrite(t, root, "new.py", "def new():\n    return 5\n")
+	c := refined(t, root, seen, []string{"a.py", "eval.py", "same.py", "code.py", "new.py"})
+	if want := []string{"code.py", "new.py"}; !reflect.DeepEqual(c.Added, want) {
+		t.Errorf("added = %v, want %v", c.Added, want)
+	}
+	if want := []string{"eval.py"}; !reflect.DeepEqual(c.CommentOnly, want) {
+		t.Errorf("comment only = %v, want %v", c.CommentOnly, want)
+	}
+	if len(c.Changed) != 0 || len(c.Upstream) != 0 {
+		t.Errorf("nothing else counts, got %+v", c)
+	}
+
+	c = refined(t, root, seen, []string{"a.py", "eval.py", "same.py"})
+	if v := CheckInterrogateRescope(c, &state.InterrogateRun{Round: 1}, 2, "r-1"); v != (RescopeVerdict{}) {
+		t.Errorf("a comment-only change in a file the round did not list needs no scoped round, got %+v", v)
+	}
+}

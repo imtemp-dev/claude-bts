@@ -55,6 +55,9 @@ func refineDrift(root string, seen *state.CodeSeen, raw state.CodeChange) state.
 	}
 	for _, c := range cands {
 		then, thenPresent, ok, err := rd.Seen(c.path)
+		if err == nil && !ok && c.added && unlistedUnchangedCode(root, seen, rd, c.path, &out) {
+			continue
+		}
 		if err != nil || !ok {
 			keep(c.path, c.added)
 			continue
@@ -106,6 +109,35 @@ func refineDrift(root string, seen *state.CodeSeen, raw state.CodeChange) state.
 		sort.Strings(l)
 	}
 	return out
+}
+
+// unlistedUnchangedCode sets aside a file the round's record did not list,
+// because the recipe's task list named it only later (bts #56), when its
+// code is the same as at the commit the round recorded: unchanged, it is
+// no change; with comments changed, it goes to CommentOnly.  The record
+// kept no content for it, so that commit stands for what the adversaries'
+// copies held.  It reports false, and leaves the file to be counted as
+// new, when the commit lacks the file or its code differs.
+func unlistedUnchangedCode(root string, seen *state.CodeSeen, rd *state.SeenContent, path string, out *state.CodeChange) bool {
+	if seen.Tree || seen.Base == "" {
+		return false
+	}
+	then, thenPresent, err := rd.At(seen.Base, path)
+	if err != nil || !thenPresent {
+		return false
+	}
+	now, nowPresent, err := readWorkFile(root, path)
+	if err != nil || !nowPresent {
+		return false
+	}
+	switch {
+	case bytes.Equal(then, now):
+		return true
+	case CodeEquivalent(path, then, now):
+		out.CommentOnly = append(out.CommentOnly, path)
+		return true
+	}
+	return false
 }
 
 // carryUpstream applies the upstream change old → cur to what the
