@@ -9,7 +9,9 @@ import (
 // InterrogateRun is P3 of the prove stage (docs/research/prove-stage-design.md):
 // adversaries, each in its own copy of the project, try to break the
 // change, and a finding counts only when bts reran its command in a fresh
-// copy of the current code and the command failed. Written by `bts
+// copy of the current code and the command failed, or, when it passed
+// there, failed on the code the adversaries saw (fixed before verify,
+// bts #80). Written by `bts
 // interrogate prepare|verify|waive`; read by the gate interrogate_clean.
 type InterrogateRun struct {
 	Adversaries []*Adversary          `json:"adversaries"`
@@ -88,12 +90,17 @@ type InterrogateFinding struct {
 	Observed string `json:"observed,omitempty"` // what the adversary saw
 	// ReproFiles are files the adversary wrote for the command, relative to
 	// the project root; bts keeps them under interrogate/repro/<id>/.
-	ReproFiles  []string    `json:"repro_files,omitempty"`
-	Status      string      `json:"status"`
-	DropReason  string      `json:"drop_reason,omitempty"`
-	Verify      *CommandRun `json:"verify,omitempty"`  // the rerun on a fresh copy
-	Recheck     *CommandRun `json:"recheck,omitempty"` // the rerun after a fix
-	WaiveReason string      `json:"waive_reason,omitempty"`
+	ReproFiles []string    `json:"repro_files,omitempty"`
+	Status     string      `json:"status"`
+	DropReason string      `json:"drop_reason,omitempty"`
+	Verify     *CommandRun `json:"verify,omitempty"`  // the rerun on a fresh copy
+	Recheck    *CommandRun `json:"recheck,omitempty"` // the rerun after a fix
+	// FixedBeforeVerify marks a finding whose command passed on the current
+	// code at verify and failed on the code the adversaries saw: a defect
+	// fixed before verify ran (bts #80).  Its Verify is the run on the code
+	// they saw, with no CodeHash, and its Recheck the run that passed.
+	FixedBeforeVerify bool   `json:"fixed_before_verify,omitempty"`
+	WaiveReason       string `json:"waive_reason,omitempty"`
 	// Pin is the regression test that closed this finding when its fix
 	// refuses the input another way than Command asserts (`bts
 	// interrogate pin`, trial problem #83).  A recheck reruns it in place
