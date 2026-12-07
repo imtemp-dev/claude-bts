@@ -44,6 +44,39 @@ func TestRenderFalsifierTable(t *testing.T) {
 	}
 }
 
+// bts #42 and #73: a falsifier whose command names no pytest id, -k or
+// --filter (jest -t, vitest, node --test) got an empty Test cell, though
+// its mutation records the test id the failing run had to print.
+func TestRenderFalsifierTableTestFromMutation(t *testing.T) {
+	dir := t.TempDir()
+	domain := filepath.Join(dir, "domain.md")
+	_ = os.WriteFile(domain, []byte("## 2. Invariants\n\n| ID | Statement | Owner |\n|---|---|---|\n"+
+		"| INV-001 | one | relay |\n| INV-002 | two | relay |\n| INV-003 | three | relay |\n"), 0644)
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-001": {Command: "npx jest test/relay.test.ts -t '^the relay opens one issue per PR$'",
+			Mutation: &state.MutationRun{Expect: "the relay opens one issue per PR"}},
+		"INV-002": {Command: "uv run pytest -q tests/test_relay.py::test_two",
+			Mutation: &state.MutationRun{Expect: "test_two"}},
+		"INV-003": {Command: "node --test test/relay.test.mjs", NotMutable: "a type holds it"},
+	}}
+	table, err := RenderFalsifierTable(ev, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"| INV-001 | `the relay opens one issue per PR` |",
+		// The test the command selects still comes first.
+		"| INV-002 | `tests/test_relay.py::test_two` |",
+		// Nothing recorded names a test: the cell stays empty.
+		"| INV-003 |  | `node --test test/relay.test.mjs` |",
+	}
+	for _, w := range want {
+		if !strings.Contains(table, w) {
+			t.Errorf("table lacks %q:\n%s", w, table)
+		}
+	}
+}
+
 func TestReplaceSectionTable(t *testing.T) {
 	doc := "# Build\n\n## 1. What ships\nA thing.\n\n## 2. Invariants and their falsifiers\nThe invariants are domain.md § 2.\n\n" +
 		"| Invariant | Test | Command |\n| --- | --- | --- |\n| INV-001 | old | old |\n\nA note after.\n\n## 3. Boundary contracts\nKept.\n"

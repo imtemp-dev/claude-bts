@@ -29,7 +29,8 @@ var (
 // RenderFalsifierTable renders final.md § 2's table from the recipe's
 // falsifier records: one row per domain.md invariant in id order, tagged
 // [carried] or [illegal-cell: <label>] as domain.md declares, with the test
-// the command selects and the command itself.  An invariant with no record
+// the command selects (else the test id its mutation expects) and the
+// command itself.  An invariant with no record
 // gets a row that says so, so the gap is visible.
 func RenderFalsifierTable(ev *state.BuildEvidence, domainPath string) (string, error) {
 	invs, err := domainInvariantRows(domainPath)
@@ -58,6 +59,12 @@ func RenderFalsifierTable(ev *state.BuildEvidence, domainPath string) (string, e
 			continue
 		}
 		test := testSelectedBy(f.Command)
+		if test == "" && f.Mutation != nil {
+			// A jest -t, vitest or node --test command names its test in a
+			// form testSelectedBy does not read; the mutation's --expect is
+			// that test's id (bts #42, #73).
+			test = strings.TrimSpace(f.Mutation.Expect)
+		}
 		if test != "" {
 			test = "`" + test + "`"
 		}
