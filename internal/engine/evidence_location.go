@@ -103,7 +103,28 @@ func evidenceOutside(text, root string) string {
 		if root != "" && (clean == root || strings.HasPrefix(clean, root+string(filepath.Separator))) {
 			continue
 		}
+		if urlPath(p) {
+			continue
+		}
 		return p
 	}
 	return ""
+}
+
+// urlPath reports a leading-slash path that reads as a URL route rather
+// than a file: no extension, nothing on disk, and a first segment that is
+// not a directory machines keep work in at their root.  `curl -s
+// localhost:4111 /agui/files/list` is a request, not a probe outside the
+// project (bts #27).
+func urlPath(p string) bool {
+	if !strings.HasPrefix(p, "/") || filepath.Ext(p) != "" {
+		return false
+	}
+	first, _, _ := strings.Cut(strings.TrimPrefix(p, "/"), "/")
+	switch first {
+	case "Users", "tmp", "private", "var", "home", "Volumes", "mnt", "root", "workspace", "workspaces":
+		return false
+	}
+	_, err := os.Stat(p)
+	return os.IsNotExist(err)
 }

@@ -397,14 +397,17 @@ func (t *trackedFiles) withTail(root, rel string) []string {
 //
 // A path is looked up under the project root and, failing that, beside the
 // document (a recipe's own `research/v1.md`).  A path that starts at `~/`
-// or `/` is outside the project and not checked.  A dot-prefixed path
-// (`.bts/...`) keeps its dot.  A file the document or the recipe's
-// wireframe says will be created is info, not a missing file (trial
-// problem #4: four of five domain-verify criticals on true-shark, three of
-// five on r-003, were these), and so is a file a wireframe `delete` row
-// removes, once it is gone (bts #55).  In a build or blueprint recipe
-// whose wireframe does not exist yet, nothing can plan a file, so a
-// missing one is info until the wireframe decides (bts #19, #60).
+// or `/` is outside the project and not checked, and so is one through a
+// node_modules directory.  A dot-prefixed path (`.bts/...`) keeps its dot.
+// A missing path named only inside a fenced code block other than a
+// mermaid diagram is an example or test data, info (bts #27).  A file the
+// document or the recipe's wireframe says will be created is info, not a
+// missing file (trial problem #4: four of five domain-verify criticals on
+// true-shark, three of five on r-003, were these), and so is a file a
+// wireframe `delete` row removes, once it is gone (bts #55).  In a build
+// or blueprint recipe whose wireframe does not exist yet, nothing can plan
+// a file, so a missing one is info until the wireframe decides (bts #19,
+// #60).
 func checkCodeReferences(content string, projectRoot, docDir string, result *VerifyResult) {
 	planned := plannedFiles(docDir)
 	deleted := deletedFiles(docDir)
@@ -412,8 +415,12 @@ func checkCodeReferences(content string, projectRoot, docDir string, result *Ver
 	beforeWireframe := wireframePending(docDir)
 	var tracked trackedFiles
 	filePaths := extractFilePaths(content)
+	inProse := map[string]bool{}
+	for _, fp := range extractFilePaths(outsideFences(content)) {
+		inProse[fp] = true
+	}
 	for _, fp := range filePaths {
-		if strings.HasPrefix(fp, "~/") || strings.HasPrefix(fp, "/") {
+		if strings.HasPrefix(fp, "~/") || strings.HasPrefix(fp, "/") || underNodeModules(fp) {
 			continue
 		}
 		result.Summary.Checked++
@@ -513,12 +520,23 @@ func checkCodeReferences(content string, projectRoot, docDir string, result *Ver
 					Detail:   "Not found, and the recipe has no wireframe yet to plan it: once wireframe.md exists, its File Structure must create it or the reference counts as missing",
 				})
 				result.Summary.Info++
+			} else if !inProse[fp] {
+				// Named only in a fenced code block: an example or test
+				// data, such as the href cases of a debug spec (bts #27).
+				result.Issues = append(result.Issues, Issue{
+					Category: "file_ref",
+					Claim:    fp,
+					Severity: SeverityInfo,
+					Detail:   "Not found, and named only inside a fenced code block, read as an example or test data rather than a project file",
+				})
+				result.Summary.Info++
 			} else {
 				result.Issues = append(result.Issues, Issue{
 					Category: "file_ref",
 					Claim:    fp,
 					Severity: SeverityCritical,
-					Detail:   fmt.Sprintf("Referenced file does not exist: %s", absPath),
+					Detail: fmt.Sprintf("Referenced file does not exist: %s (if the path is an example or test data, "+
+						"not a project file, put it in a fenced code block rather than rewording it)", absPath),
 				})
 				result.Summary.Critical++
 			}
@@ -680,19 +698,29 @@ func createPhrase(content, filePath string) bool {
 // filePathRe captures a path with its prefix: `~/` and `/` (outside the
 // project), `./`, `../` and a leading dot (`.bts/...`), which the old
 // pattern dropped, turning `.bts/specs/x.md` into a missing `bts/specs/x.md`.
-var filePathRe = regexp.MustCompile(`(?:` + "`" + `)?((?:~/|/|\.\./|\./|\.)?[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.[a-zA-Z0-9]{1,10})(?:` + "`" + `)?`)
+// `~/` and `/` keep a dot segment after them: without it `~/.claude/x.md`
+// matched from `.claude/`, lost its `~/` and was looked up in the project
+// (bts #27).
+var filePathRe = regexp.MustCompile(`(?:` + "`" + `)?((?:~/\.?|/\.?|\.\./|\./|\.)?[a-zA-Z0-9_][a-zA-Z0-9_./-]*\.[a-zA-Z0-9]{1,10})(?:` + "`" + `)?`)
 
 type symbolRef struct {
 	Name string
 	File string
 }
 
+// extractFilePaths lists the paths content names, each once.  A match
+// followed by a letter or digit is a dotted name cut short, not a path:
+// `com.example/.MainActivity` matched as `com.example/.MainActivi`, its
+// class name read as a ten-letter extension (bts #91).
 func extractFilePaths(content string) []string {
-	matches := filePathRe.FindAllStringSubmatch(content, -1)
+	matches := filePathRe.FindAllStringSubmatchIndex(content, -1)
 	seen := make(map[string]bool)
 	var paths []string
 	for _, m := range matches {
-		fp := m[1]
+		fp := content[m[2]:m[3]]
+		if m[3] < len(content) && isWordByte(content[m[3]]) {
+			continue
+		}
 		if !strings.Contains(fp, "/") {
 			continue
 		}
@@ -708,6 +736,44 @@ func extractFilePaths(content string) []string {
 		}
 	}
 	return paths
+}
+
+// outsideFences returns content with the lines of each fenced code block
+// blanked, except a mermaid block: a diagram names the files of a design,
+// which must exist or be planned, while other fenced blocks hold examples
+// and test data (bts #27).
+func outsideFences(content string) string {
+	lines := strings.Split(content, "\n")
+	inFence, keep := false, false
+	for i, line := range lines {
+		t := strings.TrimSpace(line)
+		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
+			if !inFence {
+				keep = strings.EqualFold(strings.TrimSpace(strings.TrimLeft(t, "`~")), "mermaid")
+			}
+			inFence = !inFence
+			if !keep {
+				lines[i] = ""
+			}
+			continue
+		}
+		if inFence && !keep {
+			lines[i] = ""
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+// underNodeModules reports a path through a node_modules directory, which
+// is never tracked and is relative to a package directory, not to the
+// project root (bts #27).
+func underNodeModules(fp string) bool {
+	for _, seg := range strings.Split(filepath.ToSlash(fp), "/") {
+		if seg == "node_modules" {
+			return true
+		}
+	}
+	return false
 }
 
 func extractSymbolRefs(content string) []symbolRef {
