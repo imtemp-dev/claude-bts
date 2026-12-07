@@ -75,6 +75,12 @@ its repro files and marks it `reproduced` (failed again) or `dropped` (no
 command, passed, timed out, or a repro that replaced code under test).
 Read the dropped reasons; do not argue them back in.
 
+A command that passes because a fix landed before verify is rerun on the
+code the adversaries saw, which a git repository keeps.  Failing there, it
+is `fixed`, marked fixed before verify, and needs no recheck until the code
+changes again.  Without that record it stays dropped, and the reason says
+so.
+
 A copy holds what git lists, so an ignored virtualenv or `node_modules` is
 not in it.  Every copy (the adversaries' too) first runs the project's
 setup: `implement.setup_cmd` in `.bts/config/settings.yaml`, else the

@@ -553,6 +553,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	}
 	var found []*state.InterrogateFinding
 	var suspects []suspectRun
+	var seen *seenCode // read on the first finding that passes now
 	for i, rep := range reports {
 		adv := seats[i]
 		for _, r := range rep.Findings {
@@ -581,6 +582,12 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy"
 			case cr.ExitCode == 0:
 				f.Status, f.DropReason = state.InterrogateDropped, "passed on a fresh copy of the current code"
+				if seen == nil {
+					seen = readSeenCode(root, recipeID, run)
+				}
+				if err := rerunOnSeen(root, recipeID, f, cr, seen, setup, timeoutSec, sink); err != nil {
+					return nil, fmt.Errorf("%s: %w", f.ID, err)
+				}
 			default:
 				f.Status = state.InterrogateReproduced
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
@@ -617,9 +624,126 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 		_ = os.RemoveAll(a.Copy)
 	}
 	reproduced, dropped := countFindings(run)
+	summary := fmt.Sprintf("verified: %d reproduced, %d dropped", reproduced, dropped)
+	if n := fixedBeforeVerify(found); n > 0 {
+		summary = fmt.Sprintf("verified: %d reproduced, %d fixed before verify, %d dropped", reproduced, n, dropped)
+	}
 	hash, _ := engine.CodeHash(root, recipeID)
-	appendEvidenceChangelog(root, recipeID, "interrogate", fmt.Sprintf("verified: %d reproduced, %d dropped", reproduced, dropped), hash)
+	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
 	return run, nil
+}
+
+func fixedBeforeVerify(fs []*state.InterrogateFinding) int {
+	n := 0
+	for _, f := range fs {
+		if f.FixedBeforeVerify {
+			n++
+		}
+	}
+	return n
+}
+
+// seenCode is the code the current round's adversaries took their copies
+// of, as far as it differs from the code now: each changed file's content
+// then, or nil for one that did not exist.  changed is false when nothing
+// changed since; kept is false when something did and the run's record
+// cannot give it back (outside git, or a run written before the record
+// kept content).
+type seenCode struct {
+	files   map[string][]byte
+	changed bool
+	kept    bool
+}
+
+// readSeenCode reads back, from the run's CodeSeen, every code file that
+// changed since the adversaries took their copies.
+func readSeenCode(root, recipeID string, run *state.InterrogateRun) *seenCode {
+	unknown := &seenCode{changed: true}
+	if run.Seen == nil {
+		return unknown
+	}
+	c, err := run.Seen.Since(root, engine.CodeFiles(root, recipeID))
+	if err != nil {
+		return unknown
+	}
+	paths := append(append([]string{}, c.Added...), c.Changed...)
+	if len(paths) == 0 {
+		return &seenCode{kept: true}
+	}
+	rd, err := run.Seen.OpenContent(root)
+	if err != nil || rd == nil {
+		return unknown
+	}
+	defer rd.Close()
+	sc := &seenCode{files: map[string][]byte{}, changed: true, kept: true}
+	for _, p := range paths {
+		clean := filepath.ToSlash(filepath.Clean(p))
+		if filepath.IsAbs(p) || clean == ".." || strings.HasPrefix(clean, "../") {
+			return unknown
+		}
+		data, present, ok, err := rd.Seen(p)
+		if err != nil || !ok {
+			return unknown
+		}
+		if present && data == nil {
+			data = []byte{}
+		}
+		sc.files[clean] = data
+	}
+	return sc
+}
+
+// restore puts the seen code back in dir, a copy of the current project.
+func (sc *seenCode) restore(dir string) error {
+	for p, data := range sc.files {
+		dst := filepath.Join(dir, filepath.FromSlash(p))
+		if data == nil {
+			if err := os.Remove(dst); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dst, data, 0644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rerunOnSeen looks again at a finding whose command passed on the current
+// code (bts #80): fixes made before verify would otherwise drop the real
+// defects they fixed.  When the code changed since the adversaries took
+// their copies, the command reruns on the code they saw; a failure there,
+// not a timeout, makes the finding fixed before verify, with Verify the run
+// on the code they saw and Recheck cr, the run that passed now.  A finding
+// it cannot rerun stays dropped, and the reason says why.
+func rerunOnSeen(root, recipeID string, f *state.InterrogateFinding, cr *state.CommandRun, seen *seenCode, setup string, timeoutSec int, sink io.Writer) error {
+	if !seen.changed {
+		return nil
+	}
+	if !seen.kept {
+		f.DropReason += "; the code the adversaries saw was not kept, so it was not rerun there"
+		return nil
+	}
+	fmt.Fprintf(sink, "[bts] %s passed on the current code; rerun on the code the adversaries saw\n", f.ID)
+	sr, logPath, err := rerunInCopy(root, recipeID, f, setup, timeoutSec, seen.restore, "interrogate-"+f.ID+"-seen.log")
+	if err != nil {
+		return err
+	}
+	printRunLine(sink, root, f.ID, sr.ExitCode, sr.TimedOut, logPath)
+	if sr.ExitCode == 0 || sr.TimedOut {
+		return nil
+	}
+	f.Status, f.DropReason, f.FixedBeforeVerify = state.InterrogateFixed, "", true
+	f.Verify = &state.CommandRun{
+		Command: f.Command, ExitCode: sr.ExitCode, TimedOut: sr.TimedOut,
+		Setup: setup, RunAt: time.Now().UTC().Format(time.RFC3339),
+	}
+	f.Recheck = cr
+	return nil
 }
 
 func executeInterrogateRecheck(root, recipeID string, timeoutSec int, sink io.Writer) (*state.InterrogateRun, error) {
@@ -810,34 +934,9 @@ func storeReproFiles(root, recipeID string, f *state.InterrogateFinding, advCopy
 // with the code hash of the project on disk.  It returns the run's output
 // too, for MissingDependency.
 func rerunFinding(root, recipeID string, f *state.InterrogateFinding, setup string, timeoutSec int, sink io.Writer) (*state.CommandRun, []byte, error) {
-	dir, err := os.MkdirTemp("", "bts-interrogate-*")
+	sr, logPath, err := rerunInCopy(root, recipeID, f, setup, timeoutSec, nil, "interrogate-"+f.ID+".log")
 	if err != nil {
 		return nil, nil, err
-	}
-	defer os.RemoveAll(dir)
-	if _, err := copyProjectTo(root, dir); err != nil {
-		return nil, nil, fmt.Errorf("copy project: %w", err)
-	}
-	store := filepath.Join(state.RecipeDir(root, recipeID), "interrogate", "repro", f.ID)
-	for _, rel := range f.ReproFiles {
-		if err := copyOne(filepath.Join(store, filepath.FromSlash(rel)), filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
-			return nil, nil, fmt.Errorf("restore repro file %s: %w", rel, err)
-		}
-	}
-	if err := runCopySetup(dir, setup, timeoutSec, io.Discard); err != nil {
-		return nil, nil, err
-	}
-	// The run's output goes to its log only: on true-shark every repro's
-	// full build output came before the findings summary (trial problem
-	// #87).  The terminal gets one line per finding.
-	sr, err := runShellCommand(dir, f.Command, timeoutSec, io.Discard)
-	if err != nil {
-		return nil, nil, fmt.Errorf("run %q: %w", f.Command, err)
-	}
-	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
-	logPath := filepath.Join(logDir, "interrogate-"+f.ID+".log")
-	if err := os.MkdirAll(logDir, 0755); err == nil {
-		_ = os.WriteFile(logPath, sr.Output, 0644)
 	}
 	printRunLine(sink, root, f.ID, sr.ExitCode, sr.TimedOut, logPath)
 	hash, _ := engine.CodeHash(root, recipeID)
@@ -845,6 +944,48 @@ func rerunFinding(root, recipeID string, f *state.InterrogateFinding, setup stri
 		Command: f.Command, ExitCode: sr.ExitCode, TimedOut: sr.TimedOut,
 		CodeHash: hash, Setup: setup, RunAt: time.Now().UTC().Format(time.RFC3339),
 	}, sr.Output, nil
+}
+
+// rerunInCopy runs a finding's command in a fresh copy of the current
+// project, changed by prep when one is given, with its stored repro files,
+// after the setup.  The output goes to logName under the recipe's local
+// directory, whose path it returns.
+func rerunInCopy(root, recipeID string, f *state.InterrogateFinding, setup string, timeoutSec int, prep func(dir string) error, logName string) (*shellRun, string, error) {
+	dir, err := os.MkdirTemp("", "bts-interrogate-*")
+	if err != nil {
+		return nil, "", err
+	}
+	defer os.RemoveAll(dir)
+	if _, err := copyProjectTo(root, dir); err != nil {
+		return nil, "", fmt.Errorf("copy project: %w", err)
+	}
+	if prep != nil {
+		if err := prep(dir); err != nil {
+			return nil, "", fmt.Errorf("prepare the copy: %w", err)
+		}
+	}
+	store := filepath.Join(state.RecipeDir(root, recipeID), "interrogate", "repro", f.ID)
+	for _, rel := range f.ReproFiles {
+		if err := copyOne(filepath.Join(store, filepath.FromSlash(rel)), filepath.Join(dir, filepath.FromSlash(rel))); err != nil {
+			return nil, "", fmt.Errorf("restore repro file %s: %w", rel, err)
+		}
+	}
+	if err := runCopySetup(dir, setup, timeoutSec, io.Discard); err != nil {
+		return nil, "", err
+	}
+	// The run's output goes to its log only: on true-shark every repro's
+	// full build output came before the findings summary (trial problem
+	// #87).  The terminal gets one line per finding.
+	sr, err := runShellCommand(dir, f.Command, timeoutSec, io.Discard)
+	if err != nil {
+		return nil, "", fmt.Errorf("run %q: %w", f.Command, err)
+	}
+	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
+	logPath := filepath.Join(logDir, logName)
+	if err := os.MkdirAll(logDir, 0755); err == nil {
+		_ = os.WriteFile(logPath, sr.Output, 0644)
+	}
+	return sr, logPath, nil
 }
 
 // printRunLine is the one line a rerun prints: its exit and where its
@@ -883,6 +1024,9 @@ func printInterrogateFindings(run *state.InterrogateRun) {
 		line := fmt.Sprintf("  %s %-10s %s — %s", f.ID, f.Status, f.Adversary, f.Title)
 		if f.DropReason != "" {
 			line += " (" + f.DropReason + ")"
+		}
+		if f.FixedBeforeVerify && f.Status == state.InterrogateFixed {
+			line += " (fixed before verify: failed on the code the adversaries saw)"
 		}
 		fmt.Println(line)
 	}
