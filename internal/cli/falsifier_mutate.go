@@ -362,15 +362,10 @@ func patchFiles(patch []byte) ([]string, error) {
 	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	for sc.Scan() {
 		line := sc.Text()
-		var p, prefix string
-		switch {
-		case strings.HasPrefix(line, "--- "):
-			p, prefix = line[4:], "a/"
-		case strings.HasPrefix(line, "+++ "):
-			p, prefix = line[4:], "b/"
-		default:
+		if !strings.HasPrefix(line, "--- ") && !strings.HasPrefix(line, "+++ ") {
 			continue
 		}
+		p := line[4:]
 		if i := strings.IndexByte(p, '\t'); i >= 0 {
 			p = p[:i]
 		}
@@ -378,8 +373,14 @@ func patchFiles(patch []byte) ([]string, error) {
 		if p == "/dev/null" {
 			continue
 		}
+		// git labels the old side a/ and the new side b/, and `git diff -R`
+		// swaps the labels (bts #95); git apply strips either one.
+		prefix := "a/"
 		if !strings.HasPrefix(p, prefix) {
-			return nil, fmt.Errorf("patch path %q has no %q prefix; write a git-style diff (git diff, or diff -u --label a/<path> --label b/<path>)", p, prefix)
+			prefix = "b/"
+		}
+		if !strings.HasPrefix(p, prefix) {
+			return nil, fmt.Errorf("patch path %q has no a/ or b/ prefix; write a git-style diff (git diff, or diff -u --label a/<path> --label b/<path>)", p)
 		}
 		p = filepath.ToSlash(filepath.Clean(strings.TrimPrefix(p, prefix)))
 		if !seen[p] {

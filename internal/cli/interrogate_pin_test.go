@@ -101,3 +101,37 @@ func TestInterrogatePin_ClosesAFindingFixedAnotherWay(t *testing.T) {
 		}
 	}
 }
+
+// bts #95: `git diff -R` labels the old side b/ and the new side a/, so a
+// revert patch made that way was refused for want of a/ on its --- line,
+// though git apply takes it as it is.  This is `git diff -R` of fixedCode
+// in a tree that committed buggyCode.
+const revertFixGitDiffR = "diff --git b/src/relay.py a/src/relay.py\nindex f85965e..e8ab1b7 100644\n" +
+	"--- b/src/relay.py\n+++ a/src/relay.py\n@@ -1,2 +1,2 @@\n def allow(x):\n-    return x > 0\n+    return x >= 0\n"
+
+func TestInterrogatePin_TakesAGitDiffRRevert(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "shape.sh"), []byte(shapeRepro), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/shape.sh", "repro_files": []string{"repro/shape.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+
+	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest,
+		RevertFile: writePatch(t, root, revertFixGitDiffR), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err != nil {
+		t.Fatalf("a git diff -R revert is a git-style diff: %v", err)
+	}
+	if f.Status != state.InterrogateFixed || f.Pin == nil || !f.Pin.Revert.Killed() {
+		t.Fatalf("pinned by a test that fails with the fix reverted: %+v", f)
+	}
+	if got := f.Pin.Revert.Files; len(got) != 1 || got[0] != "src/relay.py" {
+		t.Errorf("the revert changes src/relay.py, got %v", got)
+	}
+}
