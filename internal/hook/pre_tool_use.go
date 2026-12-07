@@ -128,6 +128,13 @@ func (h *preToolUseHandler) Handle(input *HookInput) (*HookOutput, error) {
 		return &HookOutput{}, nil
 	}
 
+	// A fix recipe's Step 4 writes its reproduction test in this phase, on
+	// purpose: the test that fails on the current code is how the spec
+	// shows the bug (bts #49).  The product code waits for Step 7.
+	if recipe.Type == "fix" && engine.IsTestPath(projectRel(root, input.CWD, filePath)) {
+		return &HookOutput{}, nil
+	}
+
 	// Source code file during spec phase → warn (not block), in the
 	// recipe's own terms: a build recipe runs throwaway probes before its
 	// skeleton, and was told "Blueprint creates specs" (trial problem #121).
@@ -136,6 +143,9 @@ func (h *preToolUseHandler) Handle(input *HookInput) (*HookOutput, error) {
 	case "build":
 		advice = fmt.Sprintf("The build recipe writes product code from its skeleton step on. "+
 			"A throwaway run that answers a question belongs in .bts/specs/recipes/%s/probes/ or a gitignored scratch directory.", recipe.ID)
+	case "fix":
+		advice = fmt.Sprintf("A fix recipe writes its reproduction test in this phase and changes product code from Step 7 on. "+
+			"A probe script for Step 4 belongs in .bts/specs/recipes/%s/probes/ or a gitignored scratch directory.", recipe.ID)
 	case "blueprint", "":
 	default:
 		advice = fmt.Sprintf("A %s recipe states its spec in this phase, not code. Save code snippets in the spec document instead.", recipe.Type)
@@ -320,6 +330,20 @@ var (
 
 // outsideProject reports whether path, absolute or relative to cwd, lies
 // outside the project root.
+// projectRel is path relative to the project root, slash-separated, so a
+// test word in a directory above the project (~/work/tests/app) does not
+// make every file in it read as a test.
+func projectRel(root, cwd, path string) string {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(cwd, path)
+	}
+	rel, err := filepath.Rel(root, filepath.Clean(path))
+	if err != nil {
+		return filepath.ToSlash(path)
+	}
+	return filepath.ToSlash(rel)
+}
+
 func outsideProject(root, cwd, path string) bool {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(cwd, path)

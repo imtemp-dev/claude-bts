@@ -240,6 +240,11 @@ and `blast-radius`):
    that calls the real code and fails loudly if the fact is wrong.  Say in
    fix-spec.md how far each got: said, pointed at the line, walked, ran.
 
+The reproduction test goes where the project's tests live; the hook
+expects it in this phase.  A probe script goes in
+`.bts/specs/recipes/{id}/probes/` or a gitignored scratch directory, and
+product code waits for Step 7.
+
 Continue to Step 5 with the failing reproduction test in hand.
 
 ```bash
