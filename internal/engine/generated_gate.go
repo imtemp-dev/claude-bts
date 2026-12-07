@@ -126,7 +126,9 @@ func generatedPathHash(full string) (string, error) {
 // then neither the code (codeHash) nor the generated files (filesHash)
 // have changed. Together that is "regenerate and require no diff", judged
 // on runs bts made rather than on the agent's word. Returns "" when met.
-func CheckGeneratedCurrent(g *state.GeneratedRun, rows []GenerateRow, codeHash, filesHash, recipeID string) string {
+// codeHash and codeFiles are GeneratorCodeHash and GeneratorCodeFiles now;
+// when the code moved, the files whose hash changed are named (bts #96).
+func CheckGeneratedCurrent(g *state.GeneratedRun, rows []GenerateRow, codeHash string, codeFiles map[string]string, filesHash, recipeID string) string {
 	if len(rows) == 0 {
 		return ""
 	}
@@ -145,11 +147,36 @@ func CheckGeneratedCurrent(g *state.GeneratedRun, rows []GenerateRow, codeHash, 
 	case !sameStrings(g.Files, paths) || !sameStrings(runCommands(g.Runs), GenerateRowCommands(rows)):
 		return fmt.Sprintf("The wireframe's generate rows changed after the last generated check. Run %s again.", rerun)
 	case codeHash != "" && g.CodeHash != codeHash:
-		return fmt.Sprintf("The code changed after the generators last ran, so the generated files may no longer match it. Run %s again.", rerun)
+		which := ""
+		if changed := changedFiles(g.CodeFiles, codeFiles); len(changed) > 0 {
+			which = " (" + strings.Join(changed, ", ") + ")"
+		}
+		return fmt.Sprintf("The code changed after the generators last ran%s, so the generated files may no longer match it. Run %s again.", which, rerun)
 	case g.FilesHash != filesHash:
 		return fmt.Sprintf("A generated file changed after its generator wrote it, and generated files are never edited by hand. Run %s again; it regenerates them.", rerun)
 	}
 	return ""
+}
+
+// changedFiles names the files whose hash differs between a recorded and a
+// current per-file map, sorted; nil when the record kept no map.
+func changedFiles(recorded, current map[string]string) []string {
+	if recorded == nil || current == nil {
+		return nil
+	}
+	var out []string
+	for f, h := range recorded {
+		if current[f] != h {
+			out = append(out, f)
+		}
+	}
+	for f := range current {
+		if _, ok := recorded[f]; !ok {
+			out = append(out, f)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 func generatedFailure(g *state.GeneratedRun) string {

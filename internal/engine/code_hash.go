@@ -29,6 +29,57 @@ func CodeHash(root, recipeID string) (string, error) {
 	return state.TreeHash(root)
 }
 
+// GeneratorCodeHash is the code fingerprint the generated check records and
+// gate generated_current compares: CodeHash over the recipe's code files
+// less the agent's own tooling (state.IsToolingPath: .claude/, .bts/,
+// .verify/), which no generator reads, so an edit to a skill's flows does
+// not make the generated files stale (bts #96).  With no such file it is
+// state.TreeHash, which leaves the same paths out.
+func GeneratorCodeHash(root, recipeID string) (string, error) {
+	if h, err := state.ImplHash(root, generatorTasks(root, recipeID)); err != nil || h != "" {
+		return h, err
+	}
+	return state.TreeHash(root)
+}
+
+// GeneratorCodeFiles is each file behind GeneratorCodeHash with its content
+// hash ("absent" when it is gone), so a stale generated check can name the
+// files that changed.  nil when the recipe names none (the tree fallback).
+func GeneratorCodeFiles(root, recipeID string) (map[string]string, error) {
+	tasks := generatorTasks(root, recipeID)
+	if len(tasks) == 0 {
+		return nil, nil
+	}
+	files := make(map[string]string, len(tasks))
+	for _, t := range tasks {
+		rel := filepath.ToSlash(filepath.Clean(strings.TrimSpace(t.File)))
+		full := rel
+		if !filepath.IsAbs(full) {
+			full = filepath.Join(root, full)
+		}
+		h, ok, err := state.FileContentHash(full)
+		if err != nil {
+			return nil, fmt.Errorf("hash %s: %w", rel, err)
+		}
+		if !ok {
+			h = "absent"
+		}
+		files[rel] = h
+	}
+	return files, nil
+}
+
+// generatorTasks is codeTasks less the tasks on the agent's own tooling.
+func generatorTasks(root, recipeID string) []state.Task {
+	var out []state.Task
+	for _, t := range codeTasks(root, recipeID) {
+		if f := strings.TrimSpace(t.File); f != "" && !state.IsToolingPath(f) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
 // CodeFiles lists the files CodeHash covers, as written in tasks.json or
 // the wireframe (relative to the project root, slash-separated).
 func CodeFiles(root, recipeID string) []string {
