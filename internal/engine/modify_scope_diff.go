@@ -173,6 +173,7 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 	pendingDecorator := false
 	inQuote := ""
 	inGroup := false
+	inComment := false // inside a `/* */` comment that opened a line
 	start := func(name, head string, line string) {
 		if pendingDecorator && cur != nil && cur.name == "" {
 			cur.name, cur.head = name, head
@@ -185,7 +186,7 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 	}
 	for _, line := range strings.Split(src, "\n") {
 		trimmed := strings.TrimSpace(line)
-		boundary := inQuote == "" && line != "" && !unicode.IsSpace(rune(line[0])) &&
+		boundary := inQuote == "" && !inComment && line != "" && !unicode.IsSpace(rune(line[0])) &&
 			!strings.HasPrefix(trimmed, lang.comment) && !strings.HasPrefix(trimmed, "/*") &&
 			!strings.ContainsAny(trimmed[:1], ")]}")
 		if inGroup && inQuote == "" && strings.HasPrefix(line, ")") {
@@ -233,6 +234,14 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 			}
 			cur.lines = append(cur.lines, line)
 		}
+		if inQuote == "" && blockComments(lang) && (inComment || strings.HasPrefix(trimmed, "/*")) {
+			rest := trimmed
+			if !inComment {
+				rest = trimmed[2:]
+			}
+			inComment = !strings.Contains(rest, "*/")
+			continue // a quote in a comment opens nothing
+		}
 		if inQuote == "" && strings.HasPrefix(trimmed, lang.comment) {
 			continue // a quote in a comment opens nothing
 		}
@@ -259,17 +268,39 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 	return out
 }
 
+// normaliseScopeText is a declaration's text without blank lines and
+// comment lines.  A `/* */` comment that opens a line is a comment too
+// (bts #24): a doc comment at column 0 is read into the declaration above
+// it, so a symbol added under one directly after another symbol made that
+// symbol look changed.
 func normaliseScopeText(lang *scopeLang, lines []string) string {
 	var keep []string
+	inComment := false
 	for _, l := range lines {
 		t := strings.TrimRight(l, " \t\r")
-		if s := strings.TrimSpace(t); s == "" || strings.HasPrefix(s, lang.comment) {
+		s := strings.TrimSpace(t)
+		if blockComments(lang) && (inComment || strings.HasPrefix(s, "/*")) {
+			rest := s
+			if !inComment {
+				rest = s[2:]
+			}
+			i := strings.Index(rest, "*/")
+			inComment = i < 0
+			if inComment || strings.TrimSpace(rest[i+2:]) == "" {
+				continue
+			}
+		}
+		if s == "" || strings.HasPrefix(s, lang.comment) {
 			continue
 		}
 		keep = append(keep, t)
 	}
 	return strings.Join(keep, "\n")
 }
+
+// blockComments reports whether the language has `/* */` comments: the
+// languages whose line comment is `//`.
+func blockComments(lang *scopeLang) bool { return lang.comment == "//" }
 
 // scopeCovers reports whether a declaration is one the scope lets the task
 // touch: named in it, a class with a member named in it, or for Go a
