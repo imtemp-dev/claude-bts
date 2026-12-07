@@ -6,7 +6,7 @@ description: >
   analysis. Runs as the auditor agent itself — one context, no nested agent.
 user-invocable: true
 allowed-tools: Read Grep Glob Bash WebSearch WebFetch mcp__context7__resolve-library-id mcp__context7__get-library-docs
-argument-hint: "[file-path]"
+argument-hint: "[file-path] [--scope full|delta|confirm]"
 context: fork
 agent: auditor
 effort: max
@@ -37,15 +37,20 @@ rewrites agent files.
 
 ## Steps
 
+0. $ARGUMENTS is `<doc-path> [--scope full|delta|confirm]`.  Call the
+   path DOC and use DOC alone in every command below: none of them takes
+   `--scope`.  A scope given here is the round's, which the orchestrator
+   records; the audit reads all of DOC whatever it is.
+
 1. Run the deterministic graph analysis:
    ```bash
-   bts graph paths $ARGUMENTS
+   bts graph paths DOC
    ```
    Capture the full output as GRAPH_ANALYSIS.
 
 1b. Get the adjudicated findings from previous rounds:
    ```bash
-   bts recipe findings carry-forward {id} --doc $ARGUMENTS
+   bts recipe findings carry-forward {id} --doc DOC
    ```
    Capture the output as CARRY_FORWARD (empty on the first round).
    Those gaps were already raised on this document: do not re-derive
@@ -53,7 +58,7 @@ rewrites agent files.
    already has an ID there, reuse its exact title so the ledger tracks
    it as the same finding rather than opening a duplicate.
 
-2. Read the document at $ARGUMENTS and audit it.
+2. Read DOC and audit it.
 
    Your goal: find everything the document fails to address that could cause
    problems at runtime, during deployment, or under adversarial conditions.
