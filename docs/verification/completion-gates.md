@@ -63,7 +63,10 @@ a turn that simply never said DONE was never checked at all.
 Guarantee: the backstop blocks three specific states — convergence failed, a
 verification produced but never logged, a verified document edited after its
 verification — and blocks nothing else. Open findings mid-loop are the normal
-state and must stay stoppable.
+state and must stay stoppable. While a verifier or auditor fork is still
+running, the last two let the turn end so the session can wait for it: the
+verify fork of a batch returns before the audit fork, and the batch is one
+round (trial problem #8, bts #26).
 
 ```
 $ go test ./internal/hook/ -run 'BlindStop|StopBlockBudget' -v

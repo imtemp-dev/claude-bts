@@ -128,6 +128,67 @@ func TestBlindStop_VerificationWithNoLog_Blocks(t *testing.T) {
 	}
 }
 
+// bts #26: verify and audit run as one batch, recorded as one round with
+// --merge.  The verify fork returns first and the orchestrator writes its
+// block to verification.md; while the audit fork of the same batch is
+// still running, the turn may end to wait for it.  Once no fork runs, the
+// unlogged verification blocks again.
+func TestBlindStop_UnloggedVerification_WaitsForTheBatchsAuditFork(t *testing.T) {
+	start := func(root, id, agentType string) {
+		t.Helper()
+		if _, err := NewSubagentStartHandler().Handle(&HookInput{CWD: root, AgentID: id, AgentType: agentType}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stop := func(root, id string) {
+		t.Helper()
+		if _, err := NewSubagentStopHandler().Handle(&HookInput{CWD: root, AgentID: id}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A later round: the log accounts for round 1, verification.md now
+	// holds round 2's verify block.
+	root, recipeID := setupStopRoot(t)
+	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
+		{Iteration: 1, Critical: 1, Doc: "draft.md", Status: "continue",
+			Budget: 3, Timestamp: time.Now().Add(-time.Hour).UTC().Format(time.RFC3339)},
+	})
+	recordVerification(t, root, recipeID)
+	writeVerification(t, root, recipeID, "round 2: the verify fork's block")
+
+	start(root, "agent-general", "general-purpose")
+	if out := blindStop(t, root); out.Decision != "block" {
+		t.Fatal("a subagent that is not a verifier or auditor must not lift the block")
+	}
+	start(root, "agent-audit", "bts-auditor")
+	if out := blindStop(t, root); out.Decision == "block" {
+		t.Fatalf("the batch's audit fork is still running, so the turn may end to wait for it, got %q", out.Reason)
+	}
+	stop(root, "agent-audit")
+	if out := blindStop(t, root); out.Decision != "block" || !strings.Contains(out.Reason, "--from-verification") {
+		t.Fatalf("once the fork has stopped and no round is logged, the block holds, got %q %q", out.Decision, out.Reason)
+	}
+
+	// A fork that died without a SubagentStop stops counting after the limit.
+	start(root, "agent-audit-2", "auditor")
+	old := time.Now().Add(-state.VerifyInFlightMaxAge - time.Minute).UTC().Format(time.RFC3339)
+	marker := filepath.Join(state.LocalPath(root), "verify-inflight", "agent-audit-2.json")
+	if err := os.WriteFile(marker, []byte(`{"agent_type":"auditor","started_at":"`+old+`"}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := blindStop(t, root); out.Decision != "block" {
+		t.Fatal("a stale in-flight record must not lift the block")
+	}
+
+	// The first round, with no verify-log yet, is the same batch.
+	first, _ := setupStopRoot(t)
+	start(first, "agent-audit", "bts-auditor")
+	if out := blindStop(t, first); out.Decision == "block" {
+		t.Fatalf("the first batch's audit fork is still running, so the turn may end, got %q", out.Reason)
+	}
+}
+
 // B: a verified document edited after its verification (rule 3). This was
 // enforced only on the DONE path before the backstop existed.
 func TestBlindStop_DirtyVerifiedDoc_Blocks(t *testing.T) {

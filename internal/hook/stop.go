@@ -275,6 +275,19 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 
 	// A. Verification produced but never recorded.
 	if unlogged, doc := unloggedVerification(root, recipe); unlogged {
+		// Verify and audit run as one batch and are recorded as ONE round
+		// with --merge (rule 11).  The fork that returns first has its
+		// block written before the other returns, so while a verifier or
+		// auditor fork is still running the turn may end to wait for it,
+		// as B allows below; the block holds once none runs (bts #26).
+		if running, since := state.VerifyInFlight(root); running {
+			fmt.Fprintf(os.Stderr, "[bts] .bts/specs/recipes/%s/verification.md is not recorded yet; a verify fork started at %s "+
+				"is still running, so the turn may end. When the batch's last fork returns, record the batch as one round: "+
+				"`bts recipe log %s --from-verification .bts/specs/recipes/%s/verification.md --merge .bts/specs/recipes/%s/audit.md "+
+				"--doc %s --scope <full|delta> --dimension verify --dimension audit`.\n",
+				recipe.ID, since.Local().Format("15:04"), recipe.ID, recipe.ID, recipe.ID, doc)
+			return allow()
+		}
 		return blockOutput(fmt.Sprintf(
 			".bts/specs/recipes/%s/verification.md holds a verification the log does not account for. The findings "+
 				"ledger, convergence budget, and completion gate all read verify-log.jsonl, so this verification did "+
