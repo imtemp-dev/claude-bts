@@ -245,8 +245,15 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 	// round and never stagnated once — and it asked the agent to hold a
 	// decision when what the cap actually says is "stop arguing and go
 	// implement".
-	if last, err := readLastVerifyEntry(filepath.Join(recipeDir, "verify-log.jsonl")); err == nil && last.Status == "failed" {
-		if last.FailedBy == state.FailedByRoundCap {
+	last, lerr := readLastVerifyEntry(filepath.Join(recipeDir, "verify-log.jsonl"))
+	if lerr == nil && last.Status == "failed" && last.FailedBy == state.FailedByRoundCap {
+		// The owner may raise verify.max_rounds (or turn it off) to run
+		// more rounds; the cap the failed round recorded no longer holds
+		// then, and the next round may run (bts #53).
+		if lifted, now := roundCapLifted(root, recipe.ID, last); lifted {
+			fmt.Fprintf(os.Stderr, "[bts] round %d on %s hit verify.max_rounds=%d, and the setting is now %s: the next round may run. Record it as usual.\n",
+				last.Iteration, lastVerifyLabel(last), last.RoundCap, now)
+		} else {
 			roundCap := "the round cap"
 			if last.RoundCap > 0 {
 				roundCap = fmt.Sprintf("verify.max_rounds=%d", last.RoundCap)
@@ -255,11 +262,12 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 				"The verify loop for %s hit %s with %d critical, %d major, %d minor [resolvable] still open. "+
 					"Do not end the turn silently. Stop verifying: move the open findings "+
 					"(`bts recipe findings list --open %s`) into the spec's '## Known Uncertainties' — each with the "+
-					"command that would settle it (Opens-with:) — tell the user, and start implementing. Another round "+
-					"spends a full document read arguing about what a compiler and a test run answer in seconds.",
+					"command that would settle it (Opens-with:) — tell the user, and %s",
 				lastVerifyLabel(last), roundCap, last.Critical, last.Major, last.EffectiveResolvable(), recipe.ID,
+				engine.RoundCapRemedy(recipe.Type),
 			)), nil
 		}
+	} else if lerr == nil && last.Status == "failed" {
 		budget := "the convergence budget"
 		if last.Budget > 0 {
 			budget = fmt.Sprintf("verify.max_iterations=%d", last.Budget)
@@ -344,6 +352,30 @@ func decisionSummary(open []state.DecisionState) string {
 		keys = append(keys, d.Key)
 	}
 	return strings.Join(keys, ", ")
+}
+
+// roundCapLifted reports whether verify.max_rounds now lets another round
+// run on the document a round-cap failure stopped: the setting is off, or
+// raised above both the cap that round recorded and the rounds the
+// document has (bts #53).  now is the setting, for the note.  A settings
+// or log read error keeps the block the log already asks for.
+func roundCapLifted(root, recipeID string, last *state.VerifyLogEntry) (lifted bool, now string) {
+	settings, err := engine.LoadSettings(root)
+	if err != nil {
+		return false, ""
+	}
+	current := settings.Verify.MaxRounds
+	if current == 0 {
+		return true, "0 (no cap)"
+	}
+	if current <= last.RoundCap {
+		return false, ""
+	}
+	entries, err := state.ReadVerifyLog(root, recipeID)
+	if err != nil {
+		return false, ""
+	}
+	return len(state.VerifyEntriesForDoc(entries, last.Doc)) < current, fmt.Sprintf("%d", current)
 }
 
 // lastVerifyLabel names the document a verify entry belongs to, falling

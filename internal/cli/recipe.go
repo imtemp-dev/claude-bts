@@ -495,9 +495,9 @@ var recipeLogCmd = &cobra.Command{
 			// state.VerifyLogEntry.DocHash.
 			stampContentHashes(root, recipeID, doc, entry)
 
-			isBuild := false
-			if rs, err := state.LoadRecipeState(root, recipeID); err == nil && rs.Type == "build" {
-				isBuild = true
+			isBuild, recipeType := false, ""
+			if rs, err := state.LoadRecipeState(root, recipeID); err == nil {
+				isBuild, recipeType = rs.Type == "build", rs.Type
 			}
 
 			status := "continue"
@@ -758,7 +758,7 @@ var recipeLogCmd = &cobra.Command{
 				// The round WAS logged; this is a loop-control outcome,
 				// not a misuse of flags, so suppress cobra's usage dump.
 				cmd.SilenceUsage = true
-				fmt.Fprintln(os.Stderr, verdict.CapMessage(label))
+				fmt.Fprintln(os.Stderr, verdict.CapMessage(label, recipeType))
 				return fmt.Errorf("round cap reached: %d rounds recorded on %s (verify.max_rounds=%d)",
 					verdict.Rounds, label, verdict.RoundCap)
 			}
