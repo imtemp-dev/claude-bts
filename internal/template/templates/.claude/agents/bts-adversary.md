@@ -47,10 +47,17 @@ Write JSON to the `report` path in your brief:
       "command": "uv run pytest -q repro/test_zero.py",
       "expected": "what the intent requires",
       "observed": "the output that shows it does not",
+      "expect": "repro/test_zero.py::test_zero_is_refused",
       "repro_files": ["repro/test_zero.py"]
     }
   ]
 }
 ```
+
+`expect` is text your command prints only when it fails at your
+assertion: the failing test's id, or your script's assertion message.
+bts counts a rerun as reproduced only when its failing output shows it,
+so a run that stops earlier (a page that did not load, a database that
+did not reset) is not read as the defect.
 
 Then reply with one line: the number of findings you proved.

@@ -58,7 +58,8 @@ Spawn every seat **in a single message**, one `Agent` call each, with
 - its seat name, angle, `copy` path and `report` path, as printed;
 - the scope and the intent;
 - this brief: "Break this change from your angle. Prove each finding with
-  a command that exits non-zero while the code is wrong, run in your copy.
+  a command that exits non-zero while the code is wrong, run in your copy,
+  and give in expect the text it prints when it fails at your assertion.
   List the files you wrote in repro_files. Leave out anything you did not
   run. No findings is a valid result."
 
@@ -72,7 +73,9 @@ bts interrogate verify {id}
 
 bts reruns each finding's command in a fresh copy of the current code with
 its repro files and marks it `reproduced` (failed again) or `dropped` (no
-command, passed, timed out, or a repro that replaced code under test).
+command, passed, timed out, stopped before its assertion, or a repro that
+replaced code under test).  A run stopped before its assertion when it
+failed without printing the finding's `expect` text.
 Read the dropped reasons; do not argue them back in.
 
 A command that passes because a fix landed before verify is rerun on the
@@ -105,7 +108,12 @@ bts interrogate verify {id} --recheck
 ```
 
 A finding is `fixed` when its command now passes. A later code change makes
-a recheck stale; run `--recheck` again before completion.
+a recheck stale; run `--recheck` again before completion.  A rerun that
+stops before its assertion (no `expect` text, or a pinned test's id, in
+the failing output) is not recorded: the finding keeps its status, and the
+recheck names it with the end of its output.  Run the recheck again once
+whatever failed first (a dev server, a shared database, machine load)
+settles; never pin or waive a finding for it.
 
 A fix may refuse the input another way than the finding's command asserts
 (a 400 where the repro wants a narrowed result or another error code), so

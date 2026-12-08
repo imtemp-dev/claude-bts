@@ -87,9 +87,22 @@ func runCopySetup(dir, setup string, timeoutSec int, sink io.Writer) error {
 		return fmt.Errorf("setup %q: %w", setup, err)
 	}
 	if s.ExitCode != 0 || s.TimedOut {
-		return fmt.Errorf("setup %q failed in the copy (exit=%d): %s", setup, s.ExitCode, lastLines(s.Output, 3))
+		return &copySetupError{setup: setup, exit: s.ExitCode, tail: lastLines(s.Output, 3)}
 	}
 	return nil
+}
+
+// copySetupError is a setup that ran in a copy and failed: the copy's
+// environment failed, not the code, so what was to run there did not run
+// (bts #94).
+type copySetupError struct {
+	setup string
+	exit  int
+	tail  string
+}
+
+func (e *copySetupError) Error() string {
+	return fmt.Sprintf("setup %q failed in the copy (exit=%d): %s", e.setup, e.exit, e.tail)
 }
 
 // lastLines is the end of a run's output, on one line.

@@ -472,6 +472,9 @@ Only the CLI writes it; never edit it by hand.
   as `green`.  `falsifiers_red` wants introduced invariants red and carried
   ones green on the skeleton; `falsifiers_green` wants every one green;
   `falsifiers_able_to_fail` asks a mutation of introduced ones only.
+  A rerun that stopped before its test (a missing dependency, or a failure
+  whose output lacks the mutation's `expect` test id) writes nothing and
+  keeps the previous run; the check names it and exits non-zero.
 - `code_hash` is the recipe's code files when the command ran (tasks.json's
   files, or the wireframe's File Structure rows before tasks.json exists).
   The gates `skeleton_builds`, `falsifiers_red` and `falsifiers_green`
@@ -491,6 +494,9 @@ Only the CLI writes it; never edit it by hand.
   is refused, to be written anew.  A run that
   failed for want of a dependency records it as `missing_dependency`, and
   its error names `--setup`, as does a failed run where no setup ran.
+  On `--rerun`, a run that stopped before its test (its setup failed in
+  the copy, or it failed without printing `expect`) writes nothing and
+  keeps the previous `mutation`, so it never reads as a survivor.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
   matches the code on disk.
 - `bts check generated {id}` runs each generator the wireframe's

@@ -655,7 +655,10 @@ When all steps are done:
   (`falsifiers_green`).  Then run
   `bts falsifier mutate {id} --rerun`: every mutation from Step 5.2 must
   still make its falsifier fail on the current code
-  (`falsifiers_able_to_fail`).
+  (`falsifiers_able_to_fail`).  A run that stopped before its test (a
+  setup step failed, or the output lacks the mutation's `--expect` test
+  id) is no verdict and is not recorded; both commands name it with the
+  end of its output.  Run the command again once the environment settles.
 - A recipe whose `wireframe.md` has `generate` rows: after the last code
   change, run `bts check generated {id}`.  Every generator must exit 0
   and write its files, and neither the code nor those files may change

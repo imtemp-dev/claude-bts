@@ -275,7 +275,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 		return nil, fmt.Errorf("%s: the regression test fails on the current code (exit %d); pin a test that passes with the fix in place", f.ID, cr.ExitCode)
 	}
 	rel := filepath.ToSlash(filepath.Join("interrogate", "pins", f.ID+".patch"))
-	m, err := runMutation(root, recipeID, f.ID, o.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
+	m, _, err := runMutation(root, recipeID, f.ID, o.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
 	if err != nil {
 		return nil, err
 	}
@@ -328,6 +328,7 @@ type adversaryReport struct {
 		Command    string   `json:"command"`
 		Expected   string   `json:"expected"`
 		Observed   string   `json:"observed"`
+		Expect     string   `json:"expect"`
 		ReproFiles []string `json:"repro_files"`
 	} `json:"findings"`
 }
@@ -504,7 +505,9 @@ func executeInterrogateVerify(root, recipeID string, timeoutSec int, sink io.Wri
 // a fresh copy that first runs the setup (copySetup).  A rerun that stopped
 // on a missing dependency is no reproduction when the recipe's own tests
 // fail in such a copy too: then nothing is recorded, and the error says how
-// to give the copies the project's environment (trial problem #141).
+// to give the copies the project's environment (trial problem #141).  One
+// that failed without its finding's expect text stopped before the
+// assertion, and is dropped saying so (bts #34).
 func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec int, sink io.Writer) (*state.InterrogateRun, error) {
 	run, err := state.LoadInterrogateRun(root, recipeID)
 	if err != nil {
@@ -561,6 +564,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 			f := &state.InterrogateFinding{
 				ID: fmt.Sprintf("F-%03d", n), Adversary: adv.Name, Title: r.Title,
 				Command: strings.TrimSpace(r.Command), Expected: r.Expected, Observed: r.Observed,
+				Expect: strings.TrimSpace(r.Expect),
 			}
 			found = append(found, f)
 			if f.Command == "" {
@@ -592,6 +596,10 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 				f.Status = state.InterrogateReproduced
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
 					suspects = append(suspects, suspectRun{id: f.ID, why: why})
+				} else if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, f.Expect); why != "" {
+					// It failed before its assertion, so it proves nothing (bts #34).
+					f.Status, f.DropReason = state.InterrogateDropped, stoppedReason("on a fresh copy", why, out)
+					fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, f.DropReason)
 				}
 			}
 		}
@@ -737,6 +745,11 @@ func rerunOnSeen(root, recipeID string, f *state.InterrogateFinding, cr *state.C
 	if sr.ExitCode == 0 || sr.TimedOut {
 		return nil
 	}
+	if why := engine.CouldNotRun(sr.Output, sr.ExitCode, sr.TimedOut, f.Expect); why != "" {
+		// A crash before its assertion shows no defect there (bts #34).
+		f.DropReason += "; " + stoppedReason("on the code the adversaries saw", why, sr.Output)
+		return nil
+	}
 	f.Status, f.DropReason, f.FixedBeforeVerify = state.InterrogateFixed, "", true
 	f.Verify = &state.CommandRun{
 		Command: f.Command, ExitCode: sr.ExitCode, TimedOut: sr.TimedOut,
@@ -753,7 +766,9 @@ func executeInterrogateRecheck(root, recipeID string, timeoutSec int, sink io.Wr
 // executeInterrogateRecheckWith reruns the open and fixed findings on the
 // current code.  A repro rerun that stopped on a missing dependency, in a
 // copy where the recipe's own tests fail too, is not recorded: the finding
-// keeps its status, and the error names it (trial problem #141).
+// keeps its status, and the error names it (trial problem #141).  So is a
+// rerun that failed without its expect text, the finding's or its pin's,
+// before the assertion (bts #34).
 func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec int, sink io.Writer) (*state.InterrogateRun, error) {
 	run, err := state.LoadInterrogateRun(root, recipeID)
 	if err != nil {
@@ -767,6 +782,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		fmt.Fprintf(sink, "[bts] each rerun's copy runs setup first: %s\n", setup)
 	}
 	var suspects []suspectRun
+	var stopped []stoppedRun
 	reruns := map[string]*state.CommandRun{}
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	for _, f := range run.Findings {
@@ -774,27 +790,38 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 			continue
 		}
 		var cr *state.CommandRun
+		var out []byte
+		expect, suspect := f.Expect, false
 		if f.Pin != nil {
 			// A pinned finding's own command asserts a refusal the fix
 			// replaced; its regression test is what tells (trial problem #83).
 			fmt.Fprintf(sink, "\n[bts] recheck %s (pinned): %s\n", f.ID, f.Pin.Command)
-			cr, err = runRecorded(root, recipeID, f.Pin.Command, timeoutSec, "interrogate-pin-"+f.ID+".log", io.Discard)
+			cr, out, err = runRecordedOutput(root, recipeID, f.Pin.Command, timeoutSec, "interrogate-pin-"+f.ID+".log", io.Discard)
 			if err == nil {
 				printRunLine(sink, root, f.ID, cr.ExitCode, cr.TimedOut,
 					filepath.Join(state.LocalPath(root), "recipes", recipeID, "interrogate-pin-"+f.ID+".log"))
 			}
+			expect = f.Pin.Expect
 		} else {
 			fmt.Fprintf(sink, "\n[bts] recheck %s: %s\n", f.ID, f.Command)
-			var out []byte
 			cr, out, err = rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
 			if err == nil && !cr.Passed() {
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
 					suspects = append(suspects, suspectRun{id: f.ID, why: why})
+					suspect = true
 				}
 			}
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
+		}
+		// A rerun that failed before its assertion is no verdict: the
+		// finding keeps its status and its last recheck (bts #34).  A
+		// missing dependency in a copy is told apart by the control run.
+		if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect); why != "" && !suspect {
+			fmt.Fprintf(sink, "[bts]   %s stopped before its assertion: %s\n", f.ID, why)
+			stopped = append(stopped, stoppedRun{id: f.ID, why: why, tail: lastLines(out, 3)})
+			continue
 		}
 		reruns[f.ID] = cr
 		if f.Pin != nil {
@@ -854,8 +881,20 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	if notRun != nil {
 		summary += fmt.Sprintf("; %s could not run in a fresh copy", suspectIDs(suspects))
 	}
+	if len(stopped) > 0 {
+		summary += fmt.Sprintf("; %s stopped before the assertion, not recorded", stoppedIDs(stopped))
+		notRun = errors.Join(notRun, &stoppedRunsError{
+			runs: stopped, kept: "its status and its last recheck", again: "bts interrogate verify " + recipeID + " --recheck",
+		})
+	}
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
 	return run, notRun
+}
+
+// stoppedReason is a drop reason for a rerun that failed before its
+// assertion (engine.CouldNotRun), with the end of its output.
+func stoppedReason(where, why string, out []byte) string {
+	return fmt.Sprintf("stopped before its assertion %s (%s); output ends: %s", where, why, lastLines(out, 3))
 }
 
 func suspectIDs(s []suspectRun) string {

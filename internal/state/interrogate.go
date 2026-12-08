@@ -88,6 +88,11 @@ type InterrogateFinding struct {
 	Command  string `json:"command"`
 	Expected string `json:"expected,omitempty"` // what the intent requires
 	Observed string `json:"observed,omitempty"` // what the adversary saw
+	// Expect is text Command prints only when it fails at its assertion
+	// (a test id, the assertion's message).  When set, a rerun that fails
+	// without it stopped before the assertion and proves nothing either
+	// way (engine.CouldNotRun, bts #34).
+	Expect string `json:"expect,omitempty"`
 	// ReproFiles are files the adversary wrote for the command, relative to
 	// the project root; bts keeps them under interrogate/repro/<id>/.
 	ReproFiles []string    `json:"repro_files,omitempty"`
