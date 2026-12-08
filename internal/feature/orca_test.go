@@ -13,15 +13,24 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/orca"
 )
 
-// fakeOrca answers worker-start and send the way the Orca CLI's --json
-// envelope does, and records each call.
+// fakeOrca answers worker-start, send, run-current, run-use, inbox and
+// worker-list the way the Orca CLI's --json envelope does, and records each
+// call.
 type fakeOrca struct {
 	mu      sync.Mutex
 	folder  bool // the caller is a folder workspace: a start without --repo is refused
 	refused int
 	starts  [][]string
 	sends   [][]string
+	uses    [][]string
+	calls   [][]string // every call, in order
 	dirs    []string
+	// current is the Run bound to the caller: a start without --run makes
+	// run_1 and binds it, and run-use binds the Run it names.
+	current string
+	useErr  map[string]string // run-use refuses with this code and message
+	mail    []map[string]any  // inbox --run, newest first
+	workers []map[string]any  // worker-list --run, newest first
 }
 
 func newFakeOrca(t *testing.T) *fakeOrca {
@@ -34,11 +43,29 @@ func (fo *fakeOrca) run(_ context.Context, dir string, args ...string) ([]byte, 
 	fo.mu.Lock()
 	defer fo.mu.Unlock()
 	fo.dirs = append(fo.dirs, dir)
+	fo.calls = append(fo.calls, args)
 	reply := func(v any) []byte {
 		b, _ := json.Marshal(map[string]any{"ok": true, "result": v})
 		return b
 	}
 	switch strings.Join(args[:2], " ") {
+	case "orchestration run-current":
+		if fo.current == "" {
+			return reply(map[string]any{"runId": nil}), nil
+		}
+		return reply(map[string]any{"runId": fo.current, "objective": "o"}), nil
+	case "orchestration run-use":
+		if fo.useErr != nil {
+			b, _ := json.Marshal(map[string]any{"ok": false, "error": fo.useErr})
+			return b, nil
+		}
+		fo.uses = append(fo.uses, args)
+		fo.current = flag(args, "--id")
+		return reply(map[string]any{"runId": fo.current, "objective": "o"}), nil
+	case "orchestration inbox":
+		return reply(map[string]any{"messages": fo.mail}), nil
+	case "orchestration worker-list":
+		return reply(map[string]any{"workers": fo.workers, "scope": map[string]any{"run": flag(args, "--run"), "source": "flag"}}), nil
 	case "orchestration worker-start":
 		if fo.folder && flag(args, "--repo") == "" {
 			fo.refused++
@@ -47,6 +74,9 @@ func (fo *fakeOrca) run(_ context.Context, dir string, args ...string) ([]byte, 
 			return b, nil
 		}
 		fo.starts = append(fo.starts, args)
+		if flag(args, "--run") == "" {
+			fo.current = "run_1"
+		}
 		n := itoa(len(fo.starts))
 		return reply(map[string]any{"dispatchId": "ctx_" + n, "taskId": "task_" + n, "state": "ready",
 			"run":     map[string]any{"id": "run_1", "created": len(fo.starts) == 1},

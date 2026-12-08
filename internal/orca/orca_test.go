@@ -176,6 +176,90 @@ func TestWorkerStart_RepoOnlyWhenOrcaAsks(t *testing.T) {
 	}
 }
 
+// run-current names the bound Run or null; run-use passes the Run's id;
+// inbox --run and worker-list --run are read with the fields bts uses.
+// The replies are the shapes Orca 1.4.297 prints.
+func TestRunBindingAndReads(t *testing.T) {
+	args := fake(t, `{"ok":true,"result":{"runId":null}}`)
+	if r, err := RunCurrent(context.Background(), "/p"); err != nil || r != "" {
+		t.Fatalf("unbound: %q, %v", r, err)
+	}
+	if !reflect.DeepEqual(*args, []string{"orchestration", "run-current", "--json"}) {
+		t.Errorf("args %q", *args)
+	}
+	fake(t, `{"ok":true,"result":{"runId":"run_1","objective":"x"}}`)
+	if r, err := RunCurrent(context.Background(), "/p"); err != nil || r != "run_1" {
+		t.Fatalf("bound: %q, %v", r, err)
+	}
+
+	args = fake(t, `{"ok":true,"result":{"runId":"run_1","objective":"x"}}`)
+	if err := RunUse(context.Background(), "/p", "run_1"); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*args, []string{"orchestration", "run-use", "--id", "run_1", "--json"}) {
+		t.Errorf("args %q", *args)
+	}
+	fake(t, `{"ok":false,"error":{"code":"worker_cannot_coordinate_own_run","message":"You work Dispatch ctx_1 in Run run_1, so you cannot coordinate that Run."}}`)
+	var oe *Error
+	if err := RunUse(context.Background(), "/p", "run_1"); !errors.As(err, &oe) || oe.Code != "worker_cannot_coordinate_own_run" {
+		t.Fatalf("a refusal keeps Orca's code: %v", err)
+	}
+
+	args = fake(t, `{"ok":true,"result":{"messages":[`+
+		`{"id":"msg_2","type":"escalation","from":"ctx_1","to":"run:run_1","subject":"Mail did not reach the finished worker","priority":"high","handled":false,"body":"Orca could not continue","payload":{"dispatchId":"ctx_1"}},`+
+		`{"id":"msg_1","type":"question","from":"ctx_1","to":"run:run_1","handled":true,"body":"q1?","payload":{"taskId":"task_1","dispatchId":"ctx_1"}},`+
+		`{"id":"msg_0","type":"status","from":"run:run_1","to":"dispatch:ctx_1","subject":"Re: Question","handled":true,"body":"a0"}]}}`)
+	mail, err := RunMail(context.Background(), "/p", "run_1", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*args, []string{"orchestration", "inbox", "--run", "run_1", "--limit", "500", "--json"}) {
+		t.Errorf("args %q", *args)
+	}
+	want := []Mail{
+		{ID: "msg_2", Type: "escalation", From: "ctx_1", To: "run:run_1", Subject: "Mail did not reach the finished worker", Body: "Orca could not continue", Dispatch: "ctx_1"},
+		{ID: "msg_1", Type: "question", From: "ctx_1", To: "run:run_1", Body: "q1?", Handled: true, Dispatch: "ctx_1"},
+		{ID: "msg_0", Type: "status", From: "run:run_1", To: "dispatch:ctx_1", Subject: "Re: Question", Body: "a0", Handled: true},
+	}
+	if !reflect.DeepEqual(mail, want) {
+		t.Errorf("mail %+v", mail)
+	}
+
+	args = fake(t, `{"ok":true,"result":{"workers":[`+
+		`{"dispatchId":"ctx_2","taskId":"task_2","state":"ready","outcome":"in_progress","liveness":"live","terminal":"structworker_a","terminalState":"active"},`+
+		`{"dispatchId":"ctx_1","taskId":"task_1","state":"succeeded","liveness":"exited","terminal":"structworker_a","terminalState":"released"}],"scope":{"run":"run_1","source":"flag"}}}`)
+	ws, err := RunWorkers(context.Background(), "/p", "run_1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(*args, []string{"orchestration", "worker-list", "--run", "run_1", "--limit", "100", "--json"}) {
+		t.Errorf("args %q", *args)
+	}
+	if len(ws) != 2 || ws[0].Settled() || !ws[1].Settled() || ws[0].Outcome != "in_progress" || ws[1].Terminal != "structworker_a" {
+		t.Errorf("workers %+v", ws)
+	}
+	if (WorkerRow{State: "some_new_state"}).Settled() {
+		t.Error("a state bts does not know is not settled")
+	}
+}
+
+// Caller is the session id, else the terminal handle, else the pane key.
+func TestCaller(t *testing.T) {
+	clearOrca(t)
+	if c := Caller(); c != "" {
+		t.Errorf("outside Orca: %q", c)
+	}
+	t.Setenv("ORCA_PANE_KEY", "pk:1")
+	t.Setenv("ORCA_TERMINAL_HANDLE", "term_1")
+	if c := Caller(); c != "term_1" {
+		t.Errorf("a terminal: %q", c)
+	}
+	t.Setenv("ORCA_AGENT_SESSION_ID", "sess-1")
+	if c := Caller(); c != "sess-1" {
+		t.Errorf("a session: %q", c)
+	}
+}
+
 func contains(args []string, s string) bool {
 	for _, a := range args {
 		if a == s {

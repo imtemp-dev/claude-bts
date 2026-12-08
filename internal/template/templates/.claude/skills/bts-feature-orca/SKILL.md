@@ -18,8 +18,9 @@ Feature: $ARGUMENTS
 
 You coordinate; the workers build.  Each item is a recipe in its own child
 worktree, worked by an Orca worker that `bts feature dispatch` started from
-this session.  You never write an item's code, never push, and never open,
-ready or merge a pull request: ready and merge are the user's.
+this session, or from an earlier one (§ Coming back to a feature).  You
+never write an item's code, never push, and never open, ready or merge a
+pull request: ready and merge are the user's.
 
 ## Message text
 
@@ -51,7 +52,8 @@ bts feature confirm <feature> --answer "$(cat "$f")"
 1. `bts orca status` must say this session runs in an Orca terminal or in
    an Orca session without a terminal (a bot's chat).  If it says outside
    Orca, tell the user to open this session in Orca and stop: Orca wakes
-   only the session that started the workers.
+   only the session bound to the feature's run, the one that started the
+   workers or one that ran `bts feature attach`.
 2. `bts feature status <feature>`: the feature is confirmed.  If it has no
    confirmed plan, settle it with the user first: `bts feature create`,
    `bts feature item add`, `intent.md` and `contracts.md` written.  With
@@ -70,6 +72,31 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    workspace) Orca needs that repository named to make each worker's
    worktree, and dispatch names the checkout it runs in.
 4. End your turn.  Orca wakes you when a worker asks something or finishes.
+
+## Coming back to a feature
+
+A feature dispatched to Orca has a run, and Orca wakes only the session
+bound to it.  A session that did not start the workers (new, resumed with
+`claude --resume`, or in another terminal) holds no run: run
+`bts feature attach <feature>` before anything else.  A feature with no
+Orca run is refused; it starts at § Before the first dispatch.  attach
+binds the run to this session, then reports without taking any mail:
+
+- **Unhandled coordinator mail.**  Run `orca orchestration check` and
+  handle the batch as § When Orca wakes you says.
+- **A worker that reported before an answer reached it.**  Send it the
+  user's answer as § When Orca wakes you says.  A decision the user made
+  in an earlier session is not in this one: when you do not have their
+  words, put the question to them again.
+- **Refused: this session coordinates another run.**  Tell the user and
+  stop: binding would leave that run's workers waking no one.  They can
+  open another Orca session in this worktree for this feature, or tell you
+  to run it again with `--switch`.
+
+`bts feature dispatch` binds the run too, before it starts or messages a
+worker.  To come back to a feature, the user opens an Orca terminal in the
+coordinator's worktree, starts Claude (new, or `claude --resume`), and runs
+`/bts-feature-orca <feature>`.
 
 ## When Orca wakes you
 
@@ -98,7 +125,8 @@ shows.
 - **A worker that reported before its answer.**  Its question is closed:
   a reply is refused (`dispatch_inactive`) or accepted and never
   delivered, and Orca may mail you "Mail did not reach the finished
-  worker".  Put the user's answer itself in the body of
+  worker" (an Orca gap, stablyai/orca#60583).
+  Put the user's answer itself in the body of
   `orca orchestration send --to dispatch:<id> --subject 'Your answer'
   --body-file -`, with the question it answers: the send starts a
   follow-up Task that carries only what its body says, not the earlier

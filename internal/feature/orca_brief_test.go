@@ -65,3 +65,28 @@ func TestOrcaSkill_SendsTheAnswerToAWorkerThatReported(t *testing.T) {
 		}
 	}
 }
+
+// #36 part 2: a session that did not start the workers holds no run, so
+// the coordinator skill has it attach before anything else, and leaves
+// --switch to the user's word.
+func TestOrcaSkill_AttachesBeforeAnythingElse(t *testing.T) {
+	data, err := os.ReadFile("../template/templates/.claude/skills/bts-feature-orca/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := string(data)
+	for _, want := range []string{
+		"## Coming back to a feature",
+		"`bts feature attach <feature>` before anything else",
+		"only the session bound to the feature's run",
+		"put the question to them again", // an earlier session's decision is not in this one
+		"run it again with `--switch`",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("the coordinator skill must contain %q", want)
+		}
+	}
+	if strings.Contains(skill, "Orca wakes\n   only the session that started the workers.") {
+		t.Error("Orca wakes the session bound to the run, not only the one that started the workers")
+	}
+}

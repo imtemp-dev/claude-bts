@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/orca"
+	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
 // A feature can run on Orca instead of Multica: the user's own Claude
@@ -24,8 +25,21 @@ import (
 // OrcaLink is where a feature runs on Orca: the orchestration Run that the
 // coordinator's session holds, and one worker per item.
 type OrcaLink struct {
-	Run   string               `json:"run,omitempty"`
+	Run string `json:"run,omitempty"`
+	// Home is the coordinator's project directory: where the dispatch that
+	// made the Run ran.
+	Home string `json:"home,omitempty"`
+	// Bound is the session bts last bound to the Run: the one whose dispatch
+	// made it, or the last that ran an attach or a dispatch that bound it.
+	// Orca wakes only the session bound to the Run.
+	Bound *OrcaBound           `json:"bound,omitempty"`
 	Items map[string]*OrcaItem `json:"items,omitempty"`
+}
+
+// OrcaBound is a session bts bound to the feature's Run.
+type OrcaBound struct {
+	Session string `json:"session"` // Orca's caller: the agent session id, else the terminal handle
+	At      string `json:"at"`
 }
 
 // OrcaItem is the worker an item runs in, and what the dispatcher decided
@@ -173,6 +187,27 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		if !o.DryRun {
 			repo = orcaRepo(o.Dir, f)
 		}
+		// Before its first worker-start or send, this session must hold
+		// the feature's Run: Orca wakes only the session bound to it, and
+		// a new, resumed or other session holds none (#36).  The session
+		// whose start makes the Run holds it already.
+		bindChecked := false
+		ensureBound := func() error {
+			if bindChecked || link.Run == "" {
+				return nil
+			}
+			bindChecked = true
+			bound, _, err := bindOrcaRun(ctx, o.Dir, f.ID, link.Run, false)
+			if err != nil {
+				return err
+			}
+			if bound {
+				link.Bound = &OrcaBound{Session: orca.Caller(), At: now()}
+				changed = true
+				actions = append(actions, Action{What: "bound this session to Orca run " + link.Run})
+			}
+			return nil
+		}
 		start := func(p PlanItem, base, baseItem, verb string) error {
 			what := verb + " on " + base
 			if baseItem != "" {
@@ -181,6 +216,9 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if o.DryRun {
 				actions = append(actions, Action{Item: p.ID, What: "would be " + what})
 				return nil
+			}
+			if err := ensureBound(); err != nil {
+				return err
 			}
 			brief, err := writeOrcaBrief(dir, f, p, base, baseItem)
 			if err != nil {
@@ -198,7 +236,9 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 				return fmt.Errorf("start the worker for %s: %w", p.ID, err)
 			}
 			if link.Run == "" {
-				link.Run = w.Run
+				// The start made the Run and bound it to this session.
+				link.Run, link.Home, bindChecked = w.Run, orcaHome(o.Dir), true
+				link.Bound = &OrcaBound{Session: orca.Caller(), At: now()}
 			}
 			prev := link.Items[p.ID]
 			oi := &OrcaItem{Dispatch: w.Dispatch, Task: w.Task, Workspace: w.Workspace, At: now(), Starts: 1,
@@ -281,6 +321,9 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			}
 			body := fmt.Sprintf("%s merged (%s). Restack this item onto %s: in this worktree, `bts feature restack %s %s`, then rerun the recipe's tests and report worker_done with them.",
 				oi.BaseItem, short(under.Merged.SHA), f.BaseBranch, f.ID, id)
+			if err := ensureBound(); err != nil {
+				return fail(err)
+			}
 			if err := orca.Send(ctx, o.Dir, oi.Dispatch, "restack "+id, body); err != nil {
 				return fail(fmt.Errorf("ask %s to restack: %w", id, err))
 			}
@@ -323,6 +366,15 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		return detail, nil
 	})
 	return actions, err
+}
+
+// orcaHome is the coordinator's home: the bts project that holds dir, or
+// dir itself outside one (a bot's chat in a folder workspace).
+func orcaHome(dir string) string {
+	if root, err := state.FindRoot(dir); err == nil {
+		return root
+	}
+	return dir
 }
 
 // orcaRepo is the Orca repo selector for the worker's new worktree: the
