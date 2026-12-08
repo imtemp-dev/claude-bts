@@ -448,8 +448,10 @@ func firstParagraph(path string) string {
 
 // OpenDraftPR pushes the item's branch and opens its draft pull request, or
 // pushes new commits to the one already open.  It renames a branch Multica
-// named (agent/…) to BranchName first.  It never marks a pull request ready,
-// merges, or pushes any branch but the item's own.
+// named (agent/…) to BranchName first, unless that branch already has an
+// open pull request, which is then the item's: a teammate's draft the item
+// continues (bts #50).  It never marks a pull request ready, merges, or
+// pushes any branch but the item's own.
 func OpenDraftPR(root, featureID, item string) (*PRRecord, bool, error) {
 	pc, err := loadPRContext(root, featureID, item)
 	if err != nil {
@@ -515,26 +517,31 @@ func OpenDraftPR(root, featureID, item string) (*PRRecord, bool, error) {
 	if cfg, err := LoadMulticaConfig(); err == nil {
 		prefix = cfg.BranchPrefix
 	}
+	// An open pull request on the worktree's branch is the item's, so it is
+	// looked for before a rename: an item continuing a teammate's draft on
+	// agent/<ticket> got a renamed branch and a second draft (bts #50).
+	var open *openPR
 	if strings.HasPrefix(cur, "agent/") || (prefix != "" && !strings.HasPrefix(cur, prefix)) {
-		want := BranchName(prefix, pc.f.Ticket, issueKey, pc.plan.Title)
-		if _, err := gitRun(root, "branch", "-m", want); err != nil {
-			return nil, false, err
+		if open = openPROn(root, cur); open == nil {
+			want := BranchName(prefix, pc.f.Ticket, issueKey, pc.plan.Title)
+			if _, err := gitRun(root, "branch", "-m", want); err != nil {
+				return nil, false, err
+			}
+			cur = want
 		}
-		cur = want
 	}
 	if _, err := gitRun(root, "push", "-u", "origin", cur); err != nil {
 		return nil, false, err
 	}
 
 	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now()}
-	if out, err := ghRun(root, "", "pr", "view", cur, "--json", "url,number,state"); err == nil {
-		var v struct {
-			URL    string `json:"url"`
-			Number int    `json:"number"`
-			State  string `json:"state"`
-		}
-		if json.Unmarshal(out, &v) == nil && v.URL != "" && v.State == "OPEN" {
-			rec.URL, rec.Number = v.URL, v.Number
+	if open == nil {
+		open = openPROn(root, cur)
+	}
+	if open != nil {
+		rec.URL, rec.Number = open.URL, open.Number
+		if open.Base != "" {
+			rec.Base = open.Base
 		}
 	}
 	created := false
@@ -563,6 +570,32 @@ func OpenDraftPR(root, featureID, item string) (*PRRecord, bool, error) {
 		return nil, false, err
 	}
 	return rec, created, nil
+}
+
+// openPR is an open pull request whose head is a given branch.
+type openPR struct {
+	URL, Base string
+	Number    int
+}
+
+// openPROn returns the open pull request whose head is branch, or nil when
+// there is none or gh cannot say.  Its base is the one the pull request
+// has, which a pull request bts did not open need not share with the item.
+func openPROn(root, branch string) *openPR {
+	out, err := ghRun(root, "", "pr", "view", branch, "--json", "url,number,state,baseRefName")
+	if err != nil {
+		return nil
+	}
+	var v struct {
+		URL         string `json:"url"`
+		Number      int    `json:"number"`
+		State       string `json:"state"`
+		BaseRefName string `json:"baseRefName"`
+	}
+	if json.Unmarshal(out, &v) != nil || v.URL == "" || v.State != "OPEN" {
+		return nil
+	}
+	return &openPR{URL: v.URL, Base: v.BaseRefName, Number: v.Number}
 }
 
 func lastLine(s string) string {

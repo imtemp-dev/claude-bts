@@ -30,7 +30,8 @@ type fakeGH struct {
 	created   []string
 	edits     []string
 	byHead    map[string]string
-	failEdits int // pr edit fails this many times
+	baseOf    map[string]string // a pull request's base, by head; unset means none reported
+	failEdits int               // pr edit fails this many times
 }
 
 func (g *fakeGH) run(_ string, _ string, args ...string) ([]byte, error) {
@@ -54,7 +55,11 @@ func (g *fakeGH) run(_ string, _ string, args ...string) ([]byte, error) {
 			return b, nil
 		}
 		if url, ok := g.byHead[args[2]]; ok {
-			b, _ := json.Marshal(map[string]interface{}{"url": url, "number": 1, "state": "OPEN"})
+			v := map[string]interface{}{"url": url, "number": 1, "state": "OPEN"}
+			if base := g.baseOf[args[2]]; base != "" {
+				v["baseRefName"] = base
+			}
+			b, _ := json.Marshal(v)
 			return b, nil
 		}
 		return nil, fmt.Errorf("no pull requests found for branch %q", args[2])
