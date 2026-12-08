@@ -170,6 +170,7 @@ bts feature create|confirm|status|next|pr   A feature: a confirmed plan of items
 bts multica setup                   Run features on a Multica board
 bts orca status|continue [id]       Hand a recipe to a fresh Claude Code session in an Orca terminal
 bts feature dispatch <f> --via orca Run a feature's items as Orca workers (coordinate with /bts-feature-orca)
+bts feature attach <f>              Make a new or resumed Orca session the coordinator of the feature's workers again
 bts page publish|list|open|export   Pages bts serves in place of claude.ai artifacts
 bts pages setup|status|open         The page server: Artifact guard, tailnet mapping, LaunchAgent
 bts version                         Show versions

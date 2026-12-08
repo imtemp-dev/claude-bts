@@ -128,7 +128,10 @@ feature's Multica sub-issues in step; the manager agent runs it.
 --via orca starts each ready item as an Orca orchestration worker in a child
 worktree of this one, and must run from your Claude session in an Orca
 terminal: Orca binds the workers to the session that started them and wakes
-it when they ask or finish.  A feature dispatched once to Orca stays there.
+it when they ask or finish.  Before it starts or messages a worker of a
+feature that has a run, it binds that run to this session if it holds none
+(as bts feature attach does), and refuses a session that coordinates another
+run.  A feature dispatched once to Orca stays there.
 orca.launch decides: ask (the default) shows what would start and starts it
 only with --yes, auto starts it, off refuses.`,
 	Args:         cobra.ExactArgs(1),
@@ -313,8 +316,7 @@ func dispatchOrca(cmd *cobra.Command, fid, dir string) ([]feature.Action, error)
 		return actions, err
 	}
 	if !opts.DryRun && !orca.InOrca() {
-		return nil, errors.New("run this from a Claude session Orca runs (an Orca terminal or a bot's chat): Orca binds the workers to the session that " +
-			"starts them and wakes it when they ask or finish, so a session outside Orca would never hear from them")
+		return nil, feature.ErrOutsideOrca
 	}
 	return feature.DispatchOrca(dir, opts)
 }

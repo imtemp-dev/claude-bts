@@ -67,6 +67,18 @@ func anySet(vars []string) bool {
 // manages, beside which Orca's browser can split a tab.
 func InOrcaTerminal() bool { return anySet(paneVars) }
 
+// Caller names this session the way Orca names an orchestration caller: its
+// agent session id, else its terminal handle, else its pane key.  It is ""
+// outside Orca.
+func Caller() string {
+	for _, v := range []string{"ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE", "ORCA_PANE_KEY", "ORCA_AGENT_PANE"} {
+		if s := strings.TrimSpace(os.Getenv(v)); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
 // InOrca reports whether this process runs in an agent session Orca
 // manages and can wake: a terminal pane, or a session without one (a bot's
 // chat, a chat worker).  Either one can coordinate workers: Orca binds
@@ -324,6 +336,129 @@ func RepoSelector(dir string) string {
 func Send(ctx context.Context, dir, dispatch, subject, body string) error {
 	_, err := call(ctx, dir, "orchestration", "send", "--to", "dispatch:"+dispatch, "--subject", subject, "--body", body)
 	return err
+}
+
+// RunCurrent returns the Run Orca binds to the caller, the session the orca
+// CLI resolves in dir, or "" when none is.  A Run's mail wakes only the
+// session bound to it.
+func RunCurrent(ctx context.Context, dir string) (string, error) {
+	res, err := call(ctx, dir, "orchestration", "run-current")
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		RunID *string `json:"runId"`
+	}
+	if err := json.Unmarshal(res, &r); err != nil {
+		return "", fmt.Errorf("orca orchestration run-current: %v", err)
+	}
+	if r.RunID == nil {
+		return "", nil
+	}
+	return *r.RunID, nil
+}
+
+// RunUse binds run to the caller, so Orca wakes this session with the
+// Run's mail.  Orca keeps only that Run bound to the caller: any other Run
+// it held is left with no coordinator.  A worker cannot bind its own Run.
+func RunUse(ctx context.Context, dir, run string) error {
+	_, err := call(ctx, dir, "orchestration", "run-use", "--id", run)
+	return err
+}
+
+// Mail is one message in a Run, as `orca orchestration inbox --run` lists
+// it: the coordinator's mailbox (To is run:<id>) and the mail to its
+// workers (To is dispatch:<id>).
+type Mail struct {
+	ID       string
+	Type     string // question, worker_done, escalation, status, ...
+	From     string
+	To       string
+	Subject  string
+	Body     string // a preview: Orca cuts it to 200 characters
+	Handled  bool   // read by its recipient
+	Dispatch string // the worker it is about, from its payload
+}
+
+// RunMail lists up to limit messages in run, newest first.  It reads and
+// never takes mail: a plain `check` would hide it from the agent it is for.
+func RunMail(ctx context.Context, dir, run string, limit int) ([]Mail, error) {
+	res, err := call(ctx, dir, "orchestration", "inbox", "--run", run, "--limit", fmt.Sprint(limit))
+	if err != nil {
+		return nil, err
+	}
+	var r struct {
+		Messages []struct {
+			ID      string `json:"id"`
+			Type    string `json:"type"`
+			From    string `json:"from"`
+			To      string `json:"to"`
+			Subject string `json:"subject"`
+			Body    string `json:"body"`
+			Handled bool   `json:"handled"`
+			Payload struct {
+				DispatchID string `json:"dispatchId"`
+			} `json:"payload"`
+		} `json:"messages"`
+	}
+	if err := json.Unmarshal(res, &r); err != nil {
+		return nil, fmt.Errorf("orca orchestration inbox: %v", err)
+	}
+	out := make([]Mail, 0, len(r.Messages))
+	for _, m := range r.Messages {
+		out = append(out, Mail{ID: m.ID, Type: m.Type, From: m.From, To: m.To, Subject: m.Subject,
+			Body: m.Body, Handled: m.Handled, Dispatch: m.Payload.DispatchID})
+	}
+	return out, nil
+}
+
+// WorkerRow is one worker of a Run, as `orca orchestration worker-list`
+// lists it.
+type WorkerRow struct {
+	Dispatch string
+	Task     string
+	State    string // ready while it works; succeeded, failed, ... once settled
+	Outcome  string // in_progress while it works, when Orca says more than State
+	Liveness string // live, exited, lost, unverifiable
+	Terminal string // its agent's terminal: a follow-up Task keeps the worker's
+}
+
+// Settled reports whether the worker's Dispatch is over: it reported, or
+// Orca stopped or failed it.  A state Orca may add later counts as not
+// settled, so bts never claims a live worker finished.
+func (w WorkerRow) Settled() bool {
+	switch w.State {
+	case "succeeded", "failed", "stopped", "cancelled", "abandoned", "circuit_broken":
+		return true
+	}
+	return false
+}
+
+// RunWorkers lists run's workers, newest first: at most 100, Orca's page.
+func RunWorkers(ctx context.Context, dir, run string) ([]WorkerRow, error) {
+	res, err := call(ctx, dir, "orchestration", "worker-list", "--run", run, "--limit", "100")
+	if err != nil {
+		return nil, err
+	}
+	var r struct {
+		Workers []struct {
+			DispatchID string `json:"dispatchId"`
+			TaskID     string `json:"taskId"`
+			State      string `json:"state"`
+			Outcome    string `json:"outcome"`
+			Liveness   string `json:"liveness"`
+			Terminal   string `json:"terminal"`
+		} `json:"workers"`
+	}
+	if err := json.Unmarshal(res, &r); err != nil {
+		return nil, fmt.Errorf("orca orchestration worker-list: %v", err)
+	}
+	out := make([]WorkerRow, 0, len(r.Workers))
+	for _, w := range r.Workers {
+		out = append(out, WorkerRow{Dispatch: w.DispatchID, Task: w.TaskID, State: w.State, Outcome: w.Outcome,
+			Liveness: w.Liveness, Terminal: w.Terminal})
+	}
+	return out, nil
 }
 
 // OpenTab opens url in a new tab of Orca's built-in browser, split to the
