@@ -2,6 +2,7 @@ package feature
 
 import (
 	"bytes"
+	"os"
 	"strings"
 	"testing"
 )
@@ -30,6 +31,37 @@ func TestOrcaBrief_WaitsOnAnUnansweredConfirmation(t *testing.T) {
 	} {
 		if !strings.Contains(brief, want) {
 			t.Errorf("the brief must contain %q:\n%s", want, brief)
+		}
+	}
+}
+
+// The coordinator's side (bts #36, spike S1 on Orca 1.4.297).  A waiting
+// worker gets the late reply, and Orca may mail the coordinator a "Worker
+// stopped without reporting" escalation meanwhile, which is expected.  Once
+// a worker has reported, its question is closed: a reply is refused
+// (dispatch_inactive) or never delivered, and a `send --to dispatch:<id>`
+// starts a follow-up that carries no earlier mail.  So the answer goes in
+// the send's own body.
+func TestOrcaSkill_SendsTheAnswerToAWorkerThatReported(t *testing.T) {
+	data, err := os.ReadFile("../template/templates/.claude/skills/bts-feature-orca/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skill := string(data)
+	for _, want := range []string{
+		"Worker stopped without reporting",            // the escalation a waiting worker causes
+		"that is expected too",                        // and what to do with it
+		"Put the user's answer itself in the body of", // the answer travels in the send
+		"carries only what its body says",
+		"dispatch_inactive",
+	} {
+		if !strings.Contains(skill, want) {
+			t.Errorf("the coordinator skill must contain %q", want)
+		}
+	}
+	for _, gone := range []string{"is in its mail", "Orca keeps that mail"} {
+		if strings.Contains(skill, gone) {
+			t.Errorf("the coordinator skill must not point a reported worker at kept mail (%q): the follow-up carries none", gone)
 		}
 	}
 }

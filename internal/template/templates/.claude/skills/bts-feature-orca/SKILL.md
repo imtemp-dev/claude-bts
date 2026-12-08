@@ -90,15 +90,19 @@ shows.
   with their words.
 - **Asking the user.**  When you end or pause your turn to ask the user,
   Orca tells the worker you stopped without answering.  That is expected:
-  its brief has it wait on a confirmation or a decision.  Once the user
-  decides, reply to the question with their words; `reply --id <message
-  id>` still reaches the worker.
-- **Mail did not reach the finished worker.**  A worker reported before an
-  answer reached it, and Orca could not continue it.  Continue it from this
-  session with `orca orchestration send --to dispatch:<id> --subject 'Your
-  answer' --body-file -`, the body saying the answer to its question is in
-  its mail and to go on from it; Orca keeps that mail for this send.  Its
-  next report says what the answer changed.
+  its brief has it wait on a confirmation or a decision, without reporting.
+  While it waits, Orca may mail you a "Worker stopped without reporting"
+  escalation for it; that is expected too, so leave it and send no
+  guidance.  Once the user decides, reply to the question with their words
+  (`reply --id <message id>`): the waiting worker gets it.
+- **A worker that reported before its answer.**  Its question is closed:
+  a reply is refused (`dispatch_inactive`) or accepted and never
+  delivered, and Orca may mail you "Mail did not reach the finished
+  worker".  Put the user's answer itself in the body of
+  `orca orchestration send --to dispatch:<id> --subject 'Your answer'
+  --body-file -`, with the question it answers: the send starts a
+  follow-up Task that carries only what its body says, not the earlier
+  mail.  Its next report says what the answer changed.
 - **`worker_done`, succeeded.**  Run `bts feature status <feature>` and
   check the item's results against `contracts.md`: what it provides must
   keep the shape the contract gives.  A deviation that breaks a contract
@@ -106,7 +110,8 @@ shows.
   Otherwise run `bts feature dispatch <feature> --via orca --yes`, which
   starts what the item unblocked.
 - **`worker_done`, failed, or an escalation** (a worker stopped without
-  reporting).  Read why (`orca orchestration worker-read --dispatch <id>`),
+  reporting, other than one waiting on a question you took to the user).
+  Read why (`orca orchestration worker-read --dispatch <id>`),
   then send the worker guidance
   (`orca orchestration send --to dispatch:<id> --subject '...'
   --body-file -` with the body on stdin) or tell the user.  Release an
