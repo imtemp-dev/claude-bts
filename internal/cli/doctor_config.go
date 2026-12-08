@@ -173,6 +173,7 @@ var settingsKeysRead = map[string]bool{
 	"implement.require_edit_go":                 true,
 	"implement.format_cmd":                      true,
 	"implement.setup_cmd":                       true, // cli.copySetup
+	"implement.teardown_cmd":                    true, // cli.copyTeardown
 	"fix.debate_rounds":                         true,
 	"debug.debate_rounds":                       true,
 	"debug.perspective_count":                   true,

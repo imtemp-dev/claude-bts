@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -275,10 +276,16 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 		return nil, fmt.Errorf("%s: the regression test fails on the current code (exit %d); pin a test that passes with the fix in place", f.ID, cr.ExitCode)
 	}
 	rel := filepath.ToSlash(filepath.Join("interrogate", "pins", f.ID+".patch"))
-	m, _, err := runMutation(root, recipeID, f.ID, o.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
+	// A pin's revert runs with no teardown: bts #78's teardown is for
+	// falsifier mutations only.
+	res, err := runMutation(context.Background(), root, recipeID, mutationSpec{
+		Inv: f.ID, Command: o.Command, Patch: patch, PatchRel: rel, Files: files,
+		Expect: o.Expect, Setup: o.Setup, TimeoutSec: o.TimeoutSec,
+	}, sink)
 	if err != nil {
 		return nil, err
 	}
+	m := res.Run
 	switch {
 	case m.TimedOut:
 		return nil, fmt.Errorf("%s: the regression test timed out with the fix reverted; it must fail, not hang", f.ID)

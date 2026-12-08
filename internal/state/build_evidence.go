@@ -139,7 +139,11 @@ type MutationRun struct {
 	// (bts #22).  Empty when it applied as written.
 	AppliedWith string `json:"applied_with,omitempty"`
 	// Setup runs in the copy before the falsifier (e.g. dependency install).
-	Setup    string `json:"setup,omitempty"`
+	Setup string `json:"setup,omitempty"`
+	// Teardown runs in the copy after the run, with the mutation undone,
+	// to undo what the run changed outside the copy (a shared database
+	// rebuilt from a mutated migration, bts #78).  --rerun repeats it.
+	Teardown string `json:"teardown,omitempty"`
 	Command  string `json:"command"`
 	ExitCode int    `json:"exit_code"`
 	TimedOut bool   `json:"timed_out,omitempty"`

@@ -49,6 +49,7 @@ type Feature struct {
 	Repo          Repo            `json:"repo"`
 	BaseBranch    string          `json:"base_branch"`
 	Setup         string          `json:"setup,omitempty"`     // makes a fresh checkout runnable; see SetupFor
+	Teardown      string          `json:"teardown,omitempty"`  // undoes what a mutation run changed outside its copy; see TeardownFor
 	MaxStack      int             `json:"max_stack,omitempty"` // unmerged levels a stack may reach; 0 is DefaultMaxStack (see StackLimit)
 	CreatedAt     string          `json:"created_at"`
 	Items         []Item          `json:"items"`
@@ -257,6 +258,24 @@ func SetSetup(dir, setup string) error {
 	return err
 }
 
+// SetTeardown records the command bts runs in each mutation copy of an
+// item after the run, with the mutation undone, to undo what the run
+// changed outside the copy (bts #78); "" clears it.
+func SetTeardown(dir, teardown string) error {
+	_, err := Mutate(dir, "teardown", func(f *Feature) (string, error) {
+		teardown = strings.TrimSpace(teardown)
+		if f.Teardown == teardown {
+			return "", ErrNoChange
+		}
+		f.Teardown = teardown
+		if teardown == "" {
+			return "teardown cleared", nil
+		}
+		return "teardown: " + teardown, nil
+	})
+	return err
+}
+
 // SetMaxStack records how many unmerged items deep the feature's stacks may
 // go.  It is a setting, not part of the plan, so a confirmed feature changes
 // it without a new confirmation.  DefaultMaxStack clears it: the feature
@@ -287,22 +306,40 @@ func SetMaxStack(dir string, n int) error {
 // feature is where an item's worktree learns how to make the project
 // runnable.
 func SetupFor(r *state.RecipeState) string {
+	if f := boundFeature(r); f != nil {
+		return strings.TrimSpace(f.Setup)
+	}
+	return ""
+}
+
+// TeardownFor is the teardown command of the feature a recipe is bound to,
+// or "": what bts runs in each mutation copy after the run, as SetupFor's
+// setup runs before it (bts #78).
+func TeardownFor(r *state.RecipeState) string {
+	if f := boundFeature(r); f != nil {
+		return strings.TrimSpace(f.Teardown)
+	}
+	return ""
+}
+
+// boundFeature is the feature a recipe is bound to, or nil.
+func boundFeature(r *state.RecipeState) *Feature {
 	if r == nil || r.Feature == "" {
-		return ""
+		return nil
 	}
 	dir := r.FeatureDir
 	if dir == "" || !fileExists(filepath.Join(dir, FeatureFile)) {
 		d, err := Find(r.Feature)
 		if err != nil {
-			return ""
+			return nil
 		}
 		dir = d
 	}
 	f, err := Load(dir)
 	if err != nil {
-		return ""
+		return nil
 	}
-	return strings.TrimSpace(f.Setup)
+	return f
 }
 
 // Create makes a draft feature, or returns the open feature that already

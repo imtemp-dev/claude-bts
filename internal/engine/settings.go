@@ -121,6 +121,14 @@ type ImplementSettings struct {
 	// recipe bound to a feature takes the feature's setup.  Empty: nothing
 	// runs.
 	SetupCmd string `yaml:"setup_cmd"`
+	// TeardownCmd undoes what a mutation run changed outside its copy,
+	// such as a local database every worktree shares, which a falsifier
+	// that resets it rebuilt from the mutated migrations (bts #78).  bts
+	// runs it in the copy after each `bts falsifier mutate` run, with the
+	// mutation undone, so it rebuilds from the project's own code.  A
+	// --teardown flag wins over it; with neither, a recipe bound to a
+	// feature takes the feature's teardown.  Empty: nothing runs.
+	TeardownCmd string `yaml:"teardown_cmd"`
 }
 
 // RetryLadderSettings mirrors engine.LadderConfig with yaml tags.
