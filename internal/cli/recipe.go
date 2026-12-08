@@ -117,6 +117,14 @@ var recipeStatusCmd = &cobra.Command{
 				fmt.Printf("                (gates bypassed by recorded operator decision — `bts recipe override list`)\n")
 			}
 		}
+		// A retired falsifier is skipped by the gates, so it is shown
+		// beside the overrides (bts #28).
+		if ev, eerr := state.LoadBuildEvidence(root, recipe.ID); eerr == nil {
+			if summary := retiredSummary(ev); summary != "" {
+				fmt.Printf("  Retired:      %s\n", summary)
+				fmt.Printf("                (falsifiers the gates skip — `bts falsifier retire %s --inv <id> --undo --reason \"...\"` puts one back)\n", recipe.ID)
+			}
+		}
 		return nil
 	},
 }

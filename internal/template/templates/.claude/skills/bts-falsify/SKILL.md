@@ -116,5 +116,13 @@ recorded result, and the mutation rerun under it is what shows it selects
 a test that can fail.  Then `bts falsifier table {id} --write` updates
 the `final.md` § 2 row.
 
+A test removed for good, not renamed, leaves a command that runs no test,
+which no gate accepts.  Retire its falsifier with why:
+`bts falsifier retire {id} --inv INV-003 --reason "<why>"`.  The
+falsifier gates skip it and name it, and `--undo --reason "<why>"` puts
+it back.  Before the recipe is complete, the confirmed spec promises the
+invariant, so retiring it is the user's decision: ask, and pass their
+words with `--answer`.
+
 `bts falsifier run` records each run in the changelog itself; there is
 nothing else to log for this step.

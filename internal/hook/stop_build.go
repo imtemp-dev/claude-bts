@@ -244,7 +244,7 @@ func buildUnmutatedInvariants(root string, recipe *state.RecipeState) int {
 	n := 0
 	for _, id := range intro {
 		f := ev.Falsifiers[id]
-		if f == nil || (f.Mutation == nil && strings.TrimSpace(f.NotMutable) == "") {
+		if f == nil || (!f.IsRetired() && f.Mutation == nil && strings.TrimSpace(f.NotMutable) == "") {
 			n++
 		}
 	}

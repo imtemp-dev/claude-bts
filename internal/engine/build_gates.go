@@ -34,10 +34,12 @@ func CheckSkeletonBuilds(ev *state.BuildEvidence, currentHash, recipeID string) 
 // as it is now and failed. Carried invariants are not passed in: their
 // tests pass already, and CheckCarriedGreen holds them (trial problem #41).
 func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var missing, stale, notRed, noTest []string
+	var missing, stale, notRed, noTest, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
+		case f.IsRetired():
+			retired = append(retired, id)
 		case f == nil || f.Red == nil:
 			missing = append(missing, id)
 		case f.Red.NoTests != "":
@@ -66,7 +68,30 @@ func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHas
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Falsifiers are not all red on the current skeleton: " + strings.Join(parts, "; ") + "."
+	return "Falsifiers are not all red on the current skeleton: " + strings.Join(parts, "; ") + "." + retiredNote(retired)
+}
+
+// retiredNote names the invariants a gate skipped as retired, so that a
+// retirement never goes unseen in a gate's message (bts #28).
+func retiredNote(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" Retired, so not checked: %s.", strings.Join(ids, ", "))
+}
+
+// RetiredInvariants returns the ids of the retired falsifiers, sorted.
+func RetiredInvariants(ev *state.BuildEvidence) []string {
+	var ids []string
+	if ev == nil {
+		return ids
+	}
+	for _, id := range FalsifierIDs(ev) {
+		if ev.Falsifiers[id].IsRetired() {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // CheckCarriedGreen is the carried half of gate falsifiers_red: every
@@ -78,10 +103,12 @@ func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHas
 // existing bodies alone, so a carried test that fails on it means the
 // skeleton broke what the change must keep.
 func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, recipeID string) string {
-	var missing, failing, stale, noTest []string
+	var missing, failing, stale, noTest, retired []string
 	for _, id := range carried {
 		f := ev.Falsifiers[id]
 		switch {
+		case f.IsRetired():
+			retired = append(retired, id)
 		case f == nil || f.Command == "":
 			missing = append(missing, id)
 		case f.Green != nil && f.Green.NoTests != "":
@@ -110,17 +137,19 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 	if len(parts) == 0 {
 		return ""
 	}
-	return "Carried invariants are not all green on the current skeleton: " + strings.Join(parts, "; ") + "."
+	return "Carried invariants are not all green on the current skeleton: " + strings.Join(parts, "; ") + "." + retiredNote(retired)
 }
 
 // CheckFalsifiersGreen is gate falsifiers_green: every invariant's
 // falsifier passed on the code as it is now. Carried invariants are
 // included: the change must leave them passing (trial problem #41).
 func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var missing, failing, stale, noTest []string
+	var missing, failing, stale, noTest, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
+		case f.IsRetired():
+			retired = append(retired, id)
 		case f == nil || f.Command == "":
 			missing = append(missing, id)
 		case f.Green != nil && f.Green.NoTests != "":
@@ -150,7 +179,7 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 	if len(parts) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Falsifiers are not all green on the current code: %s. Run `bts falsifier check %s`.", strings.Join(parts, "; "), recipeID)
+	return fmt.Sprintf("Falsifiers are not all green on the current code: %s. Run `bts falsifier check %s`.", strings.Join(parts, "; "), recipeID) + retiredNote(retired)
 }
 
 // CheckFalsifiersAbleToFail is gate falsifiers_able_to_fail: every
@@ -162,10 +191,12 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 // one it wrote, and falsifiers_green already requires their tests to pass
 // on the change (trial problem #41).
 func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var unproven, moved, survived, stale []string
+	var unproven, moved, survived, stale, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
+		case f.IsRetired():
+			retired = append(retired, id)
 		case f != nil && strings.TrimSpace(f.NotMutable) != "":
 			continue
 		case f == nil || f.Mutation == nil:
@@ -199,7 +230,7 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 	return fmt.Sprintf("Falsifiers are not shown able to fail: %s. Break each invariant's guard in a patch and run "+
 		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`; after a code or command change run "+
 		"`bts falsifier mutate %s --rerun`; an invariant with no code guard is recorded with --not-mutable \"<reason>\".",
-		strings.Join(parts, "; "), recipeID, recipeID)
+		strings.Join(parts, "; "), recipeID, recipeID) + retiredNote(retired)
 }
 
 // FalsifierIDs returns the recorded invariant ids in sorted order.
