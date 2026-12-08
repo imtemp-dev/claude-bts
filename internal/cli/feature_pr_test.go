@@ -28,13 +28,14 @@ func gitT(t *testing.T, dir string, args ...string) string {
 type fakeGH struct {
 	mu        sync.Mutex
 	created   []string
+	bodies    []string // each pr create's body, from stdin
 	edits     []string
 	byHead    map[string]string
 	baseOf    map[string]string // a pull request's base, by head; unset means none reported
 	failEdits int               // pr edit fails this many times
 }
 
-func (g *fakeGH) run(_ string, _ string, args ...string) ([]byte, error) {
+func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	switch {
@@ -48,6 +49,7 @@ func (g *fakeGH) run(_ string, _ string, args ...string) ([]byte, error) {
 		url := fmt.Sprintf("https://github.com/org/app/pull/%d", len(g.created)+1)
 		g.byHead[head] = url
 		g.created = append(g.created, strings.Join(args, " "))
+		g.bodies = append(g.bodies, stdin)
 		return []byte(url + "\n"), nil
 	case len(args) >= 3 && args[0] == "pr" && args[1] == "view":
 		if strings.HasPrefix(args[2], "https://") {
@@ -180,7 +182,7 @@ func TestOpenDraftPRAndRestackAfterSquashMerge(t *testing.T) {
 	if gitT(t, bare, "rev-parse", "refs/heads/me/NA-door") != gitT(t, wa, "rev-parse", "HEAD") {
 		t.Fatal("the branch must be pushed")
 	}
-	if len(gh.created) != 1 || !strings.Contains(gh.created[0], "--draft --base master --head me/NA-door --title [NA] door") {
+	if len(gh.created) != 1 || !strings.Contains(gh.created[0], "--draft --base master --head me/NA-door --title door --body-file") {
 		t.Fatalf("gh pr create: %v", gh.created)
 	}
 	if _, created, err := feature.OpenDraftPR(wa, fid, i1); err != nil || created || len(gh.created) != 1 {

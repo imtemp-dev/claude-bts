@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
@@ -206,14 +207,20 @@ var featurePRCmd = &cobra.Command{
 	Long: `Renames a branch Multica named (agent/…) to <prefix><ticket>-<issue key>-<slug>, pushes it,
 and opens a draft pull request against the item's base: the feature's base branch, or the
 branch of the unmerged item it is stacked on.  Run again, it pushes new commits to the same
-pull request.  It never marks a pull request ready, merges, or pushes another branch.`,
+pull request.  It never marks a pull request ready, merges, or pushes another branch.
+
+The title is the item's, after the feature's ticket in brackets when it has one.
+--closes <n> starts the body with "Closes #<n>" (the item's tracking issue), and
+--body-append adds text at its end; both apply when bts opens the pull request.`,
 	Args: cobra.RangeArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, fid, item, err := itemArgs(args)
 		if err != nil {
 			return err
 		}
-		pr, created, err := feature.OpenDraftPR(root, fid, item)
+		closes, _ := cmd.Flags().GetIntSlice("closes")
+		appendText, _ := cmd.Flags().GetString("body-append")
+		pr, created, err := feature.OpenDraftPRWith(root, fid, item, feature.PROptions{Closes: closes, BodyAppend: appendText})
 		if err != nil {
 			cmd.SilenceUsage = true
 			return err
@@ -221,6 +228,8 @@ pull request.  It never marks a pull request ready, merges, or pushes another br
 		verb := "Pushed to"
 		if created {
 			verb = "Opened draft"
+		} else if len(closes) > 0 || strings.TrimSpace(appendText) != "" {
+			fmt.Fprintf(os.Stderr, "[bts] %s was already open, so its body was left as it is: --closes and --body-append apply when bts opens the pull request\n", pr.URL)
 		}
 		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.Base)
 		fmt.Println(pr.URL)
@@ -261,6 +270,8 @@ func init() {
 	multicaSetupCmd.Flags().String("worker", "", "The worker agent (name or id)")
 	multicaSetupCmd.Flags().String("branch-prefix", "", "Prefix for item branches, e.g. Your-Name/ (kept from the last setup when not given)")
 	featureCmd.AddCommand(featurePRCmd, featureRestackCmd)
+	featurePRCmd.Flags().IntSlice("closes", nil, "GitHub issue the pull request closes, e.g. the item's tracking issue (repeatable); writes \"Closes #<n>\" at the top of the body")
+	featurePRCmd.Flags().String("body-append", "", "Text added at the end of the pull request body bts writes")
 	featurePublishCmd.Flags().String("manager", "", "Manager agent id (default: the store's, from bts multica setup)")
 	featurePublishCmd.Flags().String("worker", "", "Worker agent id (default: the store's)")
 	featureCmd.AddCommand(featurePublishCmd, featureDispatchCmd)

@@ -446,13 +446,62 @@ func firstParagraph(path string) string {
 	return strings.Join(para, " ")
 }
 
-// OpenDraftPR pushes the item's branch and opens its draft pull request, or
-// pushes new commits to the one already open.  It renames a branch Multica
-// named (agent/…) to BranchName first, unless that branch already has an
-// open pull request, which is then the item's: a teammate's draft the item
-// continues (bts #50).  It never marks a pull request ready, merges, or
-// pushes any branch but the item's own.
+// PROptions are what a worker adds to the draft pull request bts opens.
+// They apply when bts opens it; a pull request already open keeps the body
+// it has (bts #77).
+type PROptions struct {
+	// Closes are the GitHub issues the pull request closes, written as a
+	// "Closes #n" line each at the top of the body: the item's tracking
+	// issue, which the coordinator linked by hand before merging.
+	Closes []int
+	// BodyAppend is text added at the end of the body bts writes.
+	BodyAppend string
+}
+
+// OpenDraftPR is OpenDraftPRWith no options.
 func OpenDraftPR(root, featureID, item string) (*PRRecord, bool, error) {
+	return OpenDraftPRWith(root, featureID, item, PROptions{})
+}
+
+// prTitle is the draft's title: the item's, after the feature's ticket in
+// brackets when it has one.  With no ticket the title used to start
+// "[NA]", which reads as a placeholder left unset (bts #77).
+func prTitle(ticket, title string) string {
+	if ticket == "" {
+		return title
+	}
+	return fmt.Sprintf("[%s] %s", ticket, title)
+}
+
+// withOptions is body with o's closing references before it and o's text
+// after it.
+func withOptions(body string, o PROptions) string {
+	var b strings.Builder
+	for _, n := range o.Closes {
+		fmt.Fprintf(&b, "Closes #%d\n", n)
+	}
+	if len(o.Closes) > 0 {
+		b.WriteString("\n")
+	}
+	b.WriteString(body)
+	if extra := strings.TrimSpace(o.BodyAppend); extra != "" {
+		b.WriteString("\n" + extra + "\n")
+	}
+	return b.String()
+}
+
+// OpenDraftPRWith pushes the item's branch and opens its draft pull
+// request, or pushes new commits to the one already open.  It renames a
+// branch Multica named (agent/…) to BranchName first, unless that branch
+// already has an open pull request, which is then the item's: a teammate's
+// draft the item continues (bts #50).  It never marks a pull request ready,
+// merges, or pushes any branch but the item's own.
+func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool, error) {
+	for _, n := range o.Closes {
+		if n <= 0 {
+			return nil, false, fmt.Errorf("--closes %d is not an issue number", n)
+		}
+	}
 	pc, err := loadPRContext(root, featureID, item)
 	if err != nil {
 		return nil, false, err
@@ -546,12 +595,8 @@ func OpenDraftPR(root, featureID, item string) (*PRRecord, bool, error) {
 	}
 	created := false
 	if rec.URL == "" {
-		ticket := pc.f.Ticket
-		if ticket == "" {
-			ticket = "NA"
-		}
-		title := fmt.Sprintf("[%s] %s", ticket, pc.plan.Title)
-		out, err := ghRun(root, prBody(pc, issueKey), "pr", "create", "--draft", "--base", base, "--head", cur, "--title", title, "--body-file", "-")
+		title := prTitle(pc.f.Ticket, pc.plan.Title)
+		out, err := ghRun(root, withOptions(prBody(pc, issueKey), o), "pr", "create", "--draft", "--base", base, "--head", cur, "--title", title, "--body-file", "-")
 		if err != nil {
 			return nil, false, err
 		}
