@@ -168,9 +168,16 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
 		return nil, fmt.Errorf("store patch: %w", err)
 	}
-	m, _, err := runMutation(root, recipeID, o.Inv, f.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
+	m, out, err := runMutation(root, recipeID, o.Inv, f.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
 	if err != nil {
 		return nil, err
+	}
+	// A run that selected no test never reached the broken guard: it is
+	// not a falsifier that survived it (bts #28).
+	if why := engine.RanNoTest(out, m.ExitCode); why != "" && !m.TimedOut {
+		return nil, fmt.Errorf("%s: the falsifier ran no test in the mutated copy (%s), exit %d; nothing was recorded. "+
+			"Its command no longer selects the invariant's test: point it there with `bts falsifier repoint %s --inv %s --cmd \"<test command>\"`",
+			o.Inv, why, m.ExitCode, recipeID, o.Inv)
 	}
 	// Read again after the run, so what another command recorded meanwhile
 	// is kept (trial problem #117).

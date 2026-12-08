@@ -34,12 +34,15 @@ func CheckSkeletonBuilds(ev *state.BuildEvidence, currentHash, recipeID string) 
 // as it is now and failed. Carried invariants are not passed in: their
 // tests pass already, and CheckCarriedGreen holds them (trial problem #41).
 func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var missing, stale, notRed []string
+	var missing, stale, notRed, noTest []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
 		case f == nil || f.Red == nil:
 			missing = append(missing, id)
+		case f.Red.NoTests != "":
+			// pytest's exit 5 is not a test failing (bts #28).
+			noTest = append(noTest, id)
 		case f.Red.Passed():
 			notRed = append(notRed, id)
 		case currentHash != "" && f.Red.CodeHash != currentHash:
@@ -49,6 +52,10 @@ func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHas
 	var parts []string
 	if len(missing) > 0 {
 		parts = append(parts, fmt.Sprintf("no falsifier recorded for %s: write a test for each and record it with `bts falsifier run %s --inv <id> --cmd \"<test command>\"`", strings.Join(missing, ", "), recipeID))
+	}
+	if len(noTest) > 0 {
+		parts = append(parts, fmt.Sprintf("%s ran no test on the skeleton: its command selects none, so it fails for no invariant's reason; "+
+			"point it at the test alone and record it again with `bts falsifier run %s --inv <id> --cmd \"<test command>\"`", strings.Join(noTest, ", "), recipeID))
 	}
 	if len(notRed) > 0 {
 		parts = append(parts, fmt.Sprintf("%s passed on the skeleton, so it does not test the invariant yet", strings.Join(notRed, ", ")))
@@ -71,12 +78,15 @@ func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHas
 // existing bodies alone, so a carried test that fails on it means the
 // skeleton broke what the change must keep.
 func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, recipeID string) string {
-	var missing, failing, stale []string
+	var missing, failing, stale, noTest []string
 	for _, id := range carried {
 		f := ev.Falsifiers[id]
 		switch {
 		case f == nil || f.Command == "":
 			missing = append(missing, id)
+		case f.Green != nil && f.Green.NoTests != "":
+			// jest's exit 0 with every test skipped is not a pass (bts #28).
+			noTest = append(noTest, id)
 		case f.Green == nil || !f.Green.Passed():
 			failing = append(failing, id)
 		case currentHash != "" && f.Green.CodeHash != currentHash:
@@ -86,6 +96,10 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 	var parts []string
 	if len(missing) > 0 {
 		parts = append(parts, fmt.Sprintf("no passing test recorded for %s: record each one's existing test with `bts falsifier run %s --inv <id> --cmd \"<test command>\"`", strings.Join(missing, ", "), recipeID))
+	}
+	if len(noTest) > 0 {
+		parts = append(parts, fmt.Sprintf("%s ran no test: its command selects none, so its pass shows nothing; "+
+			"record the existing test that holds it with `bts falsifier run %s --inv <id> --cmd \"<test command>\"`", strings.Join(noTest, ", "), recipeID))
 	}
 	if len(failing) > 0 {
 		parts = append(parts, fmt.Sprintf("%s failed on the skeleton, so the skeleton broke what the change must keep: restore the existing behaviour, then run `bts falsifier check %s --red`", strings.Join(failing, ", "), recipeID))
@@ -103,12 +117,16 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 // falsifier passed on the code as it is now. Carried invariants are
 // included: the change must leave them passing (trial problem #41).
 func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var missing, failing, stale []string
+	var missing, failing, stale, noTest []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
 		case f == nil || f.Command == "":
 			missing = append(missing, id)
+		case f.Green != nil && f.Green.NoTests != "":
+			// A test removed or renamed after it was recorded leaves a
+			// command that selects nothing and exits 0 (bts #28).
+			noTest = append(noTest, id)
 		case f.Green == nil || !f.Green.Passed():
 			failing = append(failing, id)
 		case currentHash != "" && f.Green.CodeHash != currentHash:
@@ -118,6 +136,10 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 	var parts []string
 	if len(missing) > 0 {
 		parts = append(parts, fmt.Sprintf("no falsifier recorded for %s", strings.Join(missing, ", ")))
+	}
+	if len(noTest) > 0 {
+		parts = append(parts, fmt.Sprintf("%s ran no test, so its command no longer selects the invariant's test (renamed, moved or removed): "+
+			"point it at the test that holds it with `bts falsifier repoint %s --inv <id> --cmd \"<test command>\"`", strings.Join(noTest, ", "), recipeID))
 	}
 	if len(failing) > 0 {
 		parts = append(parts, fmt.Sprintf("%s not passing", strings.Join(failing, ", ")))

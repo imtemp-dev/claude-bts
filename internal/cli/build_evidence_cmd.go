@@ -38,6 +38,7 @@ func init() {
 	falsifierRunCmd.Flags().String("cmd", "", "Command that runs this invariant's test only (required)")
 	_ = falsifierRunCmd.MarkFlagRequired("cmd")
 	falsifierRunCmd.Flags().Int("timeout", 600, "Seconds before the run is killed")
+	falsifierRunCmd.Flags().String("expect", "", "The test's id, for a runner whose own count bts does not read (jest, vitest, pytest, go test and dotnet test are read): a run whose output never names it ran no test")
 	falsifierCheckCmd.Flags().Bool("red", false, "Expect every falsifier to fail (the skeleton), instead of to pass; a [carried] invariant's is still expected to pass")
 	falsifierCheckCmd.Flags().Int("timeout", 600, "Seconds before each run is killed")
 	falsifierCmd.AddCommand(falsifierRepointCmd)
@@ -45,7 +46,7 @@ func init() {
 	_ = falsifierRepointCmd.MarkFlagRequired("inv")
 	falsifierRepointCmd.Flags().String("cmd", "", "Command that runs the renamed or moved test only (required)")
 	_ = falsifierRepointCmd.MarkFlagRequired("cmd")
-	falsifierRepointCmd.Flags().String("expect", "", "The test's new id, which a mutation rerun must find in the failing output (required when a mutation is recorded)")
+	falsifierRepointCmd.Flags().String("expect", "", "The test's new id, which a mutation rerun must find in the failing output (required when a mutation, or the test's id from falsifier run --expect, is recorded)")
 	falsifierRepointCmd.Flags().Int("timeout", 600, "Seconds before the run is killed")
 }
 
@@ -122,9 +123,22 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if f.Mutation != nil && expect == "" {
 		return nil, fmt.Errorf("%s has a mutation run that expects %q in the failing output: pass --expect with the moved test's id", inv, f.Mutation.Expect)
 	}
-	run, err := runRecorded(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
+	// A falsifier recorded with its test's id (--expect, for a runner bts
+	// does not read) keeps one, so the moved test's id comes with it.
+	hasExpect := f.Expect != ""
+	if hasExpect && expect == "" {
+		return nil, fmt.Errorf("%s was recorded with its test's id %q: pass --expect with the moved test's id", inv, f.Expect)
+	}
+	runExpect := ""
+	if hasExpect {
+		runExpect = expect
+	}
+	run, out, err := runRecordedOutput(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
 	if err != nil {
 		return nil, err
+	}
+	if why := engine.NoTestFor(out, run.ExitCode, runExpect); why != "" && !run.TimedOut {
+		return nil, fmt.Errorf("%s: the new command ran no test (%s), exit %d; nothing was changed: %w", inv, why, run.ExitCode, errRanNoTest)
 	}
 	if run.Passed() != wantGreen {
 		want := "fail, as the recorded run does"
@@ -151,6 +165,9 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 		}
 		if f.Mutation != nil {
 			f.Mutation.Expect = expect
+		}
+		if hasExpect {
+			f.Expect = expect
 		}
 		return nil
 	})
@@ -201,8 +218,9 @@ var falsifierRunCmd = &cobra.Command{
 		}
 		inv, _ := cmd.Flags().GetString("inv")
 		cmdStr, _ := cmd.Flags().GetString("cmd")
+		expect, _ := cmd.Flags().GetString("expect")
 		timeout, _ := cmd.Flags().GetInt("timeout")
-		run, err := executeFalsifierRed(root, args[0], inv, cmdStr, timeout, os.Stdout)
+		run, err := executeFalsifierRecord(root, args[0], inv, cmdStr, expect, timeout, os.Stdout)
 		if err != nil {
 			return err
 		}
@@ -246,6 +264,9 @@ var falsifierCheckCmd = &cobra.Command{
 			mark := "ok"
 			if !falsifierRunAsExpected(r, carried[id], red) {
 				mark = "WRONG"
+				if r.NoTests != "" {
+					mark += " (ran no test: " + r.NoTests + ")"
+				}
 				bad++
 			}
 			if carried[id] && red {
@@ -386,6 +407,19 @@ var errCarriedFailed = errors.New("the invariant is carried, so its test must pa
 // a red record would drop its green and mutation runs.  The refusal names
 // `bts falsifier repoint`, which moves the command (bts #69).
 func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sink io.Writer) (*state.CommandRun, error) {
+	return executeFalsifierRecord(root, recipeID, inv, cmdStr, "", timeoutSec, sink)
+}
+
+// errRanNoTest is returned, and nothing recorded, when a falsifier's
+// command executed no test (bts #28): its exit code says nothing about the
+// invariant, whichever way it went.
+var errRanNoTest = errors.New("a command that selects no test proves nothing either way; " +
+	"point --cmd at the invariant's test alone, by a name or path nothing else matches")
+
+// executeFalsifierRecord is executeFalsifierRed with the test's id
+// (--expect), recorded with the falsifier for a runner whose own count bts
+// does not read: a run whose output never names it ran no test.
+func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutSec int, sink io.Writer) (*state.CommandRun, error) {
 	r, err := state.LoadRecipeState(root, recipeID)
 	if err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
@@ -407,9 +441,13 @@ func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sin
 				inv, ev.Falsifiers[inv].Command, r.Phase, recipeID, inv, cmdStr)
 		}
 	}
-	run, err := runRecorded(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
+	expect = strings.TrimSpace(expect)
+	run, out, err := runRecordedOutput(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
 	if err != nil {
 		return nil, err
+	}
+	if why := engine.NoTestFor(out, run.ExitCode, expect); why != "" && !run.TimedOut {
+		return nil, fmt.Errorf("%s: the command ran no test (%s), exit %d; nothing was recorded: %w", inv, why, run.ExitCode, errRanNoTest)
 	}
 	switch {
 	case isCarried && !run.Passed():
@@ -423,10 +461,10 @@ func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sin
 	}
 	result := fmt.Sprintf("%s red exit=%d", inv, run.ExitCode)
 	if isCarried {
-		ev.Falsifiers[inv] = &state.Falsifier{Command: cmdStr, Green: run}
+		ev.Falsifiers[inv] = &state.Falsifier{Command: cmdStr, Green: run, Expect: expect}
 		result = fmt.Sprintf("%s carried green exit=%d", inv, run.ExitCode)
 	} else {
-		ev.Falsifiers[inv] = &state.Falsifier{Command: cmdStr, Red: run}
+		ev.Falsifiers[inv] = &state.Falsifier{Command: cmdStr, Red: run, Expect: expect}
 	}
 	if err := state.SaveBuildEvidence(root, recipeID, ev); err != nil {
 		return nil, fmt.Errorf("save build evidence: %w", err)
@@ -463,6 +501,17 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 		run, out, err := runRecordedOutput(root, recipeID, f.Command, timeoutSec, "falsifier-"+id+".log", sink)
 		if err != nil {
 			return nil, err
+		}
+		// A run that selected no test is recorded as such, neither green
+		// nor red (bts #28).  Unlike a run that stopped before its test, it
+		// is not kept out: its command no longer reaches the test (renamed,
+		// moved or removed), and keeping the earlier green would leave the
+		// invariant reading green.
+		if why := engine.NoTestFor(out, run.ExitCode, f.Expect); why != "" && !run.TimedOut {
+			run.NoTests = why
+			fmt.Fprintf(sink, "[bts] %s ran no test: %s\n", id, why)
+			results[id] = run
+			continue
 		}
 		// A run that stopped before its test is no verdict, and keeps the
 		// falsifier's previous run (bts #90).  A mutation's --expect is
@@ -504,9 +553,12 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	if len(replaced) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the check ran; the runs here were not recorded\n", strings.Join(replaced, ", "))
 	}
-	passed := 0
+	passed, noTest := 0, 0
 	for _, run := range results {
-		if run.Passed() {
+		switch {
+		case run.NoTests != "":
+			noTest++
+		case run.Passed():
 			passed++
 		}
 	}
@@ -517,6 +569,9 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	result := fmt.Sprintf("expect %s: %d of %d passed", want, passed, len(results))
 	if n := countCarried(results, carried); red && n > 0 {
 		result += fmt.Sprintf(" (%d carried, expected green)", n)
+	}
+	if noTest > 0 {
+		result += fmt.Sprintf("; %d ran no test", noTest)
 	}
 	if len(stopped) > 0 {
 		result += fmt.Sprintf("; %s stopped before the test, not recorded", stoppedIDs(stopped))
@@ -560,8 +615,12 @@ func countCarried(results map[string]*state.CommandRun, carried map[string]bool)
 
 // falsifierRunAsExpected reports whether a rerun came out as its invariant
 // expects: an introduced invariant's test fails on the skeleton (--red) and
-// passes on the implementation; a carried one's passes on both.
+// passes on the implementation; a carried one's passes on both.  A run
+// that ran no test is neither (bts #28).
 func falsifierRunAsExpected(run *state.CommandRun, carried, red bool) bool {
+	if run.NoTests != "" {
+		return false
+	}
 	if carried {
 		return run.Passed()
 	}

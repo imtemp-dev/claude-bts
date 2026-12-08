@@ -98,9 +98,15 @@ the preventing invariant in each ILLEGAL row of § 4.  Every illegal cell
 needs a tagged row.  Run it again after any `falsifier run` or `repoint`.
 
 The command selects the test alone, by a name or path nothing else
-matches.  Some runners pass when a filter matches no test (`dotnet test
---filter`, `go test -run`), so a command that drifts from its test can
-read green.
+matches.  A filter that matches no test is no evidence: jest and vitest
+`-t`, `go test -run` and `dotnet test --filter` exit 0, and pytest exits
+4 or 5.  bts reads these runners' own counts, refuses such a command in
+`falsifier run` and `repoint`, and `falsifier check` records the rerun
+as one that ran no test, neither green nor red.  For a runner whose
+count bts does not read, add `--expect "<the test's id>"` to `falsifier
+run`, and run it so that it prints the test's name when it passes (a
+verbose flag): a run whose output never names the test is then read as
+one that ran none.
 
 A test renamed or moved after it is recorded (a review, the project's
 naming rules) keeps its record through

@@ -466,6 +466,11 @@ Only the CLI writes it; never edit it by hand.
   and its `red` run, and refuses a test that passes on the skeleton.  For
   an invariant domain.md § 2 tags `[carried]` (INV-003 above) it is the
   reverse: it writes the `green` run and refuses a test that fails.
+  Either way it refuses a command that ran no test (bts #28): jest,
+  vitest, pytest, go test and dotnet test are read by their own counts,
+  and `--expect "<test id>"`, written as the falsifier's `expect`, holds a
+  runner bts does not read to that id appearing in the output.
+  `repoint` refuses such a command the same way.
 - `bts falsifier check {id}` reruns every falsifier and writes `green`;
   with `--red` it writes `red` again after the skeleton changed, except
   for a carried invariant, whose rerun is expected to pass and is written
@@ -474,7 +479,11 @@ Only the CLI writes it; never edit it by hand.
   `falsifiers_able_to_fail` asks a mutation of introduced ones only.
   A rerun that stopped before its test (a missing dependency, or a failure
   whose output lacks the mutation's `expect` test id) writes nothing and
-  keeps the previous run; the check names it and exits non-zero.
+  keeps the previous run; the check names it and exits non-zero.  A rerun
+  that ran no test (its filter matches nothing since the test was renamed,
+  moved or removed) is written with `no_tests`, the runner's own words;
+  it is neither green nor red, the three gates name it, and the check
+  exits non-zero.
 - `code_hash` is the recipe's code files when the command ran (tasks.json's
   files, or the wireframe's File Structure rows before tasks.json exists).
   The gates `skeleton_builds`, `falsifiers_red` and `falsifiers_green`
@@ -495,8 +504,9 @@ Only the CLI writes it; never edit it by hand.
   failed for want of a dependency records it as `missing_dependency`, and
   its error names `--setup`, as does a failed run where no setup ran.
   On `--rerun`, a run that stopped before its test (its setup failed in
-  the copy, or it failed without printing `expect`) writes nothing and
-  keeps the previous `mutation`, so it never reads as a survivor.
+  the copy, it failed without printing `expect`, or it ran no test)
+  writes nothing and keeps the previous `mutation`, so it never reads as
+  a survivor.  A first run that ran no test is refused, not recorded.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
   matches the code on disk.
 - `bts check generated {id}` runs each generator the wireframe's
