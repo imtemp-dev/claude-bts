@@ -178,26 +178,36 @@ func (c DeltaChain) AbsorbedHash() (string, bool) {
 	return last.DocHash, true
 }
 
-// deltaAbsorbs reports whether a document's clean delta rounds count as
-// its reviewed revision: only the build recipe's final.md (#45). Every
+// deltaAbsorbs reports whether a document's clean delta or confirm rounds
+// count as its reviewed revision: a build recipe's final.md (#45) and a fix
+// recipe's fix-spec.md.  A fix recipe that followed the protocol, a clean
+// full pass, its minors fixed and a confirm round on them, could not clear
+// rule 3 for FIX DONE once that round was the round cap (bts #54).  Every
 // other document keeps rule 3 as written: only a full pass advances the
 // verified revision (bts-verification-protocol.md, Verification Scope).
 func deltaAbsorbs(root, recipeID, doc string) bool {
-	if !strings.EqualFold(doc, "final.md") {
+	r, err := LoadRecipeState(root, recipeID)
+	if err != nil {
 		return false
 	}
-	r, err := LoadRecipeState(root, recipeID)
-	return err == nil && r.Type == "build"
+	switch r.Type {
+	case "build":
+		return strings.EqualFold(doc, "final.md")
+	case "fix":
+		return strings.EqualFold(doc, "fix-spec.md")
+	}
+	return false
 }
 
 // DirtyVerifiedDocs returns basenames of documents whose current content
 // differs from the revision that was last verified — i.e. documents
 // modified AFTER their last verification (rule 3 violations).
 //
-// For a build recipe's final.md, a clean chain of delta rounds after the
-// last full pass moves the reviewed revision to the last delta's
-// (DeltaChain.AbsorbedHash, trial problem #45), so the blind-stop and
-// session-start rule-3 checks agree with build_review_clean.
+// For a build recipe's final.md and a fix recipe's fix-spec.md, a clean
+// chain of delta or confirm rounds after the last full pass moves the
+// reviewed revision to the last round's (DeltaChain.AbsorbedHash, trial
+// problem #45, bts #54), so the blind-stop and session-start rule-3 checks
+// agree with build_review_clean and with FIX DONE.
 //
 // The recorded hash in verify-log.jsonl is authoritative, because it is
 // tracked and therefore present in every worktree and fresh clone. The

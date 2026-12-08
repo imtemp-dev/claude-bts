@@ -178,7 +178,8 @@ anchor, interface, or invariant).
   since the full pass found a critical or major, the last delta round's
   revision is the reviewed one, for `build_review_clean` and for the
   rule-3 dirty flag. A delta round that finds a critical or major sends
-  `final.md` back to a full pass.
+  `final.md` back to a full pass. A fix recipe's `fix-spec.md` follows
+  the same rule for the rule-3 dirty flag that FIX DONE checks.
 - **Confirm pass.** After a round that left no critical or major, the
   fix of its minors is checked by a **confirm** round (`--scope
   confirm`): it reads only those minors' anchors in the focus diff,
