@@ -510,7 +510,10 @@ Only the CLI writes it; never edit it by hand.
   copy after each run, with the mutation undone, and is written as
   `teardown`; `--rerun` repeats it, and `--rerun --teardown` replaces it.
   A teardown that fails leaves the run written and the command failing.
-  The commands in the copy see `BTS_MUTATION` and `BTS_RUN_ID`.  A patch that no
+  The commands in the copy see `BTS_MUTATION` and `BTS_RUN_ID`.  An
+  interrupt (SIGINT, SIGTERM) stops the run in flight with its process
+  group, runs the teardown, writes nothing for that run (a rerun keeps
+  the runs that finished) and exits 130.  A patch that no
   longer applies with its full context, after an edit near the mutation,
   is placed with `git apply -C1`, then `-C0` when every hunk removes a
   line, and `applied_with` records which; one whose mutated lines changed

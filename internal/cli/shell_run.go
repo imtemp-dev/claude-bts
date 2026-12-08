@@ -18,7 +18,10 @@ import (
 type shellRun struct {
 	ExitCode int
 	TimedOut bool
-	Output   []byte
+	// Interrupted: the parent context ended before the command did (an
+	// interrupt, bts #78), so its process group was killed.
+	Interrupted bool
+	Output      []byte
 }
 
 // runShellCommand runs cmdStr via `sh -c` at root, tees its output to sink,
@@ -31,7 +34,9 @@ func runShellCommand(root, cmdStr string, timeoutSec int, sink io.Writer) (*shel
 
 // runShellCommandIn is runShellCommand under a parent context, with env
 // added to the environment bts inherited: a mutation copy's run marker
-// (bts #78).  Every other caller keeps runShellCommand.
+// (bts #78).  When the parent ends first, the process group is killed as
+// on a timeout and the run reads as Interrupted.  Every other caller keeps
+// runShellCommand.
 func runShellCommandIn(parent context.Context, root, cmdStr string, env []string, timeoutSec int, sink io.Writer) (*shellRun, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = 600
@@ -57,6 +62,7 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 
 	runErr := cmd.Run()
 	timedOut := ctx.Err() == context.DeadlineExceeded
+	interrupted := !timedOut && parent.Err() != nil
 
 	exitCode := 0
 	if runErr != nil {
@@ -69,6 +75,8 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 			}
 		case timedOut:
 			exitCode = 137
+		case interrupted:
+			exitCode = 130 // interrupted before it started
 		default:
 			return nil, runErr
 		}
@@ -77,5 +85,5 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 		fmt.Fprintf(&buf, "\n[bts] TIMEOUT: killed after %ds\n", timeoutSec)
 		fmt.Fprintf(sink, "\n[bts] TIMEOUT: killed after %ds\n", timeoutSec)
 	}
-	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Output: buf.Bytes()}, nil
+	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Interrupted: interrupted, Output: buf.Bytes()}, nil
 }

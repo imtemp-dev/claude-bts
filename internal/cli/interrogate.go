@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -277,7 +278,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	rel := filepath.ToSlash(filepath.Join("interrogate", "pins", f.ID+".patch"))
 	// A pin's revert runs with no teardown: bts #78's teardown is for
 	// falsifier mutations only.
-	res, err := runMutation(root, recipeID, mutationSpec{
+	res, err := runMutation(context.Background(), root, recipeID, mutationSpec{
 		Inv: f.ID, Command: o.Command, Patch: patch, PatchRel: rel, Files: files,
 		Expect: o.Expect, Setup: o.Setup, TimeoutSec: o.TimeoutSec,
 	}, sink)

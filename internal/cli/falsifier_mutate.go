@@ -10,11 +10,13 @@ import (
 	"io/fs"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
@@ -37,7 +39,8 @@ import (
 // mutated migrations, stays so after the copy is gone (bts #78).  A
 // teardown runs in the copy after each run, with the mutation undone, and
 // the commands there see BTS_MUTATION and BTS_RUN_ID, so a project can
-// point the run at a database of its own.
+// point the run at a database of its own.  An interrupt stops the run in
+// flight, still runs the teardown, and exits 130.
 
 func init() {
 	falsifierCmd.AddCommand(falsifierMutateCmd)
@@ -79,7 +82,7 @@ var falsifierMutateCmd = &cobra.Command{
 			var notRerun *notRerunError
 			var stopped *stoppedRunsError
 			var torn *teardownError
-			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) && !errors.As(err, &torn) {
+			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) && !errors.As(err, &torn) && !errors.Is(err, errMutationInterrupted) {
 				return err
 			}
 			bad := 0
@@ -106,6 +109,7 @@ var falsifierMutateCmd = &cobra.Command{
 			if bad > 0 {
 				fmt.Printf("[bts] %d of %d falsifiers did not fail with their guard broken\n", bad, len(results))
 			}
+			exitIfInterrupted(err)
 			if err != nil {
 				return err
 			}
@@ -129,9 +133,28 @@ var falsifierMutateCmd = &cobra.Command{
 			if m != nil && m.Killed() {
 				fmt.Printf("\n[bts] %s: the falsifier failed in %q with its guard broken (exit=%d) → build-evidence.json\n", inv, m.Expect, m.ExitCode)
 			}
+			exitIfInterrupted(err)
 			return err
 		}
 	},
+}
+
+// exitIfInterrupted ends an interrupted mutation command with exit 130,
+// the shell's code for an interrupt, once its teardown has run (bts #78).
+func exitIfInterrupted(err error) {
+	if errors.Is(err, errMutationInterrupted) {
+		fmt.Fprintln(os.Stderr, "Error:", err)
+		os.Exit(130)
+	}
+}
+
+// mutationSignals is the context a mutation command runs under: it ends
+// on an interrupt or a termination (Ctrl-C, an agent's tool timeout), so
+// the run in flight is stopped and its copy torn down before bts exits,
+// rather than bts exiting and leaving the run going on the shared
+// database (bts #78).  A test replaces it.
+var mutationSignals = func() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 }
 
 type mutateOptions struct {
@@ -148,6 +171,9 @@ var (
 	errMutationUnmatched = errors.New("the run failed, but the --expect text was not in its output; it may have failed at import or in another test. " +
 		"Break only the guard, or name the test that should fail with --expect")
 	errMutationTimedOut = errors.New("the run timed out; a broken guard must make the falsifier fail, not hang")
+	// errMutationInterrupted: an interrupt stopped the run in the copy;
+	// its teardown ran and nothing was recorded for it (bts #78).
+	errMutationInterrupted = errors.New("interrupted: the run in the copy was stopped, its teardown ran, and nothing was recorded for it")
 	// errMutationNoEnvironment: the run stopped for want of a dependency
 	// and never reached the guard (bts #81).
 	errMutationNoEnvironment = errors.New("the copy holds only what git lists, so what an ignored directory holds " +
@@ -184,7 +210,9 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
 		return nil, fmt.Errorf("store patch: %w", err)
 	}
-	res, err := runMutation(root, recipeID, mutationSpec{
+	ctx, stop := mutationSignals()
+	defer stop()
+	res, err := runMutation(ctx, root, recipeID, mutationSpec{
 		Inv: o.Inv, Command: f.Command, Patch: patch, PatchRel: rel, Files: files,
 		Expect: o.Expect, Setup: o.Setup, Teardown: copyTeardown(root, recipeID, o.Teardown), TimeoutSec: o.TimeoutSec, WarnSchema: true,
 	}, sink)
@@ -261,7 +289,16 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	var stopped []stoppedRun
 	var retired []string
 	var torn []error // teardowns that failed
+	// An interrupt stops the run in flight and the rerun with it; the runs
+	// that finished are still recorded (bts #78).
+	ctx, stop := mutationSignals()
+	defer stop()
+	var interrupted error
 	for _, inv := range engine.FalsifierIDs(ev) {
+		if ctx.Err() != nil {
+			interrupted = errMutationInterrupted
+			break
+		}
 		f := ev.Falsifiers[inv]
 		if f == nil || f.Mutation == nil || f.NotMutable != "" {
 			continue
@@ -294,12 +331,16 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		if teardown == "" {
 			teardown = copyTeardown(root, recipeID, "")
 		}
-		res, err := runMutation(root, recipeID, mutationSpec{
+		res, err := runMutation(ctx, root, recipeID, mutationSpec{
 			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: prev.Files,
 			Expect: prev.Expect, Setup: setup, Teardown: teardown, TimeoutSec: timeoutSec, WarnSchema: true,
 		}, sink)
 		if td := res.teardownErr(); td != nil {
 			torn = append(torn, td)
+		}
+		if errors.Is(err, errMutationInterrupted) {
+			interrupted = err
+			break
 		}
 		var setupErr *copySetupError
 		if errors.As(err, &setupErr) {
@@ -325,11 +366,14 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		results[inv] = m
 		order = append(order, inv)
 	}
-	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 && len(retired) == 0 {
+	if interrupted != nil {
+		interrupted = fmt.Errorf("the rerun stopped there; the runs that finished before it are recorded, the rest were not run: %w", interrupted)
+	}
+	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 && len(retired) == 0 && interrupted == nil {
 		return nil, fmt.Errorf("no mutations recorded; record each with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<test id>\"`", recipeID)
 	}
 	if len(results) == 0 {
-		return nil, errors.Join(rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
+		return nil, errors.Join(interrupted, rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
 	}
 	// Read again after the runs (trial problem #117): a falsifier recorded
 	// anew, given another patch or marked not mutable meanwhile keeps what
@@ -348,7 +392,7 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		return nil
 	})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("save build evidence: %w", err), errors.Join(torn...))
+		return nil, errors.Join(fmt.Errorf("save build evidence: %w", err), interrupted, errors.Join(torn...))
 	}
 	if len(changed) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the mutations ran; the runs here were not recorded\n", strings.Join(changed, ", "))
@@ -380,8 +424,11 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		}
 		summary += fmt.Sprintf("; teardown failed: %s", strings.Join(ids, ", "))
 	}
+	if interrupted != nil {
+		summary += "; interrupted, the rest not run"
+	}
 	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
-	return results, errors.Join(rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
+	return results, errors.Join(interrupted, rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
 }
 
 // rerunErrors is what a rerun could not record, or nil: patches that no
@@ -577,7 +624,11 @@ func (r *mutationResult) teardownErr() error {
 // project's own code; its failure is a *teardownError in the result.  The
 // commands see BTS_MUTATION and BTS_RUN_ID (unique to this copy), so a
 // project can give the run a database of its own instead.
-func runMutation(root, recipeID string, s mutationSpec, sink io.Writer) (*mutationResult, error) {
+//
+// When ctx ends (an interrupt, mutationSignals), the command in flight is
+// killed with its process group, the teardown still runs, and the error
+// is errMutationInterrupted: nothing is recorded for the run.
+func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sink io.Writer) (*mutationResult, error) {
 	baseHash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this run records none)\n", herr)
@@ -612,21 +663,37 @@ func runMutation(root, recipeID string, s mutationSpec, sink io.Writer) (*mutati
 	} else {
 		fmt.Fprintf(sink, "[bts] after the run, with the mutation undone, teardown: %s\n", s.Teardown)
 	}
-	ctx := context.Background()
+	if ctx.Err() != nil {
+		return nil, fmt.Errorf("%s: %w", s.Inv, errMutationInterrupted) // nothing ran yet
+	}
 	env := []string{"BTS_MUTATION=" + s.Inv, "BTS_RUN_ID=" + filepath.Base(dir)}
 	res := &mutationResult{}
 	tearDown := func() {
 		res.Teardown = runMutationTeardown(dir, s, unmutated, env, sink)
 	}
+	// interrupted tears down after an interrupt.  It gives the signals back
+	// to their default first, so a second interrupt ends bts at once.
+	interrupted := func() error {
+		signal.Reset(os.Interrupt, syscall.SIGTERM)
+		fmt.Fprintf(sink, "\n[bts] %s interrupted: the run was stopped; undoing what it changed (interrupt again to stop at once)\n", s.Inv)
+		tearDown()
+		return fmt.Errorf("%s: %w", s.Inv, errMutationInterrupted)
+	}
 	var output bytes.Buffer
 	if s.Setup != "" {
 		fmt.Fprintf(sink, "[bts] setup in the copy: %s\n", s.Setup)
 		if err := runCopySetupIn(ctx, dir, s.Setup, env, s.TimeoutSec, sink); err != nil {
+			if ctx.Err() != nil {
+				return res, interrupted()
+			}
 			tearDown()
 			return res, fmt.Errorf("%w; the falsifier was not run", err)
 		}
 	}
 	run, err := runShellCommandIn(ctx, dir, s.Command, env, s.TimeoutSec, sink)
+	if ctx.Err() != nil || (run != nil && run.Interrupted) {
+		return res, interrupted()
+	}
 	if err != nil {
 		tearDown()
 		return res, fmt.Errorf("run %q: %w", s.Command, err)
