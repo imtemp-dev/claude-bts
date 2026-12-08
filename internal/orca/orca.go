@@ -415,12 +415,12 @@ func RunMail(ctx context.Context, dir, run string, limit int) ([]Mail, error) {
 // WorkerRow is one worker of a Run, as `orca orchestration worker-list`
 // lists it.
 type WorkerRow struct {
-	Dispatch string
-	Task     string
-	State    string // ready while it works; succeeded, failed, ... once settled
-	Outcome  string // in_progress while it works, when Orca says more than State
-	Liveness string // live, exited, lost, unverifiable
-	Terminal string // its agent's terminal: a follow-up Task keeps the worker's
+	Dispatch string `json:"dispatch"`
+	Task     string `json:"task,omitempty"`
+	State    string `json:"state"`             // ready while it works; succeeded, failed, ... once settled
+	Outcome  string `json:"outcome,omitempty"` // in_progress while it works, when Orca says more than State
+	Liveness string `json:"liveness,omitempty"`
+	Terminal string `json:"terminal,omitempty"` // its agent's terminal: a follow-up Task keeps the worker's
 }
 
 // Settled reports whether the worker's Dispatch is over: it reported, or

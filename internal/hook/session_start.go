@@ -25,6 +25,30 @@ func (h *sessionStartHandler) EventType() EventType {
 }
 
 func (h *sessionStartHandler) Handle(input *HookInput) (*HookOutput, error) {
+	var source string
+	out, err := h.handle(input, &source)
+	if err != nil || out == nil || source == "" {
+		return out, err
+	}
+	root, rerr := input.ProjectRoot()
+	if rerr != nil {
+		return out, nil
+	}
+	if hint := featureCoordinatorHint(root, source); hint != "" {
+		if out.HookSpecificOutput == nil {
+			out.HookSpecificOutput = &HookSpecificOutput{HookEventName: "SessionStart"}
+		}
+		if out.HookSpecificOutput.AdditionalContext != "" {
+			out.HookSpecificOutput.AdditionalContext += "\n"
+		}
+		out.HookSpecificOutput.AdditionalContext += hint
+	}
+	return out, nil
+}
+
+// handle builds the session's context, and sets *sourceOut to how the
+// session started once it knows.
+func (h *sessionStartHandler) handle(input *HookInput, sourceOut *string) (*HookOutput, error) {
 	root, err := input.ProjectRoot()
 	if err != nil {
 		return &HookOutput{}, nil
@@ -64,6 +88,7 @@ func (h *sessionStartHandler) Handle(input *HookInput) (*HookOutput, error) {
 	// ws if it is stale so it never taints the recovery message.
 	ws, _ := state.LoadWorkState(root)
 	source := detectSource(root, input, ws)
+	*sourceOut = source
 
 	// Emit session_start metric (fire-and-forget)
 	metricsEvent := &metrics.MetricsEvent{
