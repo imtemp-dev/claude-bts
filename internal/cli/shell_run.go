@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"syscall"
 	"time"
@@ -25,10 +26,17 @@ type shellRun struct {
 // a timeout kills the whole tree, not just the shell; a timeout or a kill
 // by signal reads as exit 137. An error means the command could not start.
 func runShellCommand(root, cmdStr string, timeoutSec int, sink io.Writer) (*shellRun, error) {
+	return runShellCommandIn(context.Background(), root, cmdStr, nil, timeoutSec, sink)
+}
+
+// runShellCommandIn is runShellCommand under a parent context, with env
+// added to the environment bts inherited: a mutation copy's run marker
+// (bts #78).  Every other caller keeps runShellCommand.
+func runShellCommandIn(parent context.Context, root, cmdStr string, env []string, timeoutSec int, sink io.Writer) (*shellRun, error) {
 	if timeoutSec <= 0 {
 		timeoutSec = 600
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeoutSec)*time.Second)
+	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
 	var buf bytes.Buffer
@@ -36,6 +44,9 @@ func runShellCommand(root, cmdStr string, timeoutSec int, sink io.Writer) (*shel
 
 	cmd := exec.CommandContext(ctx, "sh", "-c", cmdStr)
 	cmd.Dir = root
+	if len(env) > 0 {
+		cmd.Env = append(os.Environ(), env...)
+	}
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}

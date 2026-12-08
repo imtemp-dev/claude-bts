@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -29,6 +30,25 @@ func copySetup(root, recipeID, flag string) string {
 	}
 	if r, err := state.LoadRecipeState(root, recipeID); err == nil {
 		return feature.SetupFor(r)
+	}
+	return ""
+}
+
+// copyTeardown is the command that undoes what a mutation run changed
+// outside its copy, such as a local database every worktree shares (bts
+// #78): the --teardown flag when one is given, else implement.teardown_cmd,
+// else the teardown of the feature the recipe is bound to.
+func copyTeardown(root, recipeID, flag string) string {
+	if s := strings.TrimSpace(flag); s != "" {
+		return s
+	}
+	if cfg, err := engine.LoadSettings(root); err == nil {
+		if s := strings.TrimSpace(cfg.Implement.TeardownCmd); s != "" {
+			return s
+		}
+	}
+	if r, err := state.LoadRecipeState(root, recipeID); err == nil {
+		return feature.TeardownFor(r)
 	}
 	return ""
 }
@@ -79,10 +99,15 @@ func warnNoSetup(root string, sink io.Writer) {
 // runCopySetup runs setup in a copy.  An error means nothing run in the
 // copy would describe the code, so the caller runs nothing there.
 func runCopySetup(dir, setup string, timeoutSec int, sink io.Writer) error {
+	return runCopySetupIn(context.Background(), dir, setup, nil, timeoutSec, sink)
+}
+
+// runCopySetupIn is runCopySetup with runShellCommandIn's context and env.
+func runCopySetupIn(ctx context.Context, dir, setup string, env []string, timeoutSec int, sink io.Writer) error {
 	if setup == "" {
 		return nil
 	}
-	s, err := runShellCommand(dir, setup, timeoutSec, sink)
+	s, err := runShellCommandIn(ctx, dir, setup, env, timeoutSec, sink)
 	if err != nil {
 		return fmt.Errorf("setup %q: %w", setup, err)
 	}

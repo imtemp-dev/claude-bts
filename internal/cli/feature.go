@@ -61,6 +61,7 @@ func init() {
 		featureConfirmCmd, featureNextCmd, featureContextCmd, featureHarvestCmd, featureReconcileCmd,
 		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd)
 	featureSetupCmd.Flags().Bool("clear", false, "Remove the feature's setup")
+	featureSetupCmd.Flags().String("teardown", "", "Command run in each of an item's mutation copies after the run, with the mutation undone, e.g. a reset of a database the worktrees share; \"\" clears it")
 }
 
 func printJSON(v interface{}) error {
@@ -309,7 +310,13 @@ var featureSetupCmd = &cobra.Command{
 	Long: `The setup is a dependency install, such as "cd agent_server && uv sync -q --extra dev".
 An item's worktree starts from a fresh checkout, and bts runs the setup in every copy it makes
 for that item (adversary copies, interrogate reruns, mutations, pins) unless the project's
-implement.setup_cmd or a --setup flag says otherwise.  With no command it prints the setup.`,
+implement.setup_cmd or a --setup flag says otherwise.  With no command it prints the setup,
+and the teardown on a second line when there is one.
+
+--teardown sets the command bts runs in each of an item's mutation copies after the run, with
+the mutation undone, unless implement.teardown_cmd or bts falsifier mutate --teardown says
+otherwise: a reset of a database the item worktrees share, which a falsifier that resets it
+would otherwise leave built from a mutated migration.  --teardown "" clears it.`,
 	Args: cobra.RangeArgs(1, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir, err := feature.Find(args[0])
@@ -317,24 +324,37 @@ implement.setup_cmd or a --setup flag says otherwise.  With no command it prints
 			return err
 		}
 		clear, _ := cmd.Flags().GetBool("clear")
-		if len(args) == 1 && !clear {
+		teardown, _ := cmd.Flags().GetString("teardown")
+		setTeardown := cmd.Flags().Changed("teardown")
+		if len(args) == 1 && !clear && !setTeardown {
 			f, err := feature.Load(dir)
 			if err != nil {
 				return err
 			}
 			fmt.Println(f.Setup)
+			if f.Teardown != "" {
+				fmt.Println("teardown: " + f.Teardown)
+			}
 			return nil
 		}
-		setup := ""
-		if len(args) == 2 {
-			if clear {
-				return fmt.Errorf("give a command or --clear, not both")
+		if len(args) == 2 || clear {
+			setup := ""
+			if len(args) == 2 {
+				if clear {
+					return fmt.Errorf("give a command or --clear, not both")
+				}
+				if setup = strings.TrimSpace(args[1]); setup == "" {
+					return fmt.Errorf("the setup command is empty; use --clear to remove it")
+				}
 			}
-			if setup = strings.TrimSpace(args[1]); setup == "" {
-				return fmt.Errorf("the setup command is empty; use --clear to remove it")
+			if err := feature.SetSetup(dir, setup); err != nil {
+				return err
 			}
 		}
-		return feature.SetSetup(dir, setup)
+		if setTeardown {
+			return feature.SetTeardown(dir, teardown)
+		}
+		return nil
 	},
 }
 

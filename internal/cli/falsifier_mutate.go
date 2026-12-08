@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -27,9 +28,16 @@ import (
 // guard in a copy of the project and requires the falsifier to fail there,
 // in its own test.
 //
-//   bts falsifier mutate <id> --inv INV-NNN --patch <file> --expect "<test id>" [--setup "<cmd>"]
+//   bts falsifier mutate <id> --inv INV-NNN --patch <file> --expect "<test id>" [--setup "<cmd>"] [--teardown "<cmd>"]
 //   bts falsifier mutate <id> --inv INV-NNN --not-mutable "<reason>"
 //   bts falsifier mutate <id> --rerun        reapply every stored patch to the current code
+//
+// The copy isolates files, not what the falsifier's command reaches outside
+// it: a local database every worktree shares, rebuilt from the copy's
+// mutated migrations, stays so after the copy is gone (bts #78).  A
+// teardown runs in the copy after each run, with the mutation undone, and
+// the commands there see BTS_MUTATION and BTS_RUN_ID, so a project can
+// point the run at a database of its own.
 
 func init() {
 	falsifierCmd.AddCommand(falsifierMutateCmd)
@@ -38,6 +46,7 @@ func init() {
 	f.String("patch", "", "Git-style unified diff (a/ and b/ paths) that breaks the invariant's guard in the recipe's code")
 	f.String("expect", "", "Text the failing run must print: the invariant's own test id")
 	f.String("setup", "", "Command run in the copy before the falsifier, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup; with --rerun it replaces each run's stored setup)")
+	f.String("teardown", "", "Command run in the copy after each run, with the mutation undone, to undo what the run changed outside the copy, e.g. a reset of a database other worktrees share (default: implement.teardown_cmd, else the feature's teardown; with --rerun it replaces each run's stored teardown)")
 	f.String("not-mutable", "", "Record that the invariant has no code guard to break, with the reason")
 	f.Bool("rerun", false, "Reapply every stored mutation to the current code and rerun its falsifier")
 	f.Int("timeout", 600, "Seconds before each run is killed")
@@ -59,16 +68,18 @@ var falsifierMutateCmd = &cobra.Command{
 		patch, _ := cmd.Flags().GetString("patch")
 		expect, _ := cmd.Flags().GetString("expect")
 		setup, _ := cmd.Flags().GetString("setup")
+		teardown, _ := cmd.Flags().GetString("teardown")
 		notMutable, _ := cmd.Flags().GetString("not-mutable")
 		rerun, _ := cmd.Flags().GetBool("rerun")
 		timeout, _ := cmd.Flags().GetInt("timeout")
 
 		switch {
 		case rerun:
-			results, err := executeMutateRerun(root, id, setup, timeout, os.Stdout)
+			results, err := executeMutateRerunWith(root, id, setup, teardown, timeout, os.Stdout)
 			var notRerun *notRerunError
 			var stopped *stoppedRunsError
-			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) {
+			var torn *teardownError
+			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) && !errors.As(err, &torn) {
 				return err
 			}
 			bad := 0
@@ -110,20 +121,25 @@ var falsifierMutateCmd = &cobra.Command{
 			return nil
 		default:
 			m, err := executeFalsifierMutate(root, id, mutateOptions{
-				Inv: inv, PatchFile: patch, Expect: expect, Setup: copySetup(root, id, setup), TimeoutSec: timeout,
+				Inv: inv, PatchFile: patch, Expect: expect, Setup: copySetup(root, id, setup),
+				Teardown: teardown, TimeoutSec: timeout,
 			}, os.Stdout)
-			if err != nil {
-				return err
+			// A killed run is recorded even when its teardown failed after it
+			// (bts #78): the verdict stands, the error says what to undo.
+			if m != nil && m.Killed() {
+				fmt.Printf("\n[bts] %s: the falsifier failed in %q with its guard broken (exit=%d) → build-evidence.json\n", inv, m.Expect, m.ExitCode)
 			}
-			fmt.Printf("\n[bts] %s: the falsifier failed in %q with its guard broken (exit=%d) → build-evidence.json\n", inv, m.Expect, m.ExitCode)
-			return nil
+			return err
 		}
 	},
 }
 
 type mutateOptions struct {
 	Inv, PatchFile, Expect, Setup string
-	TimeoutSec                    int
+	// Teardown is the --teardown flag: executeFalsifierMutate falls back to
+	// implement.teardown_cmd, then the feature's (copyTeardown).
+	Teardown   string
+	TimeoutSec int
 }
 
 var (
@@ -168,16 +184,20 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
 		return nil, fmt.Errorf("store patch: %w", err)
 	}
-	m, out, err := runMutation(root, recipeID, o.Inv, f.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
+	res, err := runMutation(root, recipeID, mutationSpec{
+		Inv: o.Inv, Command: f.Command, Patch: patch, PatchRel: rel, Files: files,
+		Expect: o.Expect, Setup: o.Setup, Teardown: copyTeardown(root, recipeID, o.Teardown), TimeoutSec: o.TimeoutSec, WarnSchema: true,
+	}, sink)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(err, res.teardownErr())
 	}
+	m, out := res.Run, res.Output
 	// A run that selected no test never reached the broken guard: it is
 	// not a falsifier that survived it (bts #28).
 	if why := engine.RanNoTest(out, m.ExitCode); why != "" && !m.TimedOut {
-		return nil, fmt.Errorf("%s: the falsifier ran no test in the mutated copy (%s), exit %d; nothing was recorded. "+
+		return nil, errors.Join(fmt.Errorf("%s: the falsifier ran no test in the mutated copy (%s), exit %d; nothing was recorded. "+
 			"Its command no longer selects the invariant's test: point it there with `bts falsifier repoint %s --inv %s --cmd \"<test command>\"`",
-			o.Inv, why, m.ExitCode, recipeID, o.Inv)
+			o.Inv, why, m.ExitCode, recipeID, o.Inv), res.Teardown)
 	}
 	// Read again after the run, so what another command recorded meanwhile
 	// is kept (trial problem #117).
@@ -190,10 +210,10 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("save build evidence: %w", err)
+		return nil, errors.Join(fmt.Errorf("save build evidence: %w", err), res.Teardown)
 	}
 	appendEvidenceChangelog(root, recipeID, "mutate", mutationSummary(o.Inv, m), m.BaseHash)
-	return m, mutationError(o.Inv, m)
+	return m, errors.Join(mutationError(o.Inv, m), res.Teardown)
 }
 
 func executeMutateNotMutable(root, recipeID, inv, reason string) error {
@@ -215,6 +235,14 @@ func executeMutateNotMutable(root, recipeID, inv, reason string) error {
 // (--setup) replaces each run's stored setup, as it does on a first run;
 // otherwise a run repeats its own, else the project's (copySetup).
 func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink io.Writer) (map[string]*state.MutationRun, error) {
+	return executeMutateRerunWith(root, recipeID, setupFlag, "", timeoutSec, sink)
+}
+
+// executeMutateRerunWith is executeMutateRerun with --teardown, which
+// replaces each run's stored teardown the way --setup replaces its setup
+// (bts #78).  A teardown that failed leaves the rerun going: every run is
+// recorded, and the error names each teardown to run by hand.
+func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, timeoutSec int, sink io.Writer) (map[string]*state.MutationRun, error) {
 	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
@@ -232,6 +260,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	notRerun := map[string]string{}
 	var stopped []stoppedRun
 	var retired []string
+	var torn []error // teardowns that failed
 	for _, inv := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[inv]
 		if f == nil || f.Mutation == nil || f.NotMutable != "" {
@@ -258,7 +287,20 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 		if setup == "" {
 			setup = copySetup(root, recipeID, "")
 		}
-		m, out, err := runMutation(root, recipeID, inv, f.Command, patch, prev.Patch, prev.Files, prev.Expect, setup, timeoutSec, sink)
+		teardown := strings.TrimSpace(teardownFlag)
+		if teardown == "" {
+			teardown = prev.Teardown
+		}
+		if teardown == "" {
+			teardown = copyTeardown(root, recipeID, "")
+		}
+		res, err := runMutation(root, recipeID, mutationSpec{
+			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: prev.Files,
+			Expect: prev.Expect, Setup: setup, Teardown: teardown, TimeoutSec: timeoutSec, WarnSchema: true,
+		}, sink)
+		if td := res.teardownErr(); td != nil {
+			torn = append(torn, td)
+		}
 		var setupErr *copySetupError
 		if errors.As(err, &setupErr) {
 			// The copy's environment failed, not the patch (bts #94).
@@ -271,6 +313,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 			notRerun[inv] = err.Error()
 			continue
 		}
+		m, out := res.Run, res.Output
 		// A run that failed without printing the test id it was killed in
 		// stopped before its test: the environment failed, and the
 		// mutation did not survive (bts #94).  It keeps its previous run.
@@ -286,7 +329,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 		return nil, fmt.Errorf("no mutations recorded; record each with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<test id>\"`", recipeID)
 	}
 	if len(results) == 0 {
-		return nil, rerunErrors(recipeID, notRerun, stopped)
+		return nil, errors.Join(rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
 	}
 	// Read again after the runs (trial problem #117): a falsifier recorded
 	// anew, given another patch or marked not mutable meanwhile keeps what
@@ -305,7 +348,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 		return nil
 	})
 	if err != nil {
-		return nil, fmt.Errorf("save build evidence: %w", err)
+		return nil, errors.Join(fmt.Errorf("save build evidence: %w", err), errors.Join(torn...))
 	}
 	if len(changed) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the mutations ran; the runs here were not recorded\n", strings.Join(changed, ", "))
@@ -327,8 +370,18 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	if len(retired) > 0 {
 		summary += fmt.Sprintf("; retired, not rerun: %s", strings.Join(retired, ", "))
 	}
+	if len(torn) > 0 {
+		var ids []string
+		for _, e := range torn {
+			var td *teardownError
+			if errors.As(e, &td) {
+				ids = append(ids, td.inv)
+			}
+		}
+		summary += fmt.Sprintf("; teardown failed: %s", strings.Join(ids, ", "))
+	}
 	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
-	return results, rerunErrors(recipeID, notRerun, stopped)
+	return results, errors.Join(rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
 }
 
 // rerunErrors is what a rerun could not record, or nil: patches that no
@@ -476,74 +529,240 @@ func patchFiles(patch []byte) ([]string, error) {
 // file. It lives in engine, where the interrogate rescope rule needs it too.
 func isTestPath(p string) bool { return engine.IsTestPath(p) }
 
+// mutationSpec is one mutation run: the patch that breaks INV's guard, the
+// falsifier's command and the text its failing run must print, and the
+// commands run in the copy before and after it.
+type mutationSpec struct {
+	Inv, Command    string
+	Patch           []byte
+	PatchRel        string   // the stored patch, relative to the recipe directory
+	Files           []string // the files the patch changes
+	Expect          string
+	Setup, Teardown string
+	TimeoutSec      int
+	// WarnSchema: with no teardown, warn when the patch changes a
+	// migration (warnSchemaMutation).  Falsifier mutations only, the runs
+	// a teardown is offered for.
+	WarnSchema bool
+}
+
+// mutationResult is what runMutation ran.  Run and Output are set when the
+// falsifier ran.  Teardown is the teardown's failure, set whenever a
+// teardown ran and failed, beside an error too: the run stands, but what it
+// changed outside the copy may still be in place.
+type mutationResult struct {
+	Run      *state.MutationRun
+	Output   []byte
+	Teardown error
+}
+
+// teardownErr is r's teardown failure; a nil r ran no teardown.
+func (r *mutationResult) teardownErr() error {
+	if r == nil {
+		return nil
+	}
+	return r.Teardown
+}
+
 // runMutation copies the project with the recipe's probes/, applies the
 // patch to the copy, runs the setup and then the falsifier there, and
 // records the run. The project on disk is never touched.  It returns the
 // falsifier's output too, for engine.CouldNotRun; a setup that failed in
 // the copy is a *copySetupError.
-func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRel string, files []string, expect, setup string, timeoutSec int, sink io.Writer) (*state.MutationRun, []byte, error) {
+//
+// The copy isolates files only: the commands reach what the project's
+// tests reach, such as a local database every worktree shares (bts #78).
+// So once anything ran in the copy, the copy's files are put back as they
+// were before the patch and the teardown runs there, rebuilding from the
+// project's own code; its failure is a *teardownError in the result.  The
+// commands see BTS_MUTATION and BTS_RUN_ID (unique to this copy), so a
+// project can give the run a database of its own instead.
+func runMutation(root, recipeID string, s mutationSpec, sink io.Writer) (*mutationResult, error) {
 	baseHash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this run records none)\n", herr)
 	}
 	dir, err := os.MkdirTemp("", "bts-mutate-*")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer os.RemoveAll(dir)
 	isolation, err := copyProjectTo(root, dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("copy project: %w", err)
+		return nil, fmt.Errorf("copy project: %w", err)
 	}
 	if err := copyRecipeProbes(root, dir, recipeID); err != nil {
-		return nil, nil, fmt.Errorf("copy the recipe's probes: %w", err)
+		return nil, fmt.Errorf("copy the recipe's probes: %w", err)
 	}
-	appliedWith, err := applyMutation(dir, patch)
+	unmutated, err := saveCopyFiles(dir, s.Files)
 	if err != nil {
-		return nil, nil, err
+		return nil, fmt.Errorf("read the files the patch changes: %w", err)
+	}
+	appliedWith, err := applyMutation(dir, s.Patch)
+	if err != nil {
+		return nil, err
 	}
 	if appliedWith != "" {
-		fmt.Fprintf(sink, "[bts] %s: the patch no longer applies with its full context, since lines near the mutation changed; placed with git apply %s\n", inv, appliedWith)
+		fmt.Fprintf(sink, "[bts] %s: the patch no longer applies with its full context, since lines near the mutation changed; placed with git apply %s\n", s.Inv, appliedWith)
+	}
+	if s.Teardown == "" {
+		if s.WarnSchema {
+			warnSchemaMutation(s.Inv, s.Files, sink)
+		}
+	} else {
+		fmt.Fprintf(sink, "[bts] after the run, with the mutation undone, teardown: %s\n", s.Teardown)
+	}
+	ctx := context.Background()
+	env := []string{"BTS_MUTATION=" + s.Inv, "BTS_RUN_ID=" + filepath.Base(dir)}
+	res := &mutationResult{}
+	tearDown := func() {
+		res.Teardown = runMutationTeardown(dir, s, unmutated, env, sink)
 	}
 	var output bytes.Buffer
-	if setup != "" {
-		fmt.Fprintf(sink, "[bts] setup in the copy: %s\n", setup)
-		if err := runCopySetup(dir, setup, timeoutSec, sink); err != nil {
-			return nil, nil, fmt.Errorf("%w; the falsifier was not run", err)
+	if s.Setup != "" {
+		fmt.Fprintf(sink, "[bts] setup in the copy: %s\n", s.Setup)
+		if err := runCopySetupIn(ctx, dir, s.Setup, env, s.TimeoutSec, sink); err != nil {
+			tearDown()
+			return res, fmt.Errorf("%w; the falsifier was not run", err)
 		}
 	}
-	run, err := runShellCommand(dir, falsifierCmd, timeoutSec, sink)
+	run, err := runShellCommandIn(ctx, dir, s.Command, env, s.TimeoutSec, sink)
 	if err != nil {
-		return nil, nil, fmt.Errorf("run %q: %w", falsifierCmd, err)
+		tearDown()
+		return res, fmt.Errorf("run %q: %w", s.Command, err)
 	}
+	tearDown()
 	output.Write(run.Output)
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
 	if err := os.MkdirAll(logDir, 0755); err == nil {
-		_ = os.WriteFile(filepath.Join(logDir, "mutation-"+inv+".log"), output.Bytes(), 0644)
+		_ = os.WriteFile(filepath.Join(logDir, "mutation-"+s.Inv+".log"), output.Bytes(), 0644)
 	}
-	matched := bytes.Contains(output.Bytes(), []byte(expect))
+	matched := bytes.Contains(output.Bytes(), []byte(s.Expect))
 	missing := ""
 	if !matched && !run.TimedOut {
 		// A run that stopped for want of the environment never reached
 		// the guard (bts #81): the error names --setup, not the patch.
 		missing = engine.MissingDependency(output.Bytes(), run.ExitCode)
 	}
-	return &state.MutationRun{
-		Patch:             patchRel,
-		PatchHash:         state.ContentHash(patch),
-		Files:             files,
+	res.Run = &state.MutationRun{
+		Patch:             s.PatchRel,
+		PatchHash:         state.ContentHash(s.Patch),
+		Files:             s.Files,
 		AppliedWith:       appliedWith,
-		Setup:             setup,
-		Command:           falsifierCmd,
+		Setup:             s.Setup,
+		Teardown:          s.Teardown,
+		Command:           s.Command,
 		ExitCode:          run.ExitCode,
 		TimedOut:          run.TimedOut,
-		Expect:            expect,
+		Expect:            s.Expect,
 		Matched:           matched,
 		MissingDependency: missing,
 		BaseHash:          baseHash,
 		Isolation:         isolation,
 		RunAt:             time.Now().UTC().Format(time.RFC3339),
-	}, output.Bytes(), nil
+	}
+	res.Output = output.Bytes()
+	return res, nil
+}
+
+// runMutationTeardown puts the copy's files back as they were before the
+// patch and runs the teardown there (bts #78).  With no teardown it does
+// nothing.  If the files cannot be put back, the teardown does not run,
+// since it would rebuild from the mutation.
+func runMutationTeardown(dir string, s mutationSpec, unmutated map[string][]byte, env []string, sink io.Writer) error {
+	if s.Teardown == "" {
+		return nil
+	}
+	fail := func(why string) error { return &teardownError{inv: s.Inv, cmd: s.Teardown, why: why} }
+	if err := restoreCopyFiles(dir, unmutated); err != nil {
+		return fail("the mutation could not be undone in the copy, so it did not run: " + err.Error())
+	}
+	fmt.Fprintf(sink, "[bts] teardown in the copy, the mutation undone: %s\n", s.Teardown)
+	run, err := runShellCommandIn(context.Background(), dir, s.Teardown, env, s.TimeoutSec, sink)
+	switch {
+	case err != nil:
+		return fail("it could not start: " + err.Error())
+	case run.TimedOut:
+		return fail(fmt.Sprintf("it timed out after %ds", s.TimeoutSec))
+	case run.ExitCode != 0:
+		return fail(fmt.Sprintf("exit=%d: %s", run.ExitCode, lastLines(run.Output, 3)))
+	}
+	return nil
+}
+
+// teardownError is a mutation run's teardown that failed: the run's verdict
+// stands, but what it changed outside the copy may still be in place.
+type teardownError struct {
+	inv, cmd, why string
+}
+
+func (e *teardownError) Error() string {
+	return fmt.Sprintf("%s's teardown %q failed (%s); what the run changed outside the copy, such as a shared database, "+
+		"may still hold the mutation: run the teardown from the project", e.inv, e.cmd, e.why)
+}
+
+// saveCopyFiles reads the files a patch changes in the copy before it is
+// applied; a file the patch creates is saved as nil.
+func saveCopyFiles(dir string, files []string) (map[string][]byte, error) {
+	saved := make(map[string][]byte, len(files))
+	for _, f := range files {
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f)))
+		switch {
+		case err == nil:
+			saved[f] = data
+		case errors.Is(err, fs.ErrNotExist):
+			saved[f] = nil
+		default:
+			return nil, err
+		}
+	}
+	return saved, nil
+}
+
+// restoreCopyFiles puts the files saveCopyFiles read back as they were:
+// one the patch changed or removed is written again, one it created is
+// removed.  A rename is both.
+func restoreCopyFiles(dir string, saved map[string][]byte) error {
+	for f, data := range saved {
+		p := filepath.Join(dir, filepath.FromSlash(f))
+		if data == nil {
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			return err
+		}
+		perm := os.FileMode(0644)
+		if info, err := os.Stat(p); err == nil {
+			perm = info.Mode().Perm()
+		}
+		if err := os.WriteFile(p, data, perm); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// warnSchemaMutation warns, when no teardown runs, that a mutation changes
+// a migration or a schema file: a falsifier that applies migrations to a
+// database other worktrees share leaves it built from the mutation (bts
+// #78).  A warning, not a refusal: the run may have a database of its own.
+func warnSchemaMutation(inv string, files []string, sink io.Writer) {
+	var schema []string
+	for _, f := range files {
+		if engine.IsSchemaPath(f) {
+			schema = append(schema, f)
+		}
+	}
+	if len(schema) == 0 {
+		return
+	}
+	fmt.Fprintf(sink, "[bts] warning: %s's mutation changes a migration (%s), and no teardown runs after it.  "+
+		"If the falsifier's command applies migrations to a database other worktrees share, the run leaves that database built from the mutation: "+
+		"give a teardown that rebuilds it (--teardown \"<reset>\", implement.teardown_cmd, or the feature's with bts feature setup <feature> --teardown \"<reset>\"), "+
+		"or point the run at a database of its own named after $BTS_RUN_ID.\n", inv, strings.Join(schema, ", "))
 }
 
 // applyMutation applies a mutation patch in dir, a copy of the project:

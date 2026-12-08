@@ -120,6 +120,11 @@ implement:
                                  # copies, interrogate reruns, mutations, pins), which hold what git
                                  # lists and no ignored virtualenv. --setup wins; a feature's setup
                                  # applies when this is empty.
+  teardown_cmd: ""               # Undoes what a mutation run changed outside its copy (e.g. "supabase db
+                                 # reset", when the falsifier rebuilds a database the worktrees share
+                                 # from the copy's migrations): run in the copy after each bts falsifier
+                                 # mutate run, with the mutation undone. --teardown wins; a feature's
+                                 # teardown applies when this is empty.
   retry_ladder:
     syntactic_max: 3             # In-place retries (tier 1) before moving to strategy switch
     semantic_max: 2              # Strategy switches (tier 2) before spec escalation

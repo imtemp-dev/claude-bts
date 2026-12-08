@@ -488,7 +488,7 @@ keeps, and its test only has to stay green):
    ```
 3. Run it in a copy of the project:
    ```bash
-   bts falsifier mutate {id} --inv INV-NNN --patch "$TMPDIR/INV-NNN.patch" --expect "<the falsifier's test id>" [--setup "<dependency install>"]
+   bts falsifier mutate {id} --inv INV-NNN --patch "$TMPDIR/INV-NNN.patch" --expect "<the falsifier's test id>" [--setup "<dependency install>"] [--teardown "<reset>"]
    ```
    - Killed (the falsifier failed and printed the test id): next invariant.
    - "the falsifier passed with the guard broken": the test does not
@@ -516,6 +516,20 @@ keeps, and its test only has to stay green):
    `--setup 'mkdir -p .env.d && cp /abs/project/.env.d/test.env .env.d/'`.
    `--rerun` repeats each run's setup; `--rerun --setup "<command>"`
    replaces it for every run.
+
+   The copy holds files, not what the falsifier's command reaches outside
+   it.  A falsifier that resets a database other worktrees share builds
+   it from the copy's migrations, so a mutated migration stays in that
+   database after the run.  Give such runs a teardown that rebuilds it:
+   `--teardown "<reset>"`, or `implement.teardown_cmd` (else the
+   feature's, `bts feature setup <feature> --teardown "<reset>"`).  It
+   runs in the copy after each run, with the mutation undone, and
+   `--rerun` repeats it.  bts warns when a mutation changes a migration
+   and no teardown runs.  Each command in the copy sees `$BTS_MUTATION`
+   and `$BTS_RUN_ID`, so a falsifier can use a database of its own named
+   after the run instead.  When a teardown fails, the run is still
+   recorded and the command fails: run the teardown from the project
+   before the next step.
 
 A later code change (review fixes) makes the runs stale; the Completion
 step reruns them.

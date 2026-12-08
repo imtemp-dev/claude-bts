@@ -1364,6 +1364,13 @@ var settingsInsertions = []settingsInsertion{
 		Since:   "v0.26.0",
 	},
 	{
+		Parent:  "implement",
+		Key:     "teardown_cmd",
+		Value:   `""`,
+		Comment: "Undoes what a mutation run changed outside its copy (a reset of a database the worktrees share); run in the copy after each bts falsifier mutate run, with the mutation undone.",
+		Since:   "v0.41.0",
+	},
+	{
 		Parent:  "interrogate",
 		Key:     "max_rescope_rounds",
 		Value:   "4",

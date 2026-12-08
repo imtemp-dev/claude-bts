@@ -135,6 +135,7 @@ Any page a Claude session makes on your machine can be served by bts instead of 
 | `orca.launch` | `ask` | Whether `bts orca continue` launches only after you agree (`ask`), at once (`auto`), or never (`off`) |
 | `implement.require_edit_go` | `false` | Hold the first product-code edit until you say go |
 | `implement.setup_cmd` | — | Command that makes a fresh copy of the project runnable, run in every copy bts makes (adversaries, reruns, mutations) |
+| `implement.teardown_cmd` | — | Command that undoes what a mutation run changed outside its copy, such as a database the worktrees share; run in the copy after each `bts falsifier mutate` run, with the mutation undone |
 | `statusline` | `false` | Register bts's status line (recipe, phase, context bar); it overrides your own |
 | `agents.*` | see below | Model for an agent a skill spawns |
 
