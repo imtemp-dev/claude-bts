@@ -145,7 +145,7 @@ the top hypothesis as `[UNVALIDATED]` in perspectives.md and proceed to Step 4.
 
 ### Round 1 — Defense (Validator)
 
-Spawn **Agent(diagnosis-validator)** with a structured prompt:
+Spawn **Agent(bts-diagnosis-validator)** with a structured prompt:
 
 ```
 Challenge the following top-ranked hypothesis by reading the actual code and
@@ -182,7 +182,7 @@ The validator reads the actual code and returns:
 
 If the validator returned CONFIRM, skip to Verdict.
 
-Spawn **Agent(diagnosis-rebuttal)** with a structured prompt:
+Spawn **Agent(bts-diagnosis-rebuttal)** with a structured prompt:
 
 ```
 The top-ranked hypothesis was challenged by a validator with an alternative.

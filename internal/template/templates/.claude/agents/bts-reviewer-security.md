@@ -1,5 +1,5 @@
 ---
-name: reviewer-security
+name: bts-reviewer-security
 description: Security reviewer. Finds injection, auth bypass, data exposure, and crypto weaknesses.
 tools: Read, Grep, Glob
 memory: local

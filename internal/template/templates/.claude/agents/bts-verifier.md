@@ -1,5 +1,5 @@
 ---
-name: verifier
+name: bts-verifier
 description: Logical verification specialist. Finds contradictions, unsupported claims, and reasoning errors in documents. /bts-verify runs inside this agent.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, mcp__context7__resolve-library-id, mcp__context7__get-library-docs
 maxTurns: 60

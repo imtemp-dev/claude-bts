@@ -1,5 +1,5 @@
 ---
-name: defender
+name: bts-defender
 description: Findings defense attorney. Reads the source material behind a round's open critical/major findings and returns CONFIRM or CHALLENGE-with-evidence for each. /bts-defend runs inside this agent, after the round is logged.
 tools: Read, Grep, Glob, Bash
 model: sonnet

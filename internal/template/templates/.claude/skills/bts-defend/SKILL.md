@@ -11,7 +11,7 @@ allowed-tools: Read Grep Glob Bash
 argument-hint: "[recipe-id] [--doc draft.md]"
 effort: high
 context: fork
-agent: defender
+agent: bts-defender
 ---
 
 # Defend the findings
@@ -20,8 +20,8 @@ Argue against the open findings of: $ARGUMENTS
 
 ## Who runs this
 
-This skill runs **inside the `defender` agent** (frontmatter
-`agent: defender`, sonnet). You read the sources and return verdicts.
+This skill runs **inside the `bts-defender` agent** (frontmatter
+`agent: bts-defender`, sonnet). You read the sources and return verdicts.
 You do not dismiss anything yourself, do not write files, and do not
 spawn agents.
 

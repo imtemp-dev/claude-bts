@@ -65,6 +65,7 @@ func update(root, current string, deploy bool) (*UpdateResult, error) {
 	currentHash := TemplatesHash()
 	hashMoved := len(recordedHash) > 0 && currentHash != "" && strings.TrimSpace(string(recordedHash)) != currentHash
 
+	agentsBefore := deployedAgentNames(root)
 	if deploy && (res.OldVersion != current || hashMoved) {
 		files, err := DeployForce(root, updateSkipFiles)
 		if err != nil {
@@ -82,6 +83,13 @@ func update(root, current string, deploy bool) (*UpdateResult, error) {
 	res.note(removeBtsStatusLine(root, &res.Warnings))
 	res.note(pruneDeadSettings(root, &res.Warnings))
 	res.note(moveSimulateFindingBatch(root, &res.Warnings))
+	if res.Deployed {
+		res.note(agentRenameNote(root, agentsBefore))
+	}
+	res.note(migrateAgentMemory(root, &res.Warnings))
+	for _, c := range AgentNameClashes(root) {
+		res.Warnings = append(res.Warnings, c.String())
+	}
 
 	if res.Deployed {
 		if err := MergeHookSettings(root); err != nil {

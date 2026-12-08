@@ -1,5 +1,5 @@
 ---
-name: reviewer-arch
+name: bts-reviewer-arch
 description: Architecture reviewer. Checks code against project structure, patterns, and design intent.
 tools: Read, Grep, Glob
 memory: local

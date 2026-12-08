@@ -98,15 +98,15 @@ The default perspectives are quality, security, and architecture, but adapt
 if the code warrants different emphasis (e.g., performance-critical code may
 need a performance perspective instead of or in addition to security):
 
-1. **Agent(reviewer-quality)**: Code quality — correctness, error handling,
+1. **Agent(bts-reviewer-quality)**: Code quality — correctness, error handling,
    resource management, maintainability.
    If the spec (final.md) contains mermaid flow diagrams, compare the code's
    actual control flow against the spec's expected flow. Flag deviations.
 
-2. **Agent(reviewer-security)**: Security — input validation, authentication,
+2. **Agent(bts-reviewer-security)**: Security — input validation, authentication,
    data protection, common vulnerability patterns
 
-3. **Agent(reviewer-arch)**: Architecture — alignment with project structure
+3. **Agent(bts-reviewer-arch)**: Architecture — alignment with project structure
    (project-map.md, layers), naming conventions, pattern consistency.
    Include project-map.md and layers content in the agent prompt.
 
@@ -116,9 +116,9 @@ Each agent produces a numbered list of findings with severity tags.
 
 | Category | Agent(s) | Focus |
 |----------|----------|-------|
-| `security` | reviewer-security only | Deep security analysis |
-| `performance` | reviewer-quality | Performance focus: N+1 queries, memory, blocking I/O, algorithm complexity |
-| `patterns` | reviewer-arch | Pattern focus: conventions, structure, consistency |
+| `security` | bts-reviewer-security only | Deep security analysis |
+| `performance` | bts-reviewer-quality | Performance focus: N+1 queries, memory, blocking I/O, algorithm complexity |
+| `patterns` | bts-reviewer-arch | Pattern focus: conventions, structure, consistency |
 
 For focused mode, give the single agent a deeper, more thorough prompt
 for its specific domain rather than a broad scan.
@@ -175,7 +175,7 @@ adversarial step and proceed to Step 5 with raw findings. Tag all findings as
 
 ### Round 1 — Defense (Validator)
 
-Spawn **Agent(reviewer-validator)** with a structured prompt:
+Spawn **Agent(bts-reviewer-validator)** with a structured prompt:
 
 ```
 Review the following findings against the actual source code.
@@ -207,7 +207,7 @@ The validator reads the actual code for each finding and returns:
 
 Collect all CHALLENGED findings. If none, skip to Step 5.
 
-Spawn **Agent(reviewer-rebuttal)** with a structured prompt:
+Spawn **Agent(bts-reviewer-rebuttal)** with a structured prompt:
 
 ```
 The following review findings were challenged by a code validator.
