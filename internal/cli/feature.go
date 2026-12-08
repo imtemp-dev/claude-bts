@@ -38,6 +38,7 @@ func init() {
 	featureCreateCmd.Flags().String("setup", "", "Command that makes a fresh checkout runnable (a dependency install); every item's copies run it")
 	featureListCmd.Flags().Bool("json", false, "JSON output")
 	featureStatusCmd.Flags().Bool("json", false, "JSON output (derived states, for review pages)")
+	featureStatusCmd.Flags().Bool("orca", false, "With --json: also read the feature's Orca run live as orca_live (this session's hold on it, coordinator mail, workers; 10 s at most); the text output always does")
 	featureNextCmd.Flags().Bool("json", false, "JSON output")
 	featureConfirmCmd.Flags().String("answer", "", "The user's words confirming the intent, contracts and plan")
 	featureConfirmCmd.Flags().String("via", "", "review: the user confirmed on the feature's review page; needs --hash")
@@ -201,8 +202,15 @@ func featureFromArgs(args []string) (string, *feature.Feature, error) {
 
 var featureStatusCmd = &cobra.Command{
 	Use:   "status [feature]",
-	Short: "Show a feature's derived state: items, stages, attempts",
-	Args:  cobra.MaximumNArgs(1),
+	Short: "Show a feature's derived state: items, stages, attempts, and its Orca run",
+	Long: `Shows a feature's derived state: its items, their stages and attempts.
+
+For a feature on Orca it adds the run, read live and read-only (10 s at most):
+whether this session holds the run (Orca wakes only the session that does;
+bts feature attach binds it), the coordinator's unhandled mail, each item's
+worker, and each worker that reported before its answer reached it.  With
+--json that block is added as orca_live only when --orca asks for it.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		asJSON, _ := cmd.Flags().GetBool("json")
 		dir, f, err := featureFromArgs(args)
@@ -213,7 +221,14 @@ var featureStatusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		cwd, _ := os.Getwd()
 		if asJSON {
+			if live, _ := cmd.Flags().GetBool("orca"); live {
+				return printJSON(struct {
+					*feature.Status
+					OrcaLive *feature.OrcaRunView `json:"orca_live,omitempty"`
+				}{s, feature.ReadOrcaRun(f, cwd)})
+			}
 			return printJSON(s)
 		}
 		fmt.Printf("%s: %s\n", s.ID, s.Title)
@@ -263,6 +278,13 @@ var featureStatusCmd = &cobra.Command{
 			}
 		}
 		fmt.Println("  (* not in the latest confirmation)")
+		// A feature on Orca: this session's hold on its run, the run's mail
+		// and workers, read live and read-only (#36).
+		if v := feature.ReadOrcaRun(f, cwd); v != nil {
+			for _, l := range v.StatusLines(f) {
+				fmt.Println(l)
+			}
+		}
 		return nil
 	},
 }

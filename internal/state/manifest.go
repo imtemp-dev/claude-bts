@@ -12,10 +12,10 @@ import (
 // existed, or for recipes in the skip-architect path (trivially small
 // scope). `bts validate` treats the field as optional.
 type Manifest struct {
-	CurrentDraft      string                    `json:"current_draft"`
-	Level             float64                   `json:"level"`
-	ArchitectDecision string                    `json:"architect_decision,omitempty"`
-	Documents         map[string]DocumentEntry  `json:"documents"`
+	CurrentDraft      string                   `json:"current_draft"`
+	Level             float64                  `json:"level"`
+	ArchitectDecision string                   `json:"architect_decision,omitempty"`
+	Documents         map[string]DocumentEntry `json:"documents"`
 
 	// OpenComments / BlockingComments are populated by `bts comment apply`
 	// (and recounted by the stop hook). Both maps key on the doc filename
@@ -27,12 +27,12 @@ type Manifest struct {
 
 // DocumentEntry tracks one document's metadata and relationships.
 type DocumentEntry struct {
-	Type         string   `json:"type"`                    // research, draft, debate, simulation, verification, implementation, test-result, deviation
+	Type         string   `json:"type"` // research, draft, debate, simulation, verification, implementation, test-result, deviation
 	CreatedAt    string   `json:"created_at"`
-	BasedOn      []string `json:"based_on,omitempty"`      // parent documents
-	Incorporates []string `json:"incorporates,omitempty"`  // debates/simulations incorporated
-	Resolves     []string `json:"resolves,omitempty"`      // gaps resolved
-	VerifiedBy   string   `json:"verified_by,omitempty"`   // verification doc path
+	BasedOn      []string `json:"based_on,omitempty"`     // parent documents
+	Incorporates []string `json:"incorporates,omitempty"` // debates/simulations incorporated
+	Resolves     []string `json:"resolves,omitempty"`     // gaps resolved
+	VerifiedBy   string   `json:"verified_by,omitempty"`  // verification doc path
 }
 
 // ManifestPath returns the manifest file path for a recipe.
@@ -108,7 +108,6 @@ func (m *Manifest) GetUnverifiedDrafts() []string {
 	}
 	return unverified
 }
-
 
 // GetUnincorporatedDebates returns debate conclusions not yet incorporated in the current draft.
 func (m *Manifest) GetUnincorporatedDebates() []string {

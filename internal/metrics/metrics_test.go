@@ -98,8 +98,8 @@ func TestAppendGlobal(t *testing.T) {
 		Kind:     KindTokenSnapshot,
 		RecipeID: "r-1000", // even with RecipeID, AppendGlobal only writes global
 		Tokens: &TokenSnapshot{
-			InputTokens:  90000,
-			OutputTokens: 5000,
+			InputTokens:    90000,
+			OutputTokens:   5000,
 			UsedPercentage: 45.2,
 		},
 	}

@@ -66,9 +66,9 @@ func TestLookupPricing_EmptyString(t *testing.T) {
 func TestCalculateCost_Opus(t *testing.T) {
 	tokens := TokenSnapshot{
 		InputTokens:         100_000,
-		OutputTokens:         10_000,
+		OutputTokens:        10_000,
 		CacheReadTokens:     200_000,
-		CacheCreationTokens:  50_000,
+		CacheCreationTokens: 50_000,
 	}
 	cost := CalculateCost(tokens, "claude-opus-4-6")
 

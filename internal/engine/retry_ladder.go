@@ -75,12 +75,12 @@ func ClassifyBuildError(lastError string, _ string) ErrorClass {
 type RetryAction string
 
 const (
-	ActionRetryInplace     RetryAction = "retry_inplace"
-	ActionStrategySwitch   RetryAction = "strategy_switch"
-	ActionSpecEscalate     RetryAction = "spec_escalate"
-	ActionDomainEscalate   RetryAction = "domain_escalate"
-	ActionArchitectEscal   RetryAction = "architect_escalate"
-	ActionBlock            RetryAction = "block"
+	ActionRetryInplace   RetryAction = "retry_inplace"
+	ActionStrategySwitch RetryAction = "strategy_switch"
+	ActionSpecEscalate   RetryAction = "spec_escalate"
+	ActionDomainEscalate RetryAction = "domain_escalate"
+	ActionArchitectEscal RetryAction = "architect_escalate"
+	ActionBlock          RetryAction = "block"
 )
 
 // RetryDecision is what NextRetryDecision returns for the CLI and skill
@@ -93,12 +93,13 @@ type RetryDecision struct {
 }
 
 // Ladder tier meanings:
-//   1 — syntactic retries (in-place fixes)
-//   2 — semantic retries  (strategy switches)
-//   3 — spec escalation   (re-read final.md, verify the block)
-//   4 — domain escalation (re-verify invariant ownership)
-//   5 — architect escalation (rewrite the anchor / re-decompose task)
-//   6 — give up (blocked)
+//
+//	1 — syntactic retries (in-place fixes)
+//	2 — semantic retries  (strategy switches)
+//	3 — spec escalation   (re-read final.md, verify the block)
+//	4 — domain escalation (re-verify invariant ownership)
+//	5 — architect escalation (rewrite the anchor / re-decompose task)
+//	6 — give up (blocked)
 //
 // `attemptsPerTier` caps how many attempts live in each tier before
 // progressing. These mirror the settings.retry_ladder keys so operators

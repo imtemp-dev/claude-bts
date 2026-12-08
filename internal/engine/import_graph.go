@@ -24,7 +24,7 @@ var (
 	goImportBlockStart = regexp.MustCompile(`^\s*import\s*\(\s*$`)
 	goImportBlockItem  = regexp.MustCompile(`^\s*(?:[a-zA-Z_][\w]*\s+)?"([^"]+)"\s*$`)
 
-	tsImportRe     = regexp.MustCompile(`(?m)^(?:\s*import\s+[^'"]+|\s*import\s*)['"]([^'"]+)['"]`)
+	tsImportRe      = regexp.MustCompile(`(?m)^(?:\s*import\s+[^'"]+|\s*import\s*)['"]([^'"]+)['"]`)
 	tsDynamicImport = regexp.MustCompile(`import\(\s*['"]([^'"]+)['"]\s*\)`)
 	tsReExportRe    = regexp.MustCompile(`(?m)^\s*export\s+(?:\*|\{[^}]*\})\s+from\s+['"]([^'"]+)['"]`)
 

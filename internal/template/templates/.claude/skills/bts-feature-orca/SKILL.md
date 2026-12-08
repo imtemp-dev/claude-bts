@@ -94,9 +94,12 @@ binds the run to this session, then reports without taking any mail:
   to run it again with `--switch`.
 
 `bts feature dispatch` binds the run too, before it starts or messages a
-worker.  To come back to a feature, the user opens an Orca terminal in the
+worker.  `bts feature status <feature>` shows, without binding, whether
+this session holds the run, with the same mail and worker summary.  To
+come back to a feature, the user opens an Orca terminal in the
 coordinator's worktree, starts Claude (new, or `claude --resume`), and runs
-`/bts-feature-orca <feature>`.
+`/bts-feature-orca <feature>`; a session that starts there is reminded of
+it.
 
 ## When Orca wakes you
 

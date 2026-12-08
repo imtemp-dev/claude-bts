@@ -35,26 +35,31 @@ type AttachReport struct {
 	Left        string     // with Switch: the Run this session held before, now with no coordinator
 	LeftFeature string     // the feature whose Run Left is, if the store has one
 	Earlier     *OrcaBound // another session bound to the Run less than an hour ago
+	RunSummary
+	ReadErr error // the Run's mail or workers could not be read
+}
+
+// RunSummary is what the Run's mail and workers say, read-only.
+type RunSummary struct {
 	// Unhandled counts the coordinator's mail no one has read, by type.
-	Unhandled map[string]int
+	Unhandled map[string]int `json:"unhandled"`
 	// Expected counts the unhandled "Worker stopped without reporting"
 	// escalations for a worker that waits on its question: Orca sends one
 	// when the coordinator stops to ask the user, and it is no failure.
-	Expected int
-	Workers  []ItemWorker
-	Missed   []MissedAnswer
-	ReadErr  error // the Run's mail or workers could not be read
+	Expected int            `json:"expected_escalations,omitempty"`
+	Workers  []ItemWorker   `json:"workers"`
+	Missed   []MissedAnswer `json:"missed"`
 }
 
 // ItemWorker is an item's newest worker in the Run.
 type ItemWorker struct {
-	Item     string
-	Dispatch string
+	Item     string `json:"item"`
+	Dispatch string `json:"dispatch"`
 	// Started is the worker dispatch started, when Dispatch is a follow-up
 	// of it: `send` to a finished worker starts a follow-up Task on the
 	// same agent terminal.
-	Started string
-	Row     *orca.WorkerRow // nil when Orca does not list it
+	Started string          `json:"follow_up_of,omitempty"`
+	Row     *orca.WorkerRow `json:"worker,omitempty"` // nil when Orca does not list it
 }
 
 // MissedAnswer is an item whose worker reported before its answer reached
@@ -63,9 +68,9 @@ type ItemWorker struct {
 // with the answer in its body reaches that worker (an Orca gap,
 // stablyai/orca#60583).
 type MissedAnswer struct {
-	Item     string
-	Dispatch string
-	Question string // a preview of its question, when bts saw it
+	Item     string `json:"item"`
+	Dispatch string `json:"dispatch"`
+	Question string `json:"question,omitempty"` // a preview of its question, when bts saw it
 }
 
 const (
@@ -140,7 +145,7 @@ func AttachOrca(dir string, o AttachOrcaOptions) (*AttachReport, error) {
 		rep.ReadErr = err
 		return rep, nil
 	}
-	summarize(f, mail, workers, rep)
+	rep.RunSummary = summarize(f, run, mail, workers)
 	return rep, nil
 }
 
@@ -214,10 +219,10 @@ func isOrcaNotice(body string) bool {
 	return strings.HasPrefix(body, "Your coordinator stopped without answering") || strings.HasPrefix(body, "No one coordinates Run")
 }
 
-// summarize reads the Run's mail and workers (each newest first) into the
-// report.
-func summarize(f *Feature, mail []orca.Mail, workers []orca.WorkerRow, rep *AttachReport) {
-	coord := "run:" + rep.Run
+// summarize reads run's mail and workers, each newest first.
+func summarize(f *Feature, run string, mail []orca.Mail, workers []orca.WorkerRow) RunSummary {
+	var rep RunSummary
+	coord := "run:" + run
 	row := map[string]int{}
 	for i, w := range workers {
 		row[w.Dispatch] = i
@@ -293,6 +298,7 @@ func summarize(f *Feature, mail []orca.Mail, workers []orca.WorkerRow, rep *Atta
 			rep.Missed = append(rep.Missed, ma)
 		}
 	}
+	return rep
 }
 
 // Lines is the report as the command prints it.
@@ -315,42 +321,73 @@ func (r *AttachReport) Lines() []string {
 	if r.ReadErr != nil {
 		return append(lines, "Could not read the run's mail and workers: "+r.ReadErr.Error())
 	}
-	for _, w := range r.Workers {
+	for _, w := range r.workerLines() {
+		lines = append(lines, "  "+w)
+	}
+	total, kinds := r.mailCount()
+	if total == 0 {
+		lines = append(lines, "No unhandled coordinator mail.")
+	} else {
+		lines = append(lines, fmt.Sprintf("Unhandled coordinator mail: %d (%s).", total, kinds))
+	}
+	if e := r.expectedLine(); e != "" {
+		lines = append(lines, "  "+e+"; leave it.")
+	}
+	if total > 0 {
+		lines = append(lines, "Run `orca orchestration check` now and handle the batch as /bts-feature-orca § When Orca wakes you says.")
+	}
+	return append(lines, r.missedLines()...)
+}
+
+// workerLines says each item's worker: its liveness and outcome.
+func (s RunSummary) workerLines() []string {
+	var lines []string
+	for _, w := range s.Workers {
 		name := w.Item + " worker " + w.Dispatch
 		if w.Started != "" {
 			name += " (follow-up of " + w.Started + ")"
 		}
 		if w.Row == nil {
-			lines = append(lines, "  "+name+": not in Orca's list")
+			lines = append(lines, name+": not in Orca's list")
 			continue
 		}
 		state := w.Row.State
 		if w.Row.Outcome != "" {
 			state = w.Row.Outcome
 		}
-		lines = append(lines, fmt.Sprintf("  %s: %s, %s", name, orDash(w.Row.Liveness), orDash(state)))
+		lines = append(lines, fmt.Sprintf("%s: %s, %s", name, orDash(w.Row.Liveness), orDash(state)))
 	}
+	return lines
+}
+
+// mailCount is the unhandled coordinator mail's total and its count by
+// type ("question 1, worker_done 1").
+func (s RunSummary) mailCount() (int, string) {
 	total := 0
 	var kinds []string
-	for _, k := range sortedKeys(r.Unhandled) {
-		total += r.Unhandled[k]
-		kinds = append(kinds, fmt.Sprintf("%s %d", k, r.Unhandled[k]))
+	for _, k := range sortedKeys(s.Unhandled) {
+		total += s.Unhandled[k]
+		kinds = append(kinds, fmt.Sprintf("%s %d", k, s.Unhandled[k]))
 	}
-	if total == 0 {
-		lines = append(lines, "No unhandled coordinator mail.")
-	} else {
-		lines = append(lines, fmt.Sprintf("Unhandled coordinator mail: %d (%s).", total, strings.Join(kinds, ", ")))
-	}
+	return total, strings.Join(kinds, ", ")
+}
+
+// expectedLine says which escalations are a waiting worker's, or "".
+func (s RunSummary) expectedLine() string {
 	switch {
-	case r.Expected == 1:
-		lines = append(lines, fmt.Sprintf("  1 is a %q escalation for a worker waiting on its question: expected while the user decides; leave it.", subjectStopped))
-	case r.Expected > 1:
-		lines = append(lines, fmt.Sprintf("  %d are %q escalations for workers waiting on their questions: expected while the user decides; leave them.", r.Expected, subjectStopped))
+	case s.Expected == 1:
+		return fmt.Sprintf("1 is a %q escalation for a worker waiting on its question: expected while the user decides", subjectStopped)
+	case s.Expected > 1:
+		return fmt.Sprintf("%d are %q escalations for workers waiting on their questions: expected while the user decides", s.Expected, subjectStopped)
 	}
-	if total > 0 {
-		lines = append(lines, "Run `orca orchestration check` now and handle the batch as /bts-feature-orca § When Orca wakes you says.")
-	}
-	for _, m := range r.Missed {
+	return ""
+}
+
+// missedLines names each worker that missed its answer, with the step
+// that reaches it.
+func (s RunSummary) missedLines() []string {
+	var lines []string
+	for _, m := range s.Missed {
 		what := m.Item + "'s worker reported before an answer reached it"
 		if m.Question != "" {
 			what += " (its question: " + oneLine(m.Question) + ")"
