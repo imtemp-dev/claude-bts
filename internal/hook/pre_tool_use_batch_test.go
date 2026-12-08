@@ -113,6 +113,22 @@ func TestPreToolUse_RefusesOversizedFindingBatch(t *testing.T) {
 	}
 }
 
+// bts #38 gave the defender its file's name, bts-defender; a spawn under
+// either name is the defender's.
+func TestPreToolUse_BatchCheckMatchesThePrefixedDefender(t *testing.T) {
+	root := batchRoot(t, "defend:\n  finding_batch: 6\n")
+	h := NewPreToolUseHandler()
+	for _, agent := range []string{"bts-defender", "defender"} {
+		out, err := h.Handle(spawnInput(root, agent, findingsPrompt(9)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if denied(out) == "" {
+			t.Errorf("%s: 9 findings against a batch of 6 must be refused", agent)
+		}
+	}
+}
+
 // The tool was renamed from Task to Agent and the check matched only the
 // old name, so it never fired on a real spawn. Both names must count.
 func TestPreToolUse_BatchCheckMatchesBothSpawnToolNames(t *testing.T) {

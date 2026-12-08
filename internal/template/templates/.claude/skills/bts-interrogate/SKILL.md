@@ -53,7 +53,7 @@ Every adversary gets the same intent.
 ## Step 3: Spawn the adversaries
 
 Spawn every seat **in a single message**, one `Agent` call each, with
-`subagent_type: "adversary"` and `model: "opus"`. Give each:
+`subagent_type: "bts-adversary"` and `model: "opus"`. Give each:
 
 - its seat name, angle, `copy` path and `report` path, as printed;
 - the scope and the intent;

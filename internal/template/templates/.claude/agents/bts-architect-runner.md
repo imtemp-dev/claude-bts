@@ -1,5 +1,5 @@
 ---
-name: architect-runner
+name: bts-architect-runner
 description: Independent architecture candidate. Writes one structural decomposition for a recipe from its scope, domain and research documents, under the seed /bts-architect assigns. Two run in parallel, each in its own context, so the alternatives do not come from the context that later judges them.
 tools: Read, Grep, Glob, Write
 model: opus

@@ -100,7 +100,7 @@ the diagnosis as `[UNVALIDATED]` in diagnosis.md and proceed to Step 3.
 
 ### Round 1 — Defense (Validator)
 
-Spawn **Agent(diagnosis-validator)** with a structured prompt:
+Spawn **Agent(bts-diagnosis-validator)** with a structured prompt:
 
 ```
 Challenge the following root cause diagnosis by reading the actual code and
@@ -134,7 +134,7 @@ The validator reads the actual code and returns:
 
 If the validator returned CONFIRM, skip to Verdict.
 
-Spawn **Agent(diagnosis-rebuttal)** with a structured prompt:
+Spawn **Agent(bts-diagnosis-rebuttal)** with a structured prompt:
 
 ```
 The original diagnosis was challenged by a validator with an alternative

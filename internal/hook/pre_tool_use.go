@@ -284,7 +284,9 @@ func overBatchNotice(root string, input *HookInput) string {
 
 	var limit, count int
 	var unit, setting string
-	switch agentType {
+	// bts-defender since bts #38; a project on older templates spawns
+	// "defender".
+	switch strings.TrimPrefix(agentType, "bts-") {
 	case "defender":
 		limit, unit, setting = cfg.Defend.FindingBatch, "finding", "defend.finding_batch"
 		count = countUnique(findingIDRe, prompt)

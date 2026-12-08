@@ -1,5 +1,5 @@
 ---
-name: reviewer-validator
+name: bts-reviewer-validator
 description: Adversarial validator (code defender). Challenges review findings by reading actual code and providing evidence-based rebuttals.
 tools: Read, Grep, Glob
 model: sonnet

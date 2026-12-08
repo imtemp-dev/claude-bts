@@ -3,12 +3,12 @@ name: bts-verify
 description: >
   Verify a document for logical errors, contradictions, and unsupported claims.
   Includes mermaid flow path enumeration to find unspecified execution paths.
-  Runs as the verifier agent itself — one context, no nested agent.
+  Runs as the bts-verifier agent itself — one context, no nested agent.
 user-invocable: true
 allowed-tools: Read Grep Glob Bash WebSearch WebFetch mcp__context7__resolve-library-id mcp__context7__get-library-docs
 argument-hint: "[file-path] [--scope full|delta|confirm]"
 context: fork
-agent: verifier
+agent: bts-verifier
 effort: max
 ---
 
@@ -18,10 +18,10 @@ Verify the specified document for logical correctness.
 
 ## Who runs this
 
-This skill runs **inside the `verifier` agent** (frontmatter
-`agent: verifier`). You are the verifier: run the three read-only
+This skill runs **inside the `bts-verifier` agent** (frontmatter
+`agent: bts-verifier`). You are the verifier: run the three read-only
 commands below, then read and verify the document yourself. Do not
-spawn `Agent(verifier)` — that was the previous shape, a fork whose
+spawn `Agent(bts-verifier)` — that was the previous shape, a fork whose
 only job was to paste three command outputs into a prompt for a second
 context, and it cost $2–5 and a polling loop per round (one measured
 fork spent 22 minutes and $35 on 512 `echo idle` calls waiting for the
@@ -34,7 +34,7 @@ records the round.
 
 ## Settings
 
-Verification is the core quality gate — it runs as the `verifier` agent, on
+Verification is the core quality gate — it runs as the `bts-verifier` agent, on
 that agent file's `model:` (none: the main session model). `settings.yaml`
 cannot change it: a fork takes the agent file as it is, and `bts update`
 rewrites agent files.

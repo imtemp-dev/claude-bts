@@ -1,5 +1,5 @@
 ---
-name: architect-adjudicator
+name: bts-architect-adjudicator
 description: Independent adjudicator for /bts-architect. Judges the architecture debate from the runners' alternatives and the debate's round files, in its own context, and writes the adjudication file the orchestrator records. The orchestrator ran the debate, so it does not judge its own synthesis.
 tools: Read, Grep, Glob, Write
 model: opus

@@ -1,5 +1,5 @@
 ---
-name: adversary
+name: bts-adversary
 description: Tries to break a finished change from one angle, in a private copy of the project, and reports only what a run proves. Spawned by bts-interrogate.
 tools: Read, Grep, Glob, Bash, Write
 model: opus

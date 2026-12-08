@@ -3,12 +3,12 @@ name: bts-audit
 description: >
   Audit a document for completeness. Find missing scenarios, unconsidered
   edge cases, and hidden assumptions. Includes mermaid branch completeness
-  analysis. Runs as the auditor agent itself — one context, no nested agent.
+  analysis. Runs as the bts-auditor agent itself — one context, no nested agent.
 user-invocable: true
 allowed-tools: Read Grep Glob Bash WebSearch WebFetch mcp__context7__resolve-library-id mcp__context7__get-library-docs
 argument-hint: "[file-path] [--scope full|delta|confirm]"
 context: fork
-agent: auditor
+agent: bts-auditor
 effort: max
 ---
 
@@ -18,10 +18,10 @@ Audit the specified document for missing items.
 
 ## Who runs this
 
-This skill runs **inside the `auditor` agent** (frontmatter
-`agent: auditor`). You are the auditor: run the two read-only commands
+This skill runs **inside the `bts-auditor` agent** (frontmatter
+`agent: bts-auditor`). You are the auditor: run the two read-only commands
 below, then read and audit the document yourself. Do not spawn
-`Agent(auditor)` — the fork-that-spawns-a-fork shape cost $1–4 and a
+`Agent(bts-auditor)` — the fork-that-spawns-a-fork shape cost $1–4 and a
 polling loop per round for no second opinion.
 
 Bash is ONLY for the read-only commands in steps 1–1b and for
@@ -30,7 +30,7 @@ files from this fork — the orchestrator records the round.
 
 ## Settings
 
-Audit requires finding what's missing — it runs as the `auditor` agent, on
+Audit requires finding what's missing — it runs as the `bts-auditor` agent, on
 that agent file's `model:` (none: the main session model). `settings.yaml`
 cannot change it: a fork takes the agent file as it is, and `bts update`
 rewrites agent files.

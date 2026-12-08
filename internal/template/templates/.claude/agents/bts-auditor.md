@@ -1,5 +1,5 @@
 ---
-name: auditor
+name: bts-auditor
 description: Completeness audit specialist. Finds missing scenarios, edge cases, and hidden assumptions in documents. /bts-audit runs inside this agent.
 tools: Read, Grep, Glob, Bash, WebSearch, WebFetch, mcp__context7__resolve-library-id, mcp__context7__get-library-docs
 maxTurns: 60

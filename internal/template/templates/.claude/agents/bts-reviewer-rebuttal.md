@@ -1,5 +1,5 @@
 ---
-name: reviewer-rebuttal
+name: bts-reviewer-rebuttal
 description: Rebuttal agent (prosecutor). Defends challenged findings with concrete evidence or concedes when the defense is valid.
 tools: Read, Grep, Glob
 memory: local

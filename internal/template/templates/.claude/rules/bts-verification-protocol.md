@@ -18,10 +18,10 @@ authoritative_for:
 
 Never verify your own output in the same context.
 
-- **Internal consistency**: `bts verify` (deterministic) + `/bts-verify`, a fork that runs AS Agent(verifier)
-- **Completeness**: `/bts-audit`, a fork that runs as Agent(auditor)
+- **Internal consistency**: `bts verify` (deterministic) + `/bts-verify`, a fork that runs AS Agent(bts-verifier)
+- **Completeness**: `/bts-audit`, a fork that runs as Agent(bts-auditor)
 - **Behaviour**: not in the spec loop.  Simulation was removed; behaviour is proven after implementation by the prove stage (falsifiers able to fail, interrogate, driven journeys)
-- **Defense**: `/bts-defend`, a fork that runs as Agent(defender) over the ledger's open critical/major findings after the round is logged — the finder never adjudicates its own finding, and the orchestrator dismisses only on the defender's cited evidence
+- **Defense**: `/bts-defend`, a fork that runs as Agent(bts-defender) over the ledger's open critical/major findings after the round is logged — the finder never adjudicates its own finding, and the orchestrator dismisses only on the defender's cited evidence
 - **Code references**: Checked by `bts verify` when code exists (deterministic, optional)
 
 Each gate is ONE context: the fork is the agent (skill frontmatter

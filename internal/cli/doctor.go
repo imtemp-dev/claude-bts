@@ -13,6 +13,7 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/comment"
 	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/state"
+	"github.com/imtemp-dev/claude-bts/internal/template"
 	"github.com/imtemp-dev/claude-bts/pkg/version"
 	"github.com/spf13/cobra"
 )
@@ -82,6 +83,13 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	// A project agent that declares a bts agent's name can take its place
+	// (bts #38).  It is a project check, so it runs with no recipe too.
+	clashes := template.AgentNameClashes(root)
+	for _, c := range clashes {
+		fmt.Printf("\n⚠ [agents] %s\n", c)
+	}
+
 	strict, _ := cmd.Flags().GetBool("strict")
 
 	var recipes []*state.RecipeState
@@ -101,6 +109,9 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	if len(recipes) == 0 {
 		fmt.Println("\nNo recipes found.")
+		if strict && len(clashes) > 0 {
+			os.Exit(1)
+		}
 		return nil
 	}
 
@@ -112,7 +123,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	totalErrors, totalWarnings := 0, 0
+	totalErrors, totalWarnings := 0, len(clashes)
 	var quickFixes []string
 
 	if activeCount > 1 {

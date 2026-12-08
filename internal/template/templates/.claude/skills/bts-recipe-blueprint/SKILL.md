@@ -121,7 +121,7 @@ ASSESS determines what to do next based on the document's current state.
    rounds of the same measurement class, so a loop that keeps changing
    class is a loop whose convergence budget never accumulates.
 
-   Each fork runs AS its agent (verifier, auditor — one
+   Each fork runs AS its agent (bts-verifier, bts-auditor — one
    context each, no nested spawns) and returns its `<bts-findings>`
    block as its final message. Save what comes back:
    - /bts-verify → write its output VERBATIM to `verification.md`
@@ -197,7 +197,7 @@ ASSESS determines what to do next based on the document's current state.
    is the `[CONVERGENCE FAILED]` intervention point below).
 7b. **Defend before you improve** — only when the round recorded
    critical + major > 0. Run `Skill("bts-defend")` with arguments
-   `{id} --doc draft.md`. It runs as the `defender` agent (sonnet) over
+   `{id} --doc draft.md`. It runs as the `bts-defender` agent (sonnet) over
    the ledger's open critical/major findings and returns CONFIRM or
    CHALLENGE-with-evidence per finding. For each CHALLENGE, read the
    cited source; if it resolves the finding:

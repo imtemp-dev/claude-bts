@@ -1,5 +1,5 @@
 ---
-name: diagnosis-validator
+name: bts-diagnosis-validator
 description: Adversarial validator for root cause diagnoses. Reads actual code and traces execution paths to challenge whether the identified root cause actually explains the symptom. Used by fix and debug recipes before committing to an implementation.
 tools: Read, Grep, Glob, Bash
 memory: local

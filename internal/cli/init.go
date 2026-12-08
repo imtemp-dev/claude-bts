@@ -165,6 +165,11 @@ func runInit(cmd *cobra.Command, args []string) error {
 	if !exclude {
 		fmt.Printf("  VS Code:       .vscode/markdown.code-snippets (type btsc/btscb/btscq + Tab in any .md)\n")
 	}
+	// A project agent that declares a bts agent's name can take its place
+	// (bts #38).
+	for _, c := range template.AgentNameClashes(absRoot) {
+		fmt.Fprintf(os.Stderr, "[bts] warning: %s\n", c)
+	}
 
 	if sessionRoot != "" {
 		if err := linkSessionReport(sessionRoot, absRoot); err != nil {

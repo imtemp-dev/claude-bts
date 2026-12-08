@@ -36,12 +36,12 @@ If any prerequisite fails, STOP and point the user at the missing step.
 
 ## Step 1: Generate alternatives in independent runners
 
-Two `architect-runner` agents write the alternatives, each in its own
+Two `bts-architect-runner` agents write the alternatives, each in its own
 context. Do not write an alternative yourself before they return. This
 context later debates the alternatives; if it also wrote them, the
 candidates are variations on its own first idea and the debate is over
 its own output. For the same reason it does not adjudicate the debate:
-an `architect-adjudicator` agent does (Step 3).
+a `bts-architect-adjudicator` agent does (Step 3).
 
 **Grounding rule**: when the platform has an officially recommended
 architecture (research `## Official Guidance`), EXACTLY ONE alternative
@@ -109,7 +109,7 @@ candidates differ in shape, not in detail.
 ### Spawn
 
 Spawn both runners in a single message with two Agent tool calls
-(`subagent_type: "architect-runner"`), so they run in parallel. Each
+(`subagent_type: "bts-architect-runner"`), so they run in parallel. Each
 prompt carries:
 
 - the recipe id and the recipe directory path;
@@ -159,11 +159,11 @@ Use three personas:
 This context played all three personas and wrote the debate's
 conclusion, so it does not judge that conclusion: an adjudicator that
 judges its own synthesis finds what it already believes. One
-`architect-adjudicator` agent judges it, in its own context, from the
+`bts-architect-adjudicator` agent judges it, in its own context, from the
 runners' alternatives and the debate rounds. Do not run
 `Skill("bts-adjudicate")` here; its criteria are what the agent applies.
 
-Spawn one `Agent` call (`subagent_type: "architect-adjudicator"`). The
+Spawn one `Agent` call (`subagent_type: "bts-architect-adjudicator"`). The
 prompt carries:
 
 - the recipe id and the recipe directory path;
@@ -286,7 +286,7 @@ domain escalation failed to unstick a task, and after a mid-run review
 reports a refactor signal. The question is narrower than "which
 decomposition": it is which part of the committed one the failure says
 is wrong. Skip the Prerequisites and Steps 1 to 5, and do not spawn
-`architect-runner` agents: the evidence is the failure, and it is in
+`bts-architect-runner` agents: the evidence is the failure, and it is in
 this context.
 
 1. **Read the evidence.** The task in tasks.json (`anchor`,
