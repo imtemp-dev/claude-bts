@@ -23,7 +23,9 @@ func PromptGuardedInvariants(ev *state.BuildEvidence) []string {
 	}
 	var out []string
 	for id, f := range ev.Falsifiers {
-		if f == nil || f.Mutation == nil || len(f.Mutation.Files) == 0 {
+		// A retired invariant is no longer claimed, so it needs no journey
+		// (bts #28).
+		if f == nil || f.IsRetired() || f.Mutation == nil || len(f.Mutation.Files) == 0 {
 			continue
 		}
 		prompt := true

@@ -105,7 +105,26 @@ type Falsifier struct {
 	// a runner whose own count bts does not read: a run whose output never
 	// names it is read as one that ran no test (engine.NoTestFor, bts #28).
 	Expect string `json:"expect,omitempty"`
+	// Retired is set when the invariant's test is gone for a reason the
+	// user accepted (`bts falsifier retire`, bts #28): the falsifier gates
+	// skip it and name it.  Its earlier runs stay as history.
+	Retired *Retirement `json:"retired,omitempty"`
 }
+
+// Retirement is why a falsifier stopped counting, and what it was then.
+type Retirement struct {
+	Reason string `json:"reason"`
+	// Answer is the user's words; required before the recipe completes,
+	// where retiring an invariant changes what the confirmed spec promised.
+	Answer   string `json:"answer,omitempty"`
+	Phase    string `json:"phase"`   // the recipe's phase when it was retired
+	Command  string `json:"command"` // the falsifier's command at the time
+	CodeHash string `json:"code_hash,omitempty"`
+	At       string `json:"at"`
+}
+
+// IsRetired reports whether f is a retired falsifier.
+func (f *Falsifier) IsRetired() bool { return f != nil && f.Retired != nil }
 
 // MutationRun is one falsifier run against a broken variant of the code.
 type MutationRun struct {

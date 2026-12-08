@@ -45,7 +45,7 @@ cd your-project && bts init . && claude     # bts init --exclude . for a reposit
 
 - **Build DONE:** the skeleton builds; each introduced invariant's falsifier is recorded red and each `[carried]` one green; the scope is covered; the one review is clean (express: `bts verify` on `final.md` finds no critical or major).
 - **Blueprint DONE:** the last rounds on the spec are clean (no critical, major or resolvable minor), full passes by verify and audit, `verify.confirm_passes` of them over one unchanged revision; every finding in the ledger is fixed or dismissed; every `INV-NNN` names a falsifier.
-- **IMPLEMENT DONE:** tasks done; tests pass on the current code; for a build, every falsifier green and each introduced one able to fail under a mutation of its guard; interrogate has nothing open; every planned journey driven or deferred; review and sync done.
+- **IMPLEMENT DONE:** tasks done; tests pass on the current code; for a build, every falsifier green and each introduced one able to fail under a mutation of its guard (one retired with `bts falsifier retire` is skipped and named); interrogate has nothing open; every planned journey driven or deferred; review and sync done.
 - **FIX DONE:** fix-spec, tests passing on the current code, and the same interrogate and journey records.
 - Any open decision blocks completion.
 

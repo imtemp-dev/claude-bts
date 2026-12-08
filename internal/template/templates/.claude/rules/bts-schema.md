@@ -484,6 +484,15 @@ Only the CLI writes it; never edit it by hand.
   moved or removed) is written with `no_tests`, the runner's own words;
   it is neither green nor red, the three gates name it, and the check
   exits non-zero.
+- `bts falsifier retire {id} --inv INV-NNN --reason "<why>"` writes
+  `retired` (`reason`, `answer`, `phase`, `command`, `code_hash`, `at`) on
+  a falsifier whose test is gone for good; its earlier runs stay.  Before
+  the recipe is `complete` it also takes `--answer` with the user's words.
+  The four falsifier gates skip a retired falsifier and name it when they
+  fail on another; `check` and `mutate --rerun` skip it, and `recipe
+  status` and `bts doctor` show it.  `--undo --reason "<why>"`, a
+  `repoint` whose new command passes, or a carried invariant's test
+  recorded anew clears it.
 - `code_hash` is the recipe's code files when the command ran (tasks.json's
   files, or the wireframe's File Structure rows before tasks.json exists).
   The gates `skeleton_builds`, `falsifiers_red` and `falsifiers_green`

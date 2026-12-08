@@ -231,9 +231,17 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	// #127).
 	notRerun := map[string]string{}
 	var stopped []stoppedRun
+	var retired []string
 	for _, inv := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[inv]
 		if f == nil || f.Mutation == nil || f.NotMutable != "" {
+			continue
+		}
+		// A retired falsifier's test is gone, by the user's decision
+		// (bts #28); its mutation run stays as it was.
+		if f.IsRetired() {
+			fmt.Fprintf(sink, "\n[bts] %s retired (%s), not rerun\n", inv, f.Retired.Reason)
+			retired = append(retired, inv)
 			continue
 		}
 		prev := f.Mutation
@@ -274,7 +282,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 		results[inv] = m
 		order = append(order, inv)
 	}
-	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 {
+	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 && len(retired) == 0 {
 		return nil, fmt.Errorf("no mutations recorded; record each with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<test id>\"`", recipeID)
 	}
 	if len(results) == 0 {
@@ -315,6 +323,9 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	}
 	if len(stopped) > 0 {
 		summary += fmt.Sprintf("; stopped before the test, not recorded: %s", stoppedIDs(stopped))
+	}
+	if len(retired) > 0 {
+		summary += fmt.Sprintf("; retired, not rerun: %s", strings.Join(retired, ", "))
 	}
 	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
 	return results, rerunErrors(recipeID, notRerun, stopped)

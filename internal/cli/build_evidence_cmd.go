@@ -24,6 +24,8 @@ import (
 //   bts falsifier check <id> [--red]                      reruns every falsifier
 //   bts falsifier repoint <id> --inv INV-NNN --cmd "<test>" [--expect "<id>"]
 //                                                         follows a renamed or moved test
+//   bts falsifier retire <id> --inv INV-NNN --reason "<why>" [--answer "..."] [--undo]
+//                                                         retires one whose test is gone (falsifier_retire.go)
 
 func init() {
 	checkCmd.AddCommand(checkBuildCmd)
@@ -152,10 +154,16 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	}
 	// Read again after the run (trial problem #117): a falsifier recorded
 	// anew meanwhile is not the one this run was compared with.
+	var unretired *state.Retirement
 	err = state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
 		f := ev.Falsifiers[inv]
 		if f == nil || f.Command != oldCmd || (f.Green != nil) != wasGreen {
 			return fmt.Errorf("%s's falsifier was recorded again while the new command ran; nothing was changed", inv)
+		}
+		// A retired falsifier whose new command passes has its test back,
+		// under a new name (bts #28).
+		if f.IsRetired() && run.Passed() {
+			unretired, f.Retired = f.Retired, nil
 		}
 		f.Command = cmdStr
 		if wantGreen {
@@ -174,7 +182,12 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if err != nil {
 		return nil, fmt.Errorf("save build evidence: %w", err)
 	}
-	appendEvidenceChangelog(root, recipeID, "falsify", fmt.Sprintf("%s repointed exit=%d", inv, run.ExitCode), run.CodeHash)
+	result := fmt.Sprintf("%s repointed exit=%d", inv, run.ExitCode)
+	if unretired != nil {
+		result += "; retirement cleared"
+		fmt.Fprintf(sink, "\n[bts] %s counts again: its new command passes (it was retired: %s)\n", inv, unretired.Reason)
+	}
+	appendEvidenceChangelog(root, recipeID, "falsify", result, run.CodeHash)
 	return run, nil
 }
 
@@ -277,6 +290,11 @@ var falsifierCheckCmd = &cobra.Command{
 		if stopped != nil {
 			for _, s := range stopped.runs {
 				fmt.Printf("  %-10s stopped before its test, not recorded\n", s.id)
+			}
+		}
+		if ev, lerr := state.LoadBuildEvidence(root, args[0]); lerr == nil {
+			for _, id := range engine.RetiredInvariants(ev) {
+				fmt.Printf("  %-10s retired (%s), not run\n", id, ev.Falsifiers[id].Retired.Reason)
 			}
 		}
 		if bad > 0 {
@@ -460,6 +478,8 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 		return nil, fmt.Errorf("load build evidence: %w", err)
 	}
 	result := fmt.Sprintf("%s red exit=%d", inv, run.ExitCode)
+	// Recording the falsifier anew replaces a retired one (bts #28).
+	prev := ev.Falsifiers[inv]
 	if isCarried {
 		ev.Falsifiers[inv] = &state.Falsifier{Command: cmdStr, Green: run, Expect: expect}
 		result = fmt.Sprintf("%s carried green exit=%d", inv, run.ExitCode)
@@ -468,6 +488,10 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 	}
 	if err := state.SaveBuildEvidence(root, recipeID, ev); err != nil {
 		return nil, fmt.Errorf("save build evidence: %w", err)
+	}
+	if prev.IsRetired() {
+		result += "; retirement cleared"
+		fmt.Fprintf(sink, "\n[bts] %s counts again (it was retired: %s)\n", inv, prev.Retired.Reason)
 	}
 	appendEvidenceChangelog(root, recipeID, "falsify", result, run.CodeHash)
 	return run, nil
@@ -495,8 +519,16 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	carried := carriedInvariants(root, recipeID)
 	results := map[string]*state.CommandRun{}
 	var stopped []stoppedRun
+	var retired []string
 	for _, id := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[id]
+		// A retired falsifier's test is gone, by the user's decision
+		// (bts #28); its runs stay as they were.
+		if f.IsRetired() {
+			fmt.Fprintf(sink, "\n[bts] %s retired (%s), not run\n", id, f.Retired.Reason)
+			retired = append(retired, id)
+			continue
+		}
 		fmt.Fprintf(sink, "\n[bts] %s: %s\n", id, f.Command)
 		run, out, err := runRecordedOutput(root, recipeID, f.Command, timeoutSec, "falsifier-"+id+".log", sink)
 		if err != nil {
@@ -572,6 +604,9 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	}
 	if noTest > 0 {
 		result += fmt.Sprintf("; %d ran no test", noTest)
+	}
+	if len(retired) > 0 {
+		result += fmt.Sprintf("; retired, not run: %s", strings.Join(retired, ", "))
 	}
 	if len(stopped) > 0 {
 		result += fmt.Sprintf("; %s stopped before the test, not recorded", stoppedIDs(stopped))

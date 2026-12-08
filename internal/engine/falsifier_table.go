@@ -58,6 +58,11 @@ func RenderFalsifierTable(ev *state.BuildEvidence, domainPath string) (string, e
 			fmt.Fprintf(&b, "| %s | (none recorded) | record it with `bts falsifier run` |\n", label)
 			continue
 		}
+		if f.IsRetired() {
+			// The command is kept as what the test was (bts #28).
+			fmt.Fprintf(&b, "| %s | (retired: %s) | `%s` |\n", label, escapePipes(strings.Join(strings.Fields(f.Retired.Reason), " ")), escapePipes(f.Command))
+			continue
+		}
 		test := testSelectedBy(f.Command)
 		if test == "" && f.Mutation != nil {
 			// A jest -t, vitest or node --test command names its test in a
