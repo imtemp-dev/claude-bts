@@ -420,9 +420,9 @@ func patchFiles(patch []byte) ([]string, error) {
 // file. It lives in engine, where the interrogate rescope rule needs it too.
 func isTestPath(p string) bool { return engine.IsTestPath(p) }
 
-// runMutation copies the project, applies the patch to the copy, runs the
-// setup and then the falsifier there, and records the run. The project on
-// disk is never touched.
+// runMutation copies the project with the recipe's probes/, applies the
+// patch to the copy, runs the setup and then the falsifier there, and
+// records the run. The project on disk is never touched.
 func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRel string, files []string, expect, setup string, timeoutSec int, sink io.Writer) (*state.MutationRun, error) {
 	baseHash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
@@ -436,6 +436,9 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 	isolation, err := copyProjectTo(root, dir)
 	if err != nil {
 		return nil, fmt.Errorf("copy project: %w", err)
+	}
+	if err := copyRecipeProbes(root, dir, recipeID); err != nil {
+		return nil, fmt.Errorf("copy the recipe's probes: %w", err)
 	}
 	appliedWith, err := applyMutation(dir, patch)
 	if err != nil {
@@ -611,6 +614,35 @@ func copyProjectTo(root, dir string) (string, error) {
 func skipInCopy(rel string) bool {
 	first := strings.SplitN(filepath.ToSlash(rel), "/", 2)[0]
 	return first == ".git" || first == ".bts"
+}
+
+// copyRecipeProbes brings the recipe's probes/ directory into a copy, at
+// the same path, and nothing else from .bts.  Verify and the domain-model
+// guidance steer probes there so a later session can rerun them, and a
+// falsifier run through a runner there failed every mutation for want of
+// it (bts #32).  A recipe with no probes/ copies nothing.
+func copyRecipeProbes(root, dir, recipeID string) error {
+	src := filepath.Join(state.RecipeDir(root, recipeID), "probes")
+	rel, err := filepath.Rel(root, src)
+	if err != nil {
+		return err
+	}
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if p == src && errors.Is(err, fs.ErrNotExist) {
+				return nil
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		r, err := filepath.Rel(src, p)
+		if err != nil {
+			return err
+		}
+		return copyOne(p, filepath.Join(dir, rel, r))
+	})
 }
 
 func copyOne(src, dst string) error {
