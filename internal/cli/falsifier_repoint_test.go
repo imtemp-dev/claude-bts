@@ -78,6 +78,7 @@ func TestFalsifierRepoint_FollowsARenamedTest(t *testing.T) {
 // too, and it replaces the red run.
 func TestFalsifierRepoint_OnTheSkeletonStaysRed(t *testing.T) {
 	root, id := newBuildFixture(t)
+	setPhase(t, root, id, "falsify") // the fixture's own phase is test, past the skeleton (bts #82)
 	if _, err := executeFalsifierRed(root, id, "INV-001", "exit 1", 30, io.Discard); err != nil {
 		t.Fatal(err)
 	}

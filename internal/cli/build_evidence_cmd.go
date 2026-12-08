@@ -51,7 +51,7 @@ func init() {
 
 var falsifierRepointCmd = &cobra.Command{
 	Use:   "repoint <recipe-id>",
-	Short: "Point an invariant's recorded falsifier at its renamed or moved test; the new command must give the recorded result",
+	Short: "Point an invariant's recorded falsifier at its renamed or moved test; the new command must give the recorded result, or pass once the recipe is past the skeleton",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, err := projectRoot()
@@ -67,8 +67,14 @@ var falsifierRepointCmd = &cobra.Command{
 			return err
 		}
 		fmt.Printf("\n[bts] %s now runs %q (exit=%d) → build-evidence.json\n", inv, cmdStr, run.ExitCode)
-		if ev, err := state.LoadBuildEvidence(root, args[0]); err == nil && ev.Falsifiers[inv].Mutation != nil {
-			fmt.Printf("[bts] its mutation run proved the old command: run `bts falsifier mutate %s --rerun`\n", args[0])
+		if ev, err := state.LoadBuildEvidence(root, args[0]); err == nil {
+			f := ev.Falsifiers[inv]
+			switch {
+			case f.Mutation != nil:
+				fmt.Printf("[bts] its mutation run proved the old command: run `bts falsifier mutate %s --rerun`\n", args[0])
+			case run.Passed() && strings.TrimSpace(f.NotMutable) == "" && !carriedInvariants(root, args[0])[inv]:
+				fmt.Printf("[bts] show the new command fails with the guard broken: `bts falsifier mutate %s --inv %s --patch <file> --expect \"<its test id>\"`\n", args[0], inv)
+			}
 		}
 		return nil
 	},
@@ -84,8 +90,16 @@ var falsifierRepointCmd = &cobra.Command{
 // reads it as stale until `falsifier mutate --rerun` runs it under the new
 // command, which is what proves the new command selects a test that can
 // fail.
+//
+// Past the skeleton (bts #82) the new command must pass on the current code
+// and is kept as the green run, whatever was recorded last: a falsifier
+// recorded red on the skeleton and not yet checked green was compared with
+// that red run, so a command that passes on the implementation, as it
+// should, was refused.  The skeleton's red run stays as it was recorded,
+// and the mutation gate asks the new command to fail with the guard broken.
 func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeoutSec int, sink io.Writer) (*state.CommandRun, error) {
-	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
 	ev, err := state.LoadBuildEvidence(root, recipeID)
@@ -103,6 +117,7 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if prev == nil {
 		return nil, fmt.Errorf("%s has no recorded run to compare with: run `bts falsifier check %s` first", inv, recipeID)
 	}
+	wantGreen := wasGreen || pastTheSkeleton(r.Phase)
 	expect = strings.TrimSpace(expect)
 	if f.Mutation != nil && expect == "" {
 		return nil, fmt.Errorf("%s has a mutation run that expects %q in the failing output: pass --expect with the moved test's id", inv, f.Mutation.Expect)
@@ -111,10 +126,13 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if err != nil {
 		return nil, err
 	}
-	if run.Passed() != prev.Passed() {
+	if run.Passed() != wantGreen {
 		want := "fail, as the recorded run does"
-		if prev.Passed() {
+		switch {
+		case wasGreen:
 			want = "pass, as the recorded run does"
+		case wantGreen:
+			want = fmt.Sprintf("pass on the implementation (the recipe is in phase %s, past the skeleton)", r.Phase)
 		}
 		return nil, fmt.Errorf("%s: the new command must %s (exit %d); nothing was changed", inv, want, run.ExitCode)
 	}
@@ -126,7 +144,7 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 			return fmt.Errorf("%s's falsifier was recorded again while the new command ran; nothing was changed", inv)
 		}
 		f.Command = cmdStr
-		if wasGreen {
+		if wantGreen {
 			f.Green = run
 		} else {
 			f.Red = run
@@ -341,8 +359,14 @@ var errCarriedFailed = errors.New("the invariant is carried, so its test must pa
 // one domain.md marks `[carried]` it must pass, and is kept as the green
 // run: the code already keeps that invariant, so a red-first rule could
 // only refuse its test (trial problem #41).
+//
+// Past the skeleton, an introduced invariant whose falsifier is recorded is
+// not recorded again: its test now passes, which this command refuses, and
+// a red record would drop its green and mutation runs.  The refusal names
+// `bts falsifier repoint`, which moves the command (bts #69).
 func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sink io.Writer) (*state.CommandRun, error) {
-	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil {
 		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
 	introduced, carried, err := engine.DomainInvariantKinds(filepath.Join(state.RecipeDir(root, recipeID), "domain.md"))
@@ -352,6 +376,15 @@ func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sin
 	isCarried := containsString(carried, inv)
 	if !isCarried && !containsString(introduced, inv) {
 		return nil, fmt.Errorf("%s is not an invariant in domain.md § 2 (declared: %v)", inv, append(introduced, carried...))
+	}
+	if !isCarried && pastTheSkeleton(r.Phase) {
+		if ev, lerr := state.LoadBuildEvidence(root, recipeID); lerr == nil && ev.Falsifiers[inv] != nil && ev.Falsifiers[inv].Command != "" {
+			return nil, fmt.Errorf("%s's falsifier is recorded (%q), and the recipe is in phase %s, past the skeleton, where its test passes: "+
+				"`falsifier run` records a test that fails on the skeleton, and nothing was run. To move it to another command, run "+
+				"`bts falsifier repoint %s --inv %s --cmd %q` (add --expect \"<test id>\" when a mutation run is recorded); the new "+
+				"command must pass on the implementation, and `bts falsifier mutate` then shows it fails with the guard broken",
+				inv, ev.Falsifiers[inv].Command, r.Phase, recipeID, inv, cmdStr)
+		}
 	}
 	run, err := runRecorded(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
 	if err != nil {
@@ -379,6 +412,12 @@ func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sin
 	}
 	appendEvidenceChangelog(root, recipeID, "falsify", result, run.CodeHash)
 	return run, nil
+}
+
+// pastTheSkeleton reports a phase in which the implementation exists, so an
+// introduced invariant's falsifier is expected to pass, not to fail.
+func pastTheSkeleton(phase string) bool {
+	return state.IsImplementPhase(phase) || phase == "complete"
 }
 
 func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink io.Writer) (map[string]*state.CommandRun, error) {
