@@ -21,7 +21,7 @@ type StdinData struct {
 // ContextWindowInfo holds context window usage data.
 type ContextWindowInfo struct {
 	RemainingPercentage *float64      `json:"remaining_percentage"` // Claude Code banner uses this
-	UsedPercentage      *float64      `json:"used_percentage"`       // input tokens only
+	UsedPercentage      *float64      `json:"used_percentage"`      // input tokens only
 	ContextWindowSize   int           `json:"context_window_size"`
 	CurrentUsage        *CurrentUsage `json:"current_usage"`
 	Used                int           `json:"used"`  // legacy

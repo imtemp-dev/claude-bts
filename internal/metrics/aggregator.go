@@ -28,8 +28,8 @@ type SessionStats struct {
 	SessionID string        `json:"session_id"`
 	Model     string        `json:"model"`
 	Source    string        `json:"source"`
-	StartedAt time.Time    `json:"started_at"`
-	EndedAt   time.Time    `json:"ended_at,omitempty"`
+	StartedAt time.Time     `json:"started_at"`
+	EndedAt   time.Time     `json:"ended_at,omitempty"`
 	Duration  time.Duration `json:"duration"`
 	ToolCount int           `json:"tool_count"`
 	ToolFails int           `json:"tool_fails"`
@@ -40,24 +40,24 @@ type SessionStats struct {
 
 // RecipeStats holds aggregated metrics for one recipe.
 type RecipeStats struct {
-	RecipeID      string                  `json:"recipe_id"`
-	Topic         string                  `json:"topic"`
-	Type          string                  `json:"type"`
-	Phase         string                  `json:"phase"`
-	TotalSessions int                     `json:"total_sessions"`
-	TotalCompacts int                     `json:"total_compacts"`
-	Models        []string                `json:"models"`
-	Phases        []PhaseSpan             `json:"phases"`
-	ToolCounts    map[string]int          `json:"tool_counts"`
-	ToolFailures  map[string]int          `json:"tool_failures"`
-	TokensTotal   TokenSnapshot           `json:"tokens_total"`
-	TotalDuration time.Duration           `json:"total_duration"`
-	Sessions      []SessionStats          `json:"sessions,omitempty"`
+	RecipeID      string                   `json:"recipe_id"`
+	Topic         string                   `json:"topic"`
+	Type          string                   `json:"type"`
+	Phase         string                   `json:"phase"`
+	TotalSessions int                      `json:"total_sessions"`
+	TotalCompacts int                      `json:"total_compacts"`
+	Models        []string                 `json:"models"`
+	Phases        []PhaseSpan              `json:"phases"`
+	ToolCounts    map[string]int           `json:"tool_counts"`
+	ToolFailures  map[string]int           `json:"tool_failures"`
+	TokensTotal   TokenSnapshot            `json:"tokens_total"`
+	TotalDuration time.Duration            `json:"total_duration"`
+	Sessions      []SessionStats           `json:"sessions,omitempty"`
 	CostByModel   map[string]CostBreakdown `json:"cost_by_model,omitempty"`
 	// Transcript is the recipe's token use summed from Claude Code's
 	// transcripts (main session and subagents), set by `bts stats`.
 	Transcript *TranscriptTokens `json:"transcript_tokens,omitempty"`
-	TotalCost     CostBreakdown           `json:"total_cost"`
+	TotalCost  CostBreakdown     `json:"total_cost"`
 }
 
 // ProjectStats holds cross-recipe aggregation.

@@ -71,7 +71,7 @@ func TestPromptGuardedInvariants_SkipsARetiredFalsifier(t *testing.T) {
 }
 
 func TestRenderFalsifierTable_ARetiredFalsifierSaysSo(t *testing.T) {
-	domain := writeDomainMd(t,"## 2. Invariants\n\n| ID | Statement | Owner |\n|---|---|---|\n| INV-001 | one issue per PR | relay |\n")
+	domain := writeDomainMd(t, "## 2. Invariants\n\n| ID | Statement | Owner |\n|---|---|---|\n| INV-001 | one issue per PR | relay |\n")
 	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
 		"INV-001": {Command: "pytest tests/test_relay.py::test_one_issue", Retired: &state.Retirement{Reason: "relay\nwas removed"}},
 	}}

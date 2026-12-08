@@ -188,9 +188,10 @@ func ParseDeviationMd(path string) ([]DeviationRow, error) {
 // bts-sync/SKILL.md Step 5 canonical layout).
 //
 // Layouts:
-//   not_implemented: | ID | Item | File   | Driver | Severity | Reason |
-//   spec_additions:  | ID | Item | File   | Driver | Severity | Description |
-//   deviations:      | ID | Item | Spec Says | Code Has | Driver | Severity | Resolution |
+//
+//	not_implemented: | ID | Item | File   | Driver | Severity | Reason |
+//	spec_additions:  | ID | Item | File   | Driver | Severity | Description |
+//	deviations:      | ID | Item | Spec Says | Code Has | Driver | Severity | Resolution |
 func rowFromCells(section string, cells []string, lineNo int) DeviationRow {
 	r := DeviationRow{Section: section, LineNo: lineNo}
 	switch section {
