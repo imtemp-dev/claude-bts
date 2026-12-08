@@ -74,9 +74,15 @@ type CommandRun struct {
 	// that needed one.
 	Setup string `json:"setup,omitempty"`
 	RunAt string `json:"run_at"`
+	// NoTests is set when the run executed no test, in its runner's own
+	// words (engine.RanNoTest): a filter that matches nothing, a test file
+	// that is gone (bts #28).  Such a run is neither green nor red,
+	// whatever its exit code; the gates read it before Passed.
+	NoTests string `json:"no_tests,omitempty"`
 }
 
-// Passed reports whether the run exited 0 without timing out.
+// Passed reports whether the run exited 0 without timing out.  It reads
+// the exit code only; a run with NoTests set passed nothing either way.
 func (r *CommandRun) Passed() bool { return r != nil && r.ExitCode == 0 && !r.TimedOut }
 
 // Falsifier is one invariant's test: the command that runs it, its run on
@@ -95,6 +101,10 @@ type Falsifier struct {
 	// NotMutable is the reason an invariant has no code guard to break (a
 	// type or a configuration holds it). It stands in for a mutation.
 	NotMutable string `json:"not_mutable,omitempty"`
+	// Expect is the test's id, given with `bts falsifier run --expect` for
+	// a runner whose own count bts does not read: a run whose output never
+	// names it is read as one that ran no test (engine.NoTestFor, bts #28).
+	Expect string `json:"expect,omitempty"`
 }
 
 // MutationRun is one falsifier run against a broken variant of the code.

@@ -1,0 +1,188 @@
+package engine
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"strings"
+)
+
+// A command that selects no test is no evidence either way, and the exit
+// code does not say so (bts #28).  jest -t, vitest -t, go test -run, dotnet
+// test --filter and any --passWithNoTests exit 0 when the filter matches
+// nothing, which read as a falsifier passing; pytest exits 5 (every test
+// deselected) or 4 (a node id or file not found), and jest and vitest exit
+// 1 when no test file matches, which read as one failing on the skeleton.
+// So the runner's own summary is read instead, for the runners bts knows.
+// Each pattern was checked against the real runner's output (jest 29.7,
+// vitest 4.1, pytest 9.0, go 1.26, dotnet SDK 10 with VSTest); Microsoft.
+// Testing.Platform's "Zero tests ran" is from its documentation.
+
+var ansiEscape = regexp.MustCompile(`\x1b\[[0-9;]*[A-Za-z]`)
+
+var (
+	// jest prints `Tests:       1 skipped, 1 total` and vitest
+	// `      Tests  1 skipped (1)`.  A run that executed a test names a
+	// passed or failed count in the same line.
+	jestSummary   = regexp.MustCompile(`(?m)^Tests:[ \t]+(.*\btotal)[ \t]*$`)
+	jestSuites    = regexp.MustCompile(`(?m)^Test Suites:[ \t]+(.*\bfailed\b.*\btotal)[ \t]*$`)
+	vitestSummary = regexp.MustCompile(`(?m)^[ \t]*Tests[ \t]{2,}(.*\(\d+\))[ \t]*$`)
+	jsNoFiles     = regexp.MustCompile(`No tests? (?:files )?found, exiting with code \d+`)
+	ranACount     = regexp.MustCompile(`\b\d+ (?:passed|failed)\b`)
+
+	// pytest ends a run with no test in `no tests ran in 0.21s`, and one
+	// whose every test was deselected in `1 deselected in 0.01s` (exit 5).
+	pytestNotFound   = regexp.MustCompile(`(?m)^ERROR: (?:not found|file or directory not found): .*$`)
+	pytestNoTestsRan = regexp.MustCompile(`(?m)\bno tests ran in [\d.]+s\b`)
+	pytestDeselected = regexp.MustCompile(`(?m)^[= ]*(?:collected \d+ items? / )?(\d+ deselected)\b.*$`)
+	pytestCounts     = regexp.MustCompile(`(?m)\b\d+ (?:passed|failed|error|errors)\b.* in [\d.]+s\b`)
+
+	// go test prints one line per package: `ok  <pkg> 0.4s`, with
+	// ` [no tests to run]` when -run matched nothing, `?   <pkg> [no test
+	// files]` for a package without tests, `FAIL <pkg> 0.1s` for one that
+	// failed.  A bare test binary says `testing: warning: no tests to run`.
+	goPackageLine  = regexp.MustCompile(`(?m)^(ok|FAIL|\?)[ \t]+\S+[ \t]*(.*)$`)
+	goTestVerdict  = regexp.MustCompile(`(?m)^[ \t]*--- (?:PASS|FAIL|SKIP):`)
+	goNoTestsToRun = []byte("testing: warning: no tests to run")
+
+	// dotnet test (VSTest) prints one summary per test project; a filter
+	// that matches nothing in a project prints its own line instead.
+	dotnetNoMatch = regexp.MustCompile("No test matches the given testcase filter `[^`]*`")
+	dotnetSummary = regexp.MustCompile(`(?m)(?:Passed|Failed)!\s+-\s+Failed:\s+(\d+),\s+Passed:\s+(\d+)`)
+	dotnetZero    = []byte("Zero tests ran")
+)
+
+// testRunReading is what the output says about the tests a run executed:
+// ran is true when some runner shows a test executed; none holds each
+// runner's own words when it shows that none did.  Neither, when no runner
+// bts reads printed its summary.
+type testRunReading struct {
+	ran  bool
+	none []string
+}
+
+func (r *testRunReading) noTest(format string, a ...any) {
+	r.none = append(r.none, fmt.Sprintf(format, a...))
+}
+
+func readTestRun(output []byte, exitCode int) testRunReading {
+	out := ansiEscape.ReplaceAll(output, nil)
+	var r testRunReading
+	text := string(out)
+
+	// jest and vitest: the last summary line decides.
+	if m := jsNoFiles.FindString(text); m != "" {
+		r.noTest("%s", m)
+	}
+	for _, s := range []struct {
+		re      *regexp.Regexp
+		runner  string
+		heading string // the summary's own heading, as the runner prints it
+	}{{jestSummary, "jest", "Tests:"}, {vitestSummary, "vitest", "Tests"}} {
+		all := s.re.FindAllStringSubmatch(text, -1)
+		if len(all) == 0 {
+			continue
+		}
+		counts := strings.Join(strings.Fields(all[len(all)-1][1]), " ")
+		if ranACount.MatchString(counts) {
+			r.ran = true
+			continue
+		}
+		// A suite that failed to load (an import that throws) runs no
+		// test either; its line says why there were none.
+		why := ""
+		if s.runner == "jest" {
+			if m := jestSuites.FindStringSubmatch(text); m != nil {
+				why = " (Test Suites: " + strings.Join(strings.Fields(m[1]), " ") + ")"
+			}
+		}
+		r.noTest("%s: %s %s%s", s.runner, s.heading, counts, why)
+	}
+
+	// pytest
+	switch {
+	case pytestCounts.MatchString(text):
+		r.ran = true
+	case pytestNotFound.MatchString(text) && (exitCode == 4 || pytestNoTestsRan.MatchString(text)):
+		r.noTest("pytest: %s", strings.TrimSpace(pytestNotFound.FindString(text)))
+	case exitCode == 5 && pytestDeselected.MatchString(text):
+		r.noTest("pytest: exit 5, %s", pytestDeselected.FindStringSubmatch(text)[1])
+	case pytestNoTestsRan.MatchString(text):
+		r.noTest("pytest: %s", pytestNoTestsRan.FindString(text))
+	}
+
+	// go
+	goNone := ""
+	for _, m := range goPackageLine.FindAllStringSubmatch(text, -1) {
+		rest := strings.TrimSpace(m[2])
+		switch {
+		case strings.Contains(rest, "[no tests to run]"), strings.Contains(rest, "[no test files]"):
+			if goNone == "" {
+				goNone = strings.Join(strings.Fields(m[0]), " ")
+			}
+		case m[1] == "?":
+		case m[1] == "FAIL" && rest == "":
+			// The lone FAIL line `go test -v` prints before the package's.
+		default:
+			r.ran = true
+		}
+	}
+	if goTestVerdict.MatchString(text) {
+		r.ran = true
+	}
+	if goNone == "" && bytes.Contains(out, goNoTestsToRun) {
+		goNone = string(goNoTestsToRun)
+	}
+	if goNone != "" {
+		r.noTest("go test: %s", goNone)
+	}
+
+	// dotnet
+	for _, m := range dotnetSummary.FindAllStringSubmatch(text, -1) {
+		if m[1] != "0" || m[2] != "0" {
+			r.ran = true
+		}
+	}
+	if m := dotnetNoMatch.FindString(text); m != "" {
+		r.noTest("dotnet test: %s", m)
+	}
+	if bytes.Contains(out, dotnetZero) {
+		r.noTest("dotnet test: %s", dotnetZero)
+	}
+	return r
+}
+
+// RanNoTest reports, in the runner's own words, that a run executed no
+// test: its filter matched none, or its test file is gone.  It reads the
+// summaries of jest, vitest, pytest, go test and dotnet test, whatever the
+// exit code, since a run with no test exits 0 under some of them and
+// non-zero under others.  "" when a test ran, or when no runner bts reads
+// printed its summary.  A run that executed a test under any one runner
+// (one package of `go test ./...`, one project of a solution) ran.  The
+// reason is the runner's words, such as `jest: Tests: 14 skipped, 14
+// total`; the caller says what follows from it.
+func RanNoTest(output []byte, exitCode int) string {
+	r := readTestRun(output, exitCode)
+	if r.ran || len(r.none) == 0 {
+		return ""
+	}
+	return r.none[0]
+}
+
+// NoTestFor is RanNoTest for a command whose test id is known (a
+// falsifier recorded with --expect).  When no runner bts reads printed its
+// summary, a run whose output never names the id is read as one that ran
+// no test.  A runner bts reads decides on its own count.
+func NoTestFor(output []byte, exitCode int, expect string) string {
+	r := readTestRun(output, exitCode)
+	switch {
+	case r.ran:
+		return ""
+	case len(r.none) > 0:
+		return r.none[0]
+	}
+	if e := strings.TrimSpace(expect); e != "" && !bytes.Contains(output, []byte(e)) {
+		return fmt.Sprintf("its output never names %q, the test it was recorded with", e)
+	}
+	return ""
+}
