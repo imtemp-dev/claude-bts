@@ -219,6 +219,9 @@ var falsifierCheckCmd = &cobra.Command{
 	Use:   "check <recipe-id>",
 	Short: "Rerun every recorded falsifier: expect green (or red with --red) and record the runs",
 	Args:  cobra.ExactArgs(1),
+	// A falsifier that stopped before its test is a finding, not a usage
+	// mistake.
+	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, err := projectRoot()
 		if err != nil {
@@ -227,7 +230,8 @@ var falsifierCheckCmd = &cobra.Command{
 		red, _ := cmd.Flags().GetBool("red")
 		timeout, _ := cmd.Flags().GetInt("timeout")
 		results, err := executeFalsifierCheck(root, args[0], red, timeout, os.Stdout)
-		if err != nil {
+		var stopped *stoppedRunsError
+		if err != nil && !errors.As(err, &stopped) {
 			return err
 		}
 		want := "green"
@@ -249,8 +253,18 @@ var falsifierCheckCmd = &cobra.Command{
 			}
 			fmt.Printf("  %-10s exit=%-3d %s\n", id, r.ExitCode, mark)
 		}
+		if stopped != nil {
+			for _, s := range stopped.runs {
+				fmt.Printf("  %-10s stopped before its test, not recorded\n", s.id)
+			}
+		}
 		if bad > 0 {
 			fmt.Printf("[bts] %d of %d not %s\n", bad, len(results), want)
+		}
+		if stopped != nil {
+			return stopped
+		}
+		if bad > 0 {
 			os.Exit(1)
 		}
 		return nil
@@ -261,14 +275,21 @@ var falsifierCheckCmd = &cobra.Command{
 // .bts/local/recipes/<id>/<logName>, and returns the run stamped with the
 // code hash at the time.
 func runRecorded(root, recipeID, cmdStr string, timeoutSec int, logName string, sink io.Writer) (*state.CommandRun, error) {
+	run, _, err := runRecordedOutput(root, recipeID, cmdStr, timeoutSec, logName, sink)
+	return run, err
+}
+
+// runRecordedOutput is runRecorded that returns the run's output too, for
+// engine.CouldNotRun.
+func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName string, sink io.Writer) (*state.CommandRun, []byte, error) {
 	if cmdStr == "" {
-		return nil, errors.New("--cmd is required")
+		return nil, nil, errors.New("--cmd is required")
 	}
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := engine.CodeHash(root, recipeID)
 	run, err := runShellCommand(root, cmdStr, timeoutSec, sink)
 	if err != nil {
-		return nil, fmt.Errorf("run %q: %w", cmdStr, err)
+		return nil, nil, fmt.Errorf("run %q: %w", cmdStr, err)
 	}
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
 	if err := os.MkdirAll(logDir, 0755); err == nil {
@@ -285,7 +306,7 @@ func runRecorded(root, recipeID, cmdStr string, timeoutSec int, logName string, 
 		TimedOut: run.TimedOut,
 		CodeHash: hash,
 		RunAt:    time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	}, run.Output, nil
 }
 
 // formatBeforeRecord runs implement.format_cmd, when the project sets one,
@@ -435,12 +456,25 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	// so under --red its rerun is still its green run (trial problem #41).
 	carried := carriedInvariants(root, recipeID)
 	results := map[string]*state.CommandRun{}
+	var stopped []stoppedRun
 	for _, id := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[id]
 		fmt.Fprintf(sink, "\n[bts] %s: %s\n", id, f.Command)
-		run, err := runRecorded(root, recipeID, f.Command, timeoutSec, "falsifier-"+id+".log", sink)
+		run, out, err := runRecordedOutput(root, recipeID, f.Command, timeoutSec, "falsifier-"+id+".log", sink)
 		if err != nil {
 			return nil, err
+		}
+		// A run that stopped before its test is no verdict, and keeps the
+		// falsifier's previous run (bts #90).  A mutation's --expect is
+		// the test's id, which a run that reached the test prints.
+		expect := ""
+		if f.Mutation != nil {
+			expect = f.Mutation.Expect
+		}
+		if why := engine.CouldNotRun(out, run.ExitCode, run.TimedOut, expect); why != "" {
+			fmt.Fprintf(sink, "[bts] %s stopped before its test: %s\n", id, why)
+			stopped = append(stopped, stoppedRun{id: id, why: why, tail: lastLines(out, 3)})
+			continue
 		}
 		results[id] = run
 	}
@@ -484,8 +518,18 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	if n := countCarried(results, carried); red && n > 0 {
 		result += fmt.Sprintf(" (%d carried, expected green)", n)
 	}
+	if len(stopped) > 0 {
+		result += fmt.Sprintf("; %s stopped before the test, not recorded", stoppedIDs(stopped))
+	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	appendEvidenceChangelog(root, recipeID, "falsifier-check", result, hash)
+	if len(stopped) > 0 {
+		again := "bts falsifier check " + recipeID
+		if red {
+			again += " --red"
+		}
+		return results, &stoppedRunsError{runs: stopped, kept: "its previous run", again: again}
+	}
 	return results, nil
 }
 

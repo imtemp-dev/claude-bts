@@ -67,11 +67,12 @@ var falsifierMutateCmd = &cobra.Command{
 		case rerun:
 			results, err := executeMutateRerun(root, id, setup, timeout, os.Stdout)
 			var notRerun *notRerunError
-			if err != nil && !errors.As(err, &notRerun) {
+			var stopped *stoppedRunsError
+			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) {
 				return err
 			}
 			bad := 0
-			if len(results) > 0 {
+			if len(results) > 0 || stopped != nil {
 				fmt.Println("\n[bts] mutations, rerun on the current code:")
 			}
 			for _, inv := range sortedMutationKeys(results) {
@@ -86,11 +87,16 @@ var falsifierMutateCmd = &cobra.Command{
 					fmt.Printf("             %v\n", err)
 				}
 			}
+			if stopped != nil {
+				for _, s := range stopped.runs {
+					fmt.Printf("  %-10s stopped before its test, not recorded\n", s.id)
+				}
+			}
 			if bad > 0 {
 				fmt.Printf("[bts] %d of %d falsifiers did not fail with their guard broken\n", bad, len(results))
 			}
-			if notRerun != nil {
-				return notRerun
+			if err != nil {
+				return err
 			}
 			if bad > 0 {
 				os.Exit(1)
@@ -162,7 +168,7 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
 		return nil, fmt.Errorf("store patch: %w", err)
 	}
-	m, err := runMutation(root, recipeID, o.Inv, f.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
+	m, _, err := runMutation(root, recipeID, o.Inv, f.Command, patch, rel, files, o.Expect, o.Setup, o.TimeoutSec, sink)
 	if err != nil {
 		return nil, err
 	}
@@ -217,6 +223,7 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	// ended the rerun and seven finished reruns were lost (trial problem
 	// #127).
 	notRerun := map[string]string{}
+	var stopped []stoppedRun
 	for _, inv := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[inv]
 		if f == nil || f.Mutation == nil || f.NotMutable != "" {
@@ -236,20 +243,35 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 		if setup == "" {
 			setup = copySetup(root, recipeID, "")
 		}
-		m, err := runMutation(root, recipeID, inv, f.Command, patch, prev.Patch, prev.Files, prev.Expect, setup, timeoutSec, sink)
+		m, out, err := runMutation(root, recipeID, inv, f.Command, patch, prev.Patch, prev.Files, prev.Expect, setup, timeoutSec, sink)
+		var setupErr *copySetupError
+		if errors.As(err, &setupErr) {
+			// The copy's environment failed, not the patch (bts #94).
+			fmt.Fprintf(sink, "[bts] %s not rerun: %v\n", inv, err)
+			stopped = append(stopped, stoppedRun{id: inv, why: err.Error()})
+			continue
+		}
 		if err != nil {
 			fmt.Fprintf(sink, "[bts] %s not rerun: %v\n", inv, err)
 			notRerun[inv] = err.Error()
 			continue
 		}
+		// A run that failed without printing the test id it was killed in
+		// stopped before its test: the environment failed, and the
+		// mutation did not survive (bts #94).  It keeps its previous run.
+		if why := engine.CouldNotRun(out, m.ExitCode, m.TimedOut, m.Expect); why != "" {
+			fmt.Fprintf(sink, "[bts] %s stopped before its test: %s\n", inv, why)
+			stopped = append(stopped, stoppedRun{id: inv, why: why, tail: lastLines(out, 3)})
+			continue
+		}
 		results[inv] = m
 		order = append(order, inv)
 	}
-	if len(results) == 0 && len(notRerun) == 0 {
+	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 {
 		return nil, fmt.Errorf("no mutations recorded; record each with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<test id>\"`", recipeID)
 	}
 	if len(results) == 0 {
-		return nil, &notRerunError{recipeID: recipeID, reasons: notRerun}
+		return nil, rerunErrors(recipeID, notRerun, stopped)
 	}
 	// Read again after the runs (trial problem #117): a falsifier recorded
 	// anew, given another patch or marked not mutable meanwhile keeps what
@@ -284,11 +306,27 @@ func executeMutateRerun(root, recipeID, setupFlag string, timeoutSec int, sink i
 	if len(notRerun) > 0 {
 		summary += fmt.Sprintf("; not rerun: %s", strings.Join(sortedReasonKeys(notRerun), ", "))
 	}
-	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
-	if len(notRerun) > 0 {
-		return results, &notRerunError{recipeID: recipeID, reasons: notRerun}
+	if len(stopped) > 0 {
+		summary += fmt.Sprintf("; stopped before the test, not recorded: %s", stoppedIDs(stopped))
 	}
-	return results, nil
+	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
+	return results, rerunErrors(recipeID, notRerun, stopped)
+}
+
+// rerunErrors is what a rerun could not record, or nil: patches that no
+// longer apply, and runs that stopped before their test.
+func rerunErrors(recipeID string, notRerun map[string]string, stopped []stoppedRun) error {
+	var errs []error
+	if len(notRerun) > 0 {
+		errs = append(errs, &notRerunError{recipeID: recipeID, reasons: notRerun})
+	}
+	if len(stopped) > 0 {
+		errs = append(errs, &stoppedRunsError{
+			runs: stopped, kept: "its previous mutation run", again: "bts falsifier mutate " + recipeID + " --rerun",
+			hint: "A copy holds only what git lists; if it lacks the project's environment, " + mutationSetupRemedy + ".",
+		})
+	}
+	return errors.Join(errs...)
 }
 
 // notRerunError names the mutations a rerun could not run, each with why.
@@ -422,27 +460,29 @@ func isTestPath(p string) bool { return engine.IsTestPath(p) }
 
 // runMutation copies the project with the recipe's probes/, applies the
 // patch to the copy, runs the setup and then the falsifier there, and
-// records the run. The project on disk is never touched.
-func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRel string, files []string, expect, setup string, timeoutSec int, sink io.Writer) (*state.MutationRun, error) {
+// records the run. The project on disk is never touched.  It returns the
+// falsifier's output too, for engine.CouldNotRun; a setup that failed in
+// the copy is a *copySetupError.
+func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRel string, files []string, expect, setup string, timeoutSec int, sink io.Writer) (*state.MutationRun, []byte, error) {
 	baseHash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this run records none)\n", herr)
 	}
 	dir, err := os.MkdirTemp("", "bts-mutate-*")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer os.RemoveAll(dir)
 	isolation, err := copyProjectTo(root, dir)
 	if err != nil {
-		return nil, fmt.Errorf("copy project: %w", err)
+		return nil, nil, fmt.Errorf("copy project: %w", err)
 	}
 	if err := copyRecipeProbes(root, dir, recipeID); err != nil {
-		return nil, fmt.Errorf("copy the recipe's probes: %w", err)
+		return nil, nil, fmt.Errorf("copy the recipe's probes: %w", err)
 	}
 	appliedWith, err := applyMutation(dir, patch)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if appliedWith != "" {
 		fmt.Fprintf(sink, "[bts] %s: the patch no longer applies with its full context, since lines near the mutation changed; placed with git apply %s\n", inv, appliedWith)
@@ -451,12 +491,12 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 	if setup != "" {
 		fmt.Fprintf(sink, "[bts] setup in the copy: %s\n", setup)
 		if err := runCopySetup(dir, setup, timeoutSec, sink); err != nil {
-			return nil, fmt.Errorf("%w; the falsifier was not run", err)
+			return nil, nil, fmt.Errorf("%w; the falsifier was not run", err)
 		}
 	}
 	run, err := runShellCommand(dir, falsifierCmd, timeoutSec, sink)
 	if err != nil {
-		return nil, fmt.Errorf("run %q: %w", falsifierCmd, err)
+		return nil, nil, fmt.Errorf("run %q: %w", falsifierCmd, err)
 	}
 	output.Write(run.Output)
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
@@ -485,7 +525,7 @@ func runMutation(root, recipeID, inv, falsifierCmd string, patch []byte, patchRe
 		BaseHash:          baseHash,
 		Isolation:         isolation,
 		RunAt:             time.Now().UTC().Format(time.RFC3339),
-	}, nil
+	}, output.Bytes(), nil
 }
 
 // applyMutation applies a mutation patch in dir, a copy of the project:
