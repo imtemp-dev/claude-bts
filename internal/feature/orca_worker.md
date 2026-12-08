@@ -37,8 +37,16 @@ bts feature context {{.Feature}} {{.Item}}                     # the confirmed i
 The recipe asks for three confirmations that normally come from the user.
 
 - **Intent.**  `recipe create` wrote the recipe's `intent.md` from the feature's confirmed intent and this item, and the feature's confirmation covers it: `bts recipe confirm <recipe> intent --by feature`.
-- **Scope.**  When `scope.md` is written, ask the coordinator with its In Scope and Out of Scope lists and end your turn.  When the answer reads "Scope confirmed within confirmation N: ...", record it with `bts recipe confirm <recipe> scope --by manager --answer "$(cat "$f")"`, the answer written to `$f` as § Messages shows.  Any other answer is a change to make: revise `scope.md` and ask again.
+- **Scope.**  When `scope.md` is written, ask the coordinator with its In Scope and Out of Scope lists and end your turn.  When the answer reads "Scope confirmed within confirmation N: ...", record it with `bts recipe confirm <recipe> scope --by manager --answer "$(cat "$f")"`, the answer written to `$f` as § Messages shows.  Any other answer from the coordinator is a change to make: revise `scope.md` and ask again.  Orca's notice is not an answer (§ Answers).
 - **Spec.**  Before implementation starts (`/bts-implement`, or a fix recipe's Step 7), ask the same way with the spec's parts and their files, each invariant with its owner and test, and the Known Uncertainties, a line each.  Record "Spec confirmed within confirmation N: ..." the same way, with `bts recipe confirm <recipe> spec --by manager --answer "$(cat "$f")"`.
+
+## Answers
+
+The coordinator's answer comes from `run:<id>` as `Re: Question`.  Orca sends a notice under the same subject when the coordinator ends or pauses its turn before replying, which it does to ask the user: its text says your coordinator stopped without answering, or that no one coordinates the Run, and to decide it yourself.  That notice is not the answer, and the answer still comes after it.
+
+- Never decide a confirmation or a decision on that notice: a scope or spec is confirmed in the coordinator's words, and a decision in the user's.  End your turn; Orca wakes you when the answer arrives.
+- Never report `worker_done` while a confirmation or a decision waits on its answer: a worker that has reported does not get it.
+- Any other question you decide yourself only where the recipe leaves it to you, and say what you chose in your report.
 
 ## Work the recipe
 
