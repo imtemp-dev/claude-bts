@@ -263,6 +263,9 @@ var recipeLogCmd = &cobra.Command{
 
 			var manifestType string
 			if output != "" {
+				if docType == "" {
+					docType = recipeFileDocType(output)
+				}
 				t, err := outputDocType(action, docType)
 				if err != nil {
 					return err
@@ -320,6 +323,11 @@ var recipeLogCmd = &cobra.Command{
 				// The type was checked before the changelog entry was written.
 				manifest.AddDocument(output, manifestType, deps)
 				if err := state.SaveManifest(root, recipeID, manifest); err != nil {
+					fmt.Fprintf(os.Stderr, "warning: save manifest: %v\n", err)
+				}
+			}
+			if action == "sync" {
+				if err := registerSyncDocuments(root, recipeID); err != nil {
 					fmt.Fprintf(os.Stderr, "warning: save manifest: %v\n", err)
 				}
 			}
@@ -1807,6 +1815,46 @@ func outputDocType(action, docType string) (string, error) {
 	}
 	return "", fmt.Errorf("action %q records no document, so it takes no --output; drop --output, or pass --doc-type with one of: %s",
 		action, strings.Join(sortedDocTypes(), ", "))
+}
+
+// recipeFileDocType is the manifest type a recipe file has whichever action
+// registers it, or "" when the action decides.  final.md is the recipe's
+// final document, and its pre-sync backup a draft: a build recipe that
+// registered final.md with `--action sync` recorded it as a deviation (bts
+// #43).
+func recipeFileDocType(output string) string {
+	switch filepath.ToSlash(filepath.Clean(output)) {
+	case "final.md":
+		return "final"
+	case "final.pre-sync.md":
+		return "draft"
+	}
+	return ""
+}
+
+// registerSyncDocuments registers, when they are on disk and not yet in
+// the manifest, the final.md a sync updated and the final.pre-sync.md
+// backup /bts-sync made of it.  A build recipe's flow never registered
+// final.md, and /bts-sync had the session add the backup to manifest.json
+// by hand (bts #43).
+func registerSyncDocuments(root, recipeID string) error {
+	dir := state.RecipeDir(root, recipeID)
+	manifest, _ := state.LoadManifest(root, recipeID)
+	changed := false
+	for _, name := range []string{"final.md", "final.pre-sync.md"} {
+		if _, ok := manifest.Documents[name]; ok {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
+			continue
+		}
+		manifest.AddDocument(name, recipeFileDocType(name), nil)
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	return state.SaveManifest(root, recipeID, manifest)
 }
 
 func sortedDocTypes() []string {

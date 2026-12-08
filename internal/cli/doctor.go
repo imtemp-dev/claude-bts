@@ -591,11 +591,20 @@ func checkManifestConsistency(recipeDir string, recipeID string, manifest *state
 		}
 	}
 
-	// Known files on disk but not in manifest
+	// Known files on disk but not in manifest, each with the action that
+	// registers it, as the skills log it.  The hint used to say
+	// `--action [type]`, and every action a session guessed for final.md
+	// recorded the wrong type (bts #43).
 	knownFiles := []string{
 		"scope.md", "final.md", "tasks.json", "test-results.json",
 		"deviation.md", "diagnosis.md", "fix-spec.md", "perspectives.md", "review.md",
 		"draft.md", "verification.md",
+	}
+	registerAction := map[string]string{
+		"scope.md": "research", "final.md": "finalize", "tasks.json": "implement",
+		"test-results.json": "test", "deviation.md": "sync", "diagnosis.md": "research",
+		"fix-spec.md": "draft", "perspectives.md": "research", "review.md": "review",
+		"draft.md": "draft", "verification.md": "verify",
 	}
 	for _, name := range knownFiles {
 		fullPath := filepath.Join(recipeDir, name)
@@ -609,7 +618,7 @@ func checkManifestConsistency(recipeDir string, recipeID string, manifest *state
 			if _, inManifest := manifest.Documents[name]; !inManifest {
 				issues = append(issues, doctorIssue{"warning", "manifest",
 					name + " — on disk but not in manifest",
-					fmt.Sprintf("bts recipe log %s --action [type] --output %s", recipeID, name)})
+					fmt.Sprintf("bts recipe log %s --action %s --output %s", recipeID, registerAction[name], name)})
 			}
 		}
 	}

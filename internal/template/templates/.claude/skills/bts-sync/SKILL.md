@@ -195,11 +195,13 @@ file.
 
 ## Step 6: Log and Validate
 
-1. Log sync action (includes manifest registration and pre-sync backup):
+1. Log the sync action:
    ```bash
    bts recipe log {id} --action sync --output deviation.md --based-on final.md --result "N matches, N deviations"
    ```
-   Also manually register `final.pre-sync.md` in manifest.json as type `"draft"`.
+   It registers `deviation.md`, and also `final.md` (type `final`) and the
+   Step 4 backup `final.pre-sync.md` (type `draft`) when they are not
+   registered yet.  Leave the manifest to bts.
 
 2. Validate schema:
    ```bash
