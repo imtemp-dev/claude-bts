@@ -3,24 +3,42 @@ package engine
 // HardGate is a deterministic enforcement point for a mandatory rule.
 // Each entry pairs a stable ID used in rule frontmatter (e.g., "{gate:
 // hard}" inline tags) with the source location that actually enforces it.
-// `bts validate --gates` cross-checks that every declared hard gate maps
-// to a real code path.
+//
+// Tests hold the registry to the code and to the rules, so the three
+// cannot drift apart again (issue #23):
+//   - TestGateRegistry_EnforcementResolves: every file and function an
+//     Enforcement names exists;
+//   - TestGateRegistry_MarkersMatchHandlers (internal/hook): the gates the
+//     stop hook's completion handlers check are exactly the entries that
+//     carry their marker;
+//   - TestRecipeProtocol_CompletionListsNameEveryGate: bts-recipe-protocol.md
+//     § Completion lists each of those gates under its marker.
 type HardGate struct {
-	ID          string // stable identifier cited in rule docs
-	Rule        string // rule source (file:rule-number)
-	Enforcement string // code location that enforces it
-	Summary     string // one-line explanation
+	ID          string   // stable identifier cited in rule docs
+	Markers     []string // completion markers the stop hook refuses while this gate fails; nil for a gate that guards a command or is advisory
+	Rule        string   // rule source (file:rule-number)
+	Enforcement string   // code location that enforces it
+	Summary     string   // one-line explanation
 }
 
+// The completion markers a gate can block, for HardGate.Markers.  A build
+// recipe's <bts>DONE</bts> goes to a handler of its own with gates of its
+// own, so it is a marker of its own here.
+const (
+	MarkerDone          = "DONE"           // <bts>DONE</bts>: internal/hook/stop.go:handleSpecDone
+	MarkerBuildDone     = "DONE build"     // <bts>DONE</bts> on a build recipe: internal/hook/stop_build.go:buildSpecGate
+	MarkerImplementDone = "IMPLEMENT DONE" // <bts>IMPLEMENT DONE</bts>: internal/hook/stop.go:handleImplementDone
+	MarkerFixDone       = "FIX DONE"       // <bts>FIX DONE</bts>: internal/hook/stop.go:handleFixDone
+)
+
 // HardGates is the authoritative registry of machine-enforced rules.
-// Adding a "{gate: hard}" tag in a rule document without registering it
-// here will fail `bts validate --gates` once that subcommand ships.
 var HardGates = []HardGate{
 	{
 		ID:          "verify_after_modification",
+		Markers:     []string{MarkerDone, MarkerFixDone},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 3",
-		Enforcement: "internal/hook/stop.go:handleSpecDone",
-		Summary:     "Block <bts>DONE</bts> unless verify-log last entry has critical=0 major=0 minor_resolvable=0",
+		Enforcement: "internal/hook/stop.go:handleSpecDone + internal/hook/stop.go:handleFixDone (via state.DirtyVerifiedDocs)",
+		Summary:     "Block <bts>DONE</bts> and <bts>FIX DONE</bts> while a verified document has changed since the revision its last verify round recorded",
 	},
 	{
 		ID:          "log_every_action",
@@ -36,12 +54,14 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "sync_check_before_final",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 8",
 		Enforcement: "internal/cli/sync_check.go (changelog append) + internal/hook/stop.go:handleSpecDone (pass-after-last-modification ordering gate, blueprint)",
 		Summary:     "Block <bts>DONE</bts> unless a passing sync-check changelog entry postdates the last draft/improve/comment-apply action",
 	},
 	{
 		ID:          "deferred_minors_declared",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-recipe-blueprint SKILL.md §Quality Rules 3b",
 		Enforcement: "internal/hook/stop.go:handleSpecDone (via engine.CheckKnownUncertainties)",
 		Summary:     "Block <bts>DONE</bts> when the last verify entry has minor_deferred>0 but the spec carries no ## Known Uncertainties (### U-NNN) entries",
@@ -54,6 +74,7 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "spec_before_code",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement-protocol.md §Execution Rules rule 1",
 		Enforcement: "internal/cli/recipe.go:checkPhasePreConditions(implement)",
 		Summary:     "Phase transition to implement warns if final.md missing; stop hook blocks IMPLEMENT DONE without tasks.json",
@@ -66,84 +87,112 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "test_after_implement",
+		Markers:     []string{MarkerImplementDone, MarkerFixDone},
 		Rule:        "bts-implement-protocol.md §Execution Rules rule 4",
-		Enforcement: "internal/hook/stop.go:handleImplementDone",
-		Summary:     "IMPLEMENT DONE blocked unless test-results.json exists with status=pass",
+		Enforcement: "internal/hook/stop.go:handleImplementDone + internal/hook/stop.go:handleFixDone",
+		Summary:     "IMPLEMENT and FIX DONE blocked unless test-results.json exists with status=pass",
 	},
 	{
 		ID:          "skeleton_builds",
+		Markers:     []string{MarkerBuildDone},
 		Rule:        "bts-recipe-build SKILL.md, Skeleton",
 		Enforcement: "internal/hook/stop_build.go:handleBuildSpecDone via engine.CheckSkeletonBuilds",
 		Summary:     "Build recipe DONE blocked unless the last `bts check build` passed on the current code hash",
 	},
 	{
 		ID:          "falsifiers_red",
+		Markers:     []string{MarkerBuildDone},
 		Rule:        "bts-recipe-build SKILL.md, Falsify",
-		Enforcement: "internal/hook/stop_build.go:handleBuildSpecDone via engine.CheckFalsifiersRed + engine.CheckCarriedGreen",
-		Summary:     "Build recipe DONE blocked unless every invariant domain.md introduces has a falsifier recorded failing on the current skeleton, and every [carried] one has its existing test recorded passing there",
+		Enforcement: "internal/hook/stop_build.go:buildSpecGate via engine.CheckFalsifiersRed",
+		Summary:     "Build recipe DONE blocked unless every invariant domain.md introduces has a falsifier recorded failing on the current skeleton",
+	},
+	{
+		ID:          "carried_green",
+		Markers:     []string{MarkerBuildDone},
+		Rule:        "bts-recipe-build SKILL.md, Falsify",
+		Enforcement: "internal/hook/stop_build.go:buildSpecGate via engine.CheckCarriedGreen",
+		Summary:     "Build recipe DONE blocked unless every [carried] invariant in domain.md has its existing test recorded passing on the current skeleton (trial problem #41)",
+	},
+	{
+		ID:          "scope_coverage",
+		Markers:     []string{MarkerBuildDone},
+		Rule:        "bts-recipe-build SKILL.md, Build spec § 6 Scope coverage",
+		Enforcement: "internal/hook/stop_build.go:buildSpecGate via engine.CheckScopeCoverage",
+		Summary:     "Build recipe DONE blocked unless every In Scope item of scope.md has a row in final.md saying what holds it, or which resolved decision changed it (trial problem #103)",
 	},
 	{
 		ID:          "build_review_clean",
+		Markers:     []string{MarkerBuildDone},
 		Rule:        "bts-recipe-build SKILL.md, One review",
 		Enforcement: "internal/hook/stop_build.go:buildReviewClean",
 		Summary:     "Build recipe DONE blocked unless final.md had a full verify pass, and either that pass has no critical or major and final.md is unchanged since, or every delta pass after it has no critical or major and the last one covers final.md as it is now",
 	},
 	{
 		ID:          "build_verify_clean",
+		Markers:     []string{MarkerBuildDone},
 		Rule:        "bts-recipe-build SKILL.md, Express mode",
 		Enforcement: "internal/hook/stop_build.go:buildVerifyClean (express build recipes, in place of build_review_clean)",
 		Summary:     "Express build recipe DONE blocked unless the mechanical `bts verify` of final.md, which the gate runs on final.md as it is now, finds no critical or major",
 	},
 	{
 		ID:          "falsifiers_green",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-recipe-build SKILL.md, Implement",
 		Enforcement: "internal/hook/stop_build.go:buildFalsifiersGreen (handleImplementDone, build recipes)",
 		Summary:     "IMPLEMENT DONE blocked for a build recipe unless every invariant's falsifier, [carried] ones included, passed on the current code hash",
 	},
 	{
 		ID:          "falsifiers_able_to_fail",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement SKILL.md, Step 5.2 Able to fail",
 		Enforcement: "internal/hook/stop_build.go:buildFalsifiersAbleToFail (handleImplementDone, build recipes)",
 		Summary:     "IMPLEMENT DONE blocked for a build recipe unless every invariant it introduces (not a [carried] one) has a falsifier that failed in its own test on a copy of the current code with the invariant's guard broken (bts falsifier mutate), or is recorded as not mutable",
 	},
 	{
 		ID:          "generated_current",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-wireframe SKILL.md, Step 4 (generate rows)",
 		Enforcement: "internal/hook/stop_build.go:generatedCurrent (handleImplementDone) via engine.CheckGeneratedCurrent",
 		Summary:     "IMPLEMENT DONE blocked, for any recipe whose wireframe has generate rows, unless the last `bts check generated` ran every row's generator with exit 0 on the current code hash and the generated files are unchanged since",
 	},
 	{
 		ID:          "interrogate_clean",
+		Markers:     []string{MarkerImplementDone, MarkerFixDone},
 		Rule:        "bts-implement SKILL.md, Step 5.4 Interrogate",
 		Enforcement: "internal/hook/stop_build.go:interrogateClean (handleImplementDone, handleFixDone)",
 		Summary:     "IMPLEMENT and FIX DONE blocked unless a verified interrogate run exists, every finding that failed again on a fresh copy is fixed on the current code or waived with the user's reason, and the code has not changed past the rescope rule (a new code file, or more than two code files whose code changed; comment-only changes and what a rebase brought in from upstream do not count) since the adversaries' copies without a scoped round on the change, until the recipe has held interrogate.max_rescope_rounds scoped rounds",
 	},
 	{
 		ID:          "app_proven",
+		Markers:     []string{MarkerImplementDone, MarkerFixDone},
 		Rule:        "bts-implement SKILL.md, Step 5.45 Drive the app",
 		Enforcement: "internal/hook/stop_build.go:appProven (handleImplementDone, handleFixDone)",
-		Summary:     "IMPLEMENT DONE blocked unless every planned user journey was driven through the real app on the current code with its evidence, or deferred with a reason and an owner, or the change is recorded as having no user-facing surface",
+		Summary:     "IMPLEMENT and FIX DONE blocked unless every planned user journey was driven through the real app on the current code with its evidence, or deferred with a reason and an owner, or the change is recorded as having no user-facing surface",
 	},
 	{
 		ID:          "tests_cover_current_code",
+		Markers:     []string{MarkerImplementDone, MarkerFixDone},
 		Rule:        "bts-implement-protocol.md §Execution Rules rule 4",
 		Enforcement: "internal/hook/stop.go:testsCoverCurrentCode (handleImplementDone, handleFixDone)",
 		Summary:     "IMPLEMENT and FIX DONE blocked when test-results.json records an impl_hash that the task files no longer match",
 	},
 	{
 		ID:          "sync_after_test",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement-protocol.md §Execution Rules rule 5",
 		Enforcement: "internal/hook/stop.go:handleImplementDone",
 		Summary:     "IMPLEMENT DONE blocked unless deviation.md exists",
 	},
 	{
 		ID:          "review_before_done",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement-protocol.md (implied by handleImplementDone)",
 		Enforcement: "internal/hook/stop.go:handleImplementDone",
 		Summary:     "IMPLEMENT DONE blocked unless review.md exists",
 	},
 	{
 		ID:          "review_criticals_proven",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-review SKILL.md Step 4.2",
 		Enforcement: "internal/cli/recipe.go (log --action review) + internal/hook/stop.go:reviewCriticalsProven",
 		Summary:     "Logging a review, and IMPLEMENT DONE, refused when a critical in review.md's <bts-review-findings> block lacks the run (or, for security, the scenario) that shows it",
@@ -162,8 +211,9 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "uncertainties_resolved",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement/SKILL.md §Step 5.7 + §Completion + bts-schema.md final.md: Known Uncertainties",
-		Enforcement: "internal/hook/stop.go:handleImplementDone; bts validate names a malformed line early (internal/engine/uncertainty_checker.go:CheckUncertaintyResolutions)",
+		Enforcement: "internal/hook/stop.go:uncertaintiesResolved (handleImplementDone); bts validate names a malformed line early (internal/engine/uncertainty_checker.go:CheckUncertaintyResolutions)",
 		Summary:     "IMPLEMENT DONE blocked unless every `## Known Uncertainties` entry carries Resolved [L4|L5]:/Diverged:/Still-unknown:",
 	},
 	{
@@ -180,14 +230,16 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "modify_scope_respected",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement/SKILL.md §Step 3 IMPLEMENT (Phase 14)",
 		Enforcement: "internal/hook/stop.go:handleImplementDone (via CheckModifyScope with projectRoot)",
 		Summary:     "IMPLEMENT DONE blocked when declared scope symbols do not exist in the target file",
 	},
 	{
 		ID:          "deviation_driver_required",
+		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-sync/SKILL.md §Step 5 (Phase 16)",
-		Enforcement: "internal/engine/deviation_checker.go:CheckDeviationSchema + stop.go",
+		Enforcement: "internal/engine/deviation_checker.go:CheckDeviationSchema + internal/hook/stop.go:handleImplementDone",
 		Summary:     "Every deviation.md row must carry a unique ID, at least one Driver from the vocabulary, and a Severity",
 	},
 	{
@@ -210,18 +262,21 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "verification_not_passed",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/hook/stop.go:handleSpecDone",
 		Summary:     "Block <bts>DONE</bts> while the spec document's last verify round still reports critical, major or resolvable-minor findings",
 	},
 	{
 		ID:          "convergence_budget",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Convergence",
 		Enforcement: "internal/engine/convergence.go:EvaluateConvergence + internal/cli/recipe.go:recipeLogCmd",
 		Summary:     "verify.max_iterations consecutive rounds without progress on (critical, major, minor_resolvable) marks the entry failed and stops the loop",
 	},
 	{
 		ID:          "full_pass_before_final",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/engine/completion_evidence.go:EvaluateCompletionEvidence + internal/hook/stop.go:handleSpecDone",
 		Summary:     "Block <bts>DONE</bts> when the spec's last verify entry is a scoped delta pass rather than a full-document pass",
@@ -234,20 +289,23 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "all_dimensions_before_final",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
-		Enforcement: "internal/engine/completion_evidence.go:qualifies + internal/cli/recipe.go:recipeLogCmd",
+		Enforcement: "internal/engine/completion_evidence.go:qualifyFailures + internal/cli/recipe.go:recipeLogCmd",
 		Summary:     "A clean triple counts toward completion only when the round ran verify and audit; a clean result from one instrument is not evidence the others agree",
 	},
 	{
 		ID:          "replicated_clean_pass",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/engine/completion_evidence.go:EvaluateCompletionEvidence + internal/hook/stop.go:handleSpecDone",
 		Summary:     "verify.confirm_passes consecutive qualifying clean rounds on the SAME recorded doc_hash are required before <bts>DONE</bts>; a single clean round is a sample, not a measurement",
 	},
 	{
 		ID:          "revision_recorded_before_final",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
-		Enforcement: "internal/engine/completion_evidence.go:qualifies + internal/cli/doctor.go",
+		Enforcement: "internal/engine/completion_evidence.go:qualifyFailures + internal/cli/doctor.go",
 		Summary:     "A verify round with no doc_hash cannot be replicated against, so completion blocks and `bts doctor` reports the gap instead of the gate falling open silently",
 	},
 	{
@@ -258,6 +316,7 @@ var HardGates = []HardGate{
 	},
 	{
 		ID:          "absence_is_not_closure",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Finding Identity",
 		Enforcement: "internal/state/findings.go:SyncFindings + internal/hook/stop.go:handleSpecDone",
 		Summary:     "A finding that stops being reported goes to `unreported`, blocks <bts>DONE</bts> while it stays there, and closes only after a second silent round on an anchor that has stopped producing findings — so a restated finding cannot fold into `fixed` and read as progress",
@@ -288,6 +347,7 @@ var InvariantGates = []HardGate{
 	},
 	{
 		ID:          "falsifier_assigned",
+		Markers:     []string{MarkerDone},
 		Rule:        "bts-level-criteria.md §Level 3 falsifiers_assigned",
 		Enforcement: "internal/engine/falsifier_checker.go:CheckFalsifierCoverage + internal/hook/stop.go:handleSpecDone",
 		Summary:     "Every invariant a spec declares must name the test, probe or observation that would prove it false; agreement about prose is not evidence that anything was executed",

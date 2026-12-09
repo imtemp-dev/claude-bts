@@ -570,25 +570,14 @@ func validateRecipeJSON(path string) []ValidationError {
 
 	// Validate type enum
 	if t, ok := raw["type"].(string); ok {
-		valid := map[string]bool{"analyze": true, "design": true, "blueprint": true, "build": true, "fix": true, "debug": true}
-		if !valid[t] {
+		if !RecipeTypes[t] {
 			errs = append(errs, ValidationError{File: "recipe.json", Field: "type", Message: fmt.Sprintf("invalid value '%s', must be analyze/design/blueprint/build/fix/debug", t)})
 		}
 	}
 
 	// Validate phase enum
 	if p, ok := raw["phase"].(string); ok {
-		valid := map[string]bool{
-			"discovery": true, "scoping": true,
-			"domain-model": true, "architect": true, "wireframe": true,
-			"research": true, "draft": true, "assess": true, "improve": true,
-			"verify": true, "debate": true, "simulate": true, "audit": true,
-			"skeleton": true, "falsify": true,
-			"finalize": true, "cancelled": true,
-			"implement": true, "test": true, "review": true, "sync": true, "status": true,
-			"complete": true,
-		}
-		if !valid[p] {
+		if !RecipePhases[p] {
 			errs = append(errs, ValidationError{File: "recipe.json", Field: "phase", Message: fmt.Sprintf("invalid value '%s', must be a valid phase", p)})
 		}
 	}
@@ -1049,6 +1038,25 @@ var ManifestDocTypes = map[string]bool{
 	"discover": true, "scope": true,
 	"final": true, "finalize": true,
 	"domain": true, "wireframe": true, "architect-decision": true,
+}
+
+// RecipeTypes are the recipe.json types `bts validate` accepts.  The
+// schema rule lists them for agents, and a test holds the two together.
+var RecipeTypes = map[string]bool{
+	"analyze": true, "design": true, "blueprint": true, "build": true, "fix": true, "debug": true,
+}
+
+// RecipePhases are the recipe.json phases `bts validate` accepts.  The
+// schema rule lists them for agents, and a test holds the two together.
+var RecipePhases = map[string]bool{
+	"discovery": true, "scoping": true,
+	"domain-model": true, "architect": true, "wireframe": true,
+	"research": true, "draft": true, "assess": true, "improve": true,
+	"verify": true, "debate": true, "simulate": true, "audit": true,
+	"skeleton": true, "falsify": true,
+	"finalize": true, "cancelled": true,
+	"implement": true, "test": true, "review": true, "sync": true, "status": true,
+	"complete": true,
 }
 
 // ChangelogActions are the actions changelog.jsonl accepts.

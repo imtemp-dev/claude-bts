@@ -81,9 +81,9 @@ Optional manifest fields (review-comment tracking):
 
 Required fields:
 - `id` (string): unique recipe identifier
-- `type` (string): "analyze", "design", "blueprint", "fix", or "debug"
+- `type` (string): "analyze", "design", "blueprint", "build", "fix", or "debug"
 - `topic` (string): what the recipe is about
-- `phase` (string): current phase — "discovery", "scoping", "research", "domain-model", "architect", "wireframe", "draft", "assess", "improve", "verify", "debate", "simulate", "audit", "finalize", "cancelled", "implement", "test", "review", "sync", "status", "complete"
+- `phase` (string): current phase — "discovery", "scoping", "research", "domain-model", "architect", "wireframe", "draft", "assess", "improve", "verify", "debate", "simulate", "audit", "skeleton", "falsify", "finalize", "cancelled", "implement", "test", "review", "sync", "status", "complete"
 - `iteration` (number): current verify iteration count
 - `level` (number): assessed document level 0.0-3.0
 - `started_at` (string): ISO 8601 timestamp
@@ -474,8 +474,9 @@ Only the CLI writes it; never edit it by hand.
 - `bts falsifier check {id}` reruns every falsifier and writes `green`;
   with `--red` it writes `red` again after the skeleton changed, except
   for a carried invariant, whose rerun is expected to pass and is written
-  as `green`.  `falsifiers_red` wants introduced invariants red and carried
-  ones green on the skeleton; `falsifiers_green` wants every one green;
+  as `green`.  `falsifiers_red` wants introduced invariants red and
+  `carried_green` wants carried ones green on the skeleton;
+  `falsifiers_green` wants every one green;
   `falsifiers_able_to_fail` asks a mutation of introduced ones only.
   A rerun that stopped before its test (a missing dependency, or a failure
   whose output lacks the mutation's `expect` test id) writes nothing and

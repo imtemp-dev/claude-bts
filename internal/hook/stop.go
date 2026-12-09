@@ -831,20 +831,10 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 	// Deviations and not-implemented items become follow-up work,
 	// not blockers for the current recipe's completion.
 
-	// 5. Known Uncertainties gate (Phase 8.2): every entry in final.md's
-	// "## Known Uncertainties" section must carry Resolved:/Diverged:/
-	// Still-unknown:. The skill promises this at Step 5.7; the hook
-	// now enforces it.
+	// 5. Known Uncertainties gate (Phase 8.2).
 	finalPath := filepath.Join(state.RecipeDir(root, recipe.ID), "final.md")
-	if _, unresolved, err := engine.CheckKnownUncertainties(finalPath); err == nil && len(unresolved) > 0 {
-		ids := make([]string, 0, len(unresolved))
-		for _, u := range unresolved {
-			ids = append(ids, u.ID)
-		}
-		return blockOutput(fmt.Sprintf(
-			"Known Uncertainties unresolved (%d entr(y|ies): %s). Re-run Step 5.7 of %s to classify each as Resolved [L4]: (a test or command confirmed it; [L5] if the app was driven), Diverged: or Still-unknown:. A reasoned or unlevelled Resolved does not count.",
-			len(unresolved), strings.Join(ids, ", "), implCmd,
-		)), nil
+	if out := uncertaintiesResolved(finalPath, implCmd); out != nil {
+		return out, nil
 	}
 
 	// 5b. Deviation schema gate (Phase 16): every row in deviation.md
@@ -945,6 +935,25 @@ func testsCoverCurrentCode(root, recipeID string, tr *state.TestResults) *HookOu
 			"recipe without one, any project file outside .bts/, .claude/ and .verify/) after "+
 			"the last `bts test run` recorded its result. Re-run the tests on the code "+
 			"as it is now:\n  %s\nthen complete again.", rerun))
+}
+
+// uncertaintiesResolved is gate uncertainties_resolved: every entry in
+// final.md's "## Known Uncertainties" section carries Resolved:, Diverged:
+// or Still-unknown:.  The skill promises this at Step 5.7; the hook
+// enforces it.  A spec that cannot be read passes, like the other gates.
+func uncertaintiesResolved(finalPath, implCmd string) *HookOutput {
+	_, unresolved, err := engine.CheckKnownUncertainties(finalPath)
+	if err != nil || len(unresolved) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(unresolved))
+	for _, u := range unresolved {
+		ids = append(ids, u.ID)
+	}
+	return blockOutput(fmt.Sprintf(
+		"Known Uncertainties unresolved (%d entr(y|ies): %s). Re-run Step 5.7 of %s to classify each as Resolved [L4]: (a test or command confirmed it; [L5] if the app was driven), Diverged: or Still-unknown:. A reasoned or unlevelled Resolved does not count.",
+		len(unresolved), strings.Join(ids, ", "), implCmd,
+	))
 }
 
 // reviewCriticalsProven is gate review_criticals_proven: every critical in
