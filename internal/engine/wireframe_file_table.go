@@ -235,10 +235,12 @@ func ParseWireframeGenerateRows(content string) []GenerateRow {
 
 // fileStructureRow is one data row of the File Structure table: the path
 // and the lower-cased action with their decoration stripped, the scope a
-// modify row names after its action, and every cell as written.
+// modify row names after its action, the Depends On cell as written ("" in
+// a table without that column), and every cell as written.
 type fileStructureRow struct {
 	Path, Action string
 	Scope        []string
+	DependsOn    string
 	Cells        []string
 }
 
@@ -280,7 +282,7 @@ func fileStructureRows(content string) []fileStructureRow {
 	}
 
 	var header []string
-	var fileCol, actionCol int
+	var fileCol, actionCol, dependsCol int
 	var out []fileStructureRow
 	for _, line := range strings.Split(section, "\n") {
 		cells := splitTableRow(line)
@@ -291,6 +293,7 @@ func fileStructureRows(content string) []fileStructureRow {
 			header = cells
 			fileCol = columnIndex(header, "file", "path", "파일")
 			actionCol = columnIndex(header, "action", "동작", "액션")
+			dependsCol = columnIndex(header, "depends on", "dependencies", "의존", "의존성")
 			if fileCol < 0 || actionCol < 0 {
 				// Not the table we are looking for; keep scanning in case
 				// the section opens with an unrelated one.
@@ -305,12 +308,16 @@ func fileStructureRows(content string) []fileStructureRow {
 			continue
 		}
 		action, scope := splitActionCell(cleanCell(cells[actionCol]))
-		out = append(out, fileStructureRow{
+		row := fileStructureRow{
 			Path:   cleanCell(cells[fileCol]),
 			Action: action,
 			Scope:  scope,
 			Cells:  cells,
-		})
+		}
+		if dependsCol >= 0 && dependsCol < len(cells) {
+			row.DependsOn = cells[dependsCol]
+		}
+		out = append(out, row)
 	}
 	return out
 }

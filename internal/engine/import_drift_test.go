@@ -165,6 +165,39 @@ func TestImportDrift_TsconfigPathsAlias(t *testing.T) {
 		[]string{"@/unlisted/x", "src/unlisted/x"}, []string{"@/features/list"})
 }
 
+// #70: a path the File Structure table names in a Depends On cell is a
+// neighbour, though no diagram node names it.
+func TestImportDrift_DependsOnCountsAsNeighbour(t *testing.T) {
+	wf := driftWireframe([]string{"src/app/screen.tsx"},
+		[3]string{"src/app/screen.tsx", "create", "src/shared/types.ts"})
+	root, recipeDir := driftProject(t, wf, map[string]string{
+		"src/shared/types.ts": "export type T = number;\n",
+		"src/app/screen.tsx":  "import type { T } from '../shared/types.ts';\nexport const n: T = 1;\n",
+	})
+	wantDrift(t, driftCheck(root, recipeDir, "src/app/screen.tsx", "create"), nil, nil)
+}
+
+// #70 (2026-12-09): a session listed its `@/` imports in Depends On, as
+// the code spells them, and they were still reported.  An alias, a
+// directory and a File cell each name a neighbour; an import the table
+// does not name is still reported.
+func TestImportDrift_AliasNamedInFileStructure(t *testing.T) {
+	wf := driftWireframe([]string{"app/screen.tsx"},
+		[3]string{"app/screen.tsx", "modify", "`@/features/list`, `@/lib/` (helpers)"},
+		[3]string{"hooks/useDrill.ts", "create", "—"})
+	root, recipeDir := driftProject(t, wf, map[string]string{
+		"tsconfig.json":     `{"compilerOptions":{"paths":{"@/*":["./*"]}}}`,
+		"features/list.ts":  "export const list = [];\n",
+		"lib/util.ts":       "export const u = 1;\n",
+		"hooks/useDrill.ts": "export const useDrill = () => 1;\n",
+		"other/x.ts":        "export const x = 1;\n",
+		"app/screen.tsx": "import { list } from '@/features/list';\nimport { u } from '@/lib/util';\n" +
+			"import { useDrill } from '@/hooks/useDrill';\nimport { x } from '@/other/x';\n",
+	})
+	wantDrift(t, driftCheck(root, recipeDir, "app/screen.tsx", "create"),
+		[]string{"@/other/x"}, []string{"@/features/list", "@/lib/util", "@/hooks/useDrill"})
+}
+
 // #41: a modify task is judged on the imports it added since the file's
 // committed version, not on the ones the file already had (here one into
 // a directory the wireframe does not name).
@@ -274,4 +307,16 @@ func TestImportDrift_PythonProjectImportsJudged(t *testing.T) {
 	})
 	wantDrift(t, driftCheck(root, recipeDir, "pyapp/pkg/main.py", "create"),
 		[]string{"..other.mod", "pyapp.elsewhere.mod"}, []string{"os.path", ".helper"})
+}
+
+// #70: the finding says where neighbours are read from, and what the
+// import resolved to.
+func TestImportDrift_MessageNamesNeighbourSources(t *testing.T) {
+	wf := driftWireframe([]string{"src/a/x.ts"})
+	root, recipeDir := driftProject(t, wf, map[string]string{
+		"src/b/y.ts": "export const y = 1;\n",
+		"src/a/x.ts": "import { y } from '../b/y';\nexport const x = y;\n",
+	})
+	wantDrift(t, driftCheck(root, recipeDir, "src/a/x.ts", "create"),
+		[]string{"../b/y", "src/b/y", "component diagram", "File Structure", "Depends On"}, nil)
 }

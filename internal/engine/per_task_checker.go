@@ -20,8 +20,9 @@ import (
 // caller decides whether a critical finding should flip the task back
 // to blocked):
 //
-//  1. Import delta — does the file's import set stay within the
-//     component boundaries declared by wireframe.md?
+//  1. Import delta — do the project imports the task added name only
+//     modules wireframe.md names (its node labels, or its File Structure
+//     table's File and Depends On cells)?
 //  2. Symbol presence — for create tasks, every symbol named in final.md
 //     must exist in the file; for modify tasks, every ModifyScope symbol
 //     must still be present (did we accidentally delete one?), and a
@@ -149,7 +150,9 @@ func checkImportDelta(task *state.Task, projectRoot, filePath, recipeDir string)
 		TaskID:   task.ID,
 		Category: "import_drift",
 		Severity: "major",
-		Detail:   "Task " + task.ID + " imports module(s) that wireframe.md does not name: " + strings.Join(drifts, ", ") + ". Either update the wireframe or remove the import.",
+		Detail: "Task " + task.ID + " adds imports that wireframe.md does not name: " + strings.Join(drifts, ", ") +
+			". Neighbours are read from the component diagram's node labels and the File Structure table's File and Depends On cells: " +
+			"name the path there, or remove the import.",
 	}
 }
 
@@ -250,9 +253,11 @@ func cleanNamedPath(tok string) (p string, isDirPath bool) {
 //     from a layer root (`context/a.ts`) authorizes the repository path
 //     (`infra/app/context/a`);
 //   - m itself is a named module, or ends with one on a "/" boundary;
-//   - m, or its own directory, has a bare name the wireframe uses.
+//   - m, or its own directory, has a bare name the wireframe uses;
+//   - the import as written is named: a wireframe may list an alias
+//     (`@/features/list`) as the code spells it.
 func (n wireframeNeighbours) allow(importerDir string, m resolvedImport) bool {
-	if m.dir == importerDir {
+	if m.dir == importerDir || n.specNamed(m.spec) {
 		return true
 	}
 	dir, target := strings.ToLower(m.dir), strings.ToLower(m.target)
@@ -262,6 +267,55 @@ func (n wireframeNeighbours) allow(importerDir string, m resolvedImport) bool {
 		}
 	}
 	return pathNamed(target, n.files) || n.names[path.Base(dir)] || n.names[path.Base(target)]
+}
+
+// specNamed reports whether a non-relative import, as written, is a named
+// module or sits under a named directory, compared whole.
+func (n wireframeNeighbours) specNamed(spec string) bool {
+	if isRelativeSpec(spec) {
+		return false
+	}
+	s := codeExtRe.ReplaceAllString(strings.ToLower(spec), "")
+	if n.files[s] {
+		return true
+	}
+	for d := path.Dir(s); d != "." && d != "/"; d = path.Dir(d) {
+		if n.dirs[d] {
+			return true
+		}
+	}
+	return false
+}
+
+// addDependsOn records an entry of a File Structure row's Depends On cell:
+// a path is that module and a path ending in a slash is a directory.  A
+// bare file name (`types.go`) is skipped: it names another row of the
+// table, whose File cell already names its directory.
+func (n wireframeNeighbours) addDependsOn(entry string) {
+	p, isDirPath := cleanNamedPath(entry)
+	if p == "" {
+		return
+	}
+	p = strings.ToLower(p)
+	switch {
+	case isDirPath:
+		n.dirs[p] = true
+	case strings.Contains(p, "/"):
+		n.files[codeExtRe.ReplaceAllString(p, "")] = true
+	}
+}
+
+// namedWords are the words of a label or a cell before a parenthesised
+// note, at whitespace and line breaks.
+func namedWords(text string) []string {
+	var out []string
+	for _, w := range strings.Fields(labelBreakRe.ReplaceAllString(text, " ")) {
+		if strings.HasPrefix(w, "(") {
+			break
+		}
+		out = append(out, w)
+	}
+	return out
 }
 
 // pathNamed reports whether p is in named, or ends with a member on a
@@ -299,11 +353,12 @@ var wireframeSubgraphTitleRe = regexp.MustCompile(`(?m)^\s*subgraph\s+"([^"\n]+)
 // labelBreakRe is a line break inside a label: a literal \n, or HTML.
 var labelBreakRe = regexp.MustCompile(`\\n|(?i)<br\s*/?>`)
 
-// wireframeNeighboursOf collects what the wireframe's node labels and
-// subgraph titles name.  A label is the skill's
-// `src/auth/oauth.ts\n(authenticates users)`: each word before the
-// parenthesised responsibility is read, so a label that starts with a
-// layer name (`agent_server tools/x.py`) still names its path.
+// wireframeNeighboursOf collects what the wireframe names: its node labels
+// and subgraph titles, and its File Structure table's File and Depends On
+// cells (#70: listing an import there used to change nothing).  A label
+// is the skill's `src/auth/oauth.ts\n(authenticates users)`: each word
+// before the parenthesised responsibility is read, so a label that starts
+// with a layer name (`agent_server tools/x.py`) still names its path.
 func wireframeNeighboursOf(wireframe string) wireframeNeighbours {
 	n := newWireframeNeighbours()
 	var labels []string
@@ -312,11 +367,16 @@ func wireframeNeighboursOf(wireframe string) wireframeNeighbours {
 			labels = append(labels, m[1])
 		}
 	}
-	for _, label := range labels {
-		for _, tok := range strings.Fields(labelBreakRe.ReplaceAllString(label, " ")) {
-			if strings.HasPrefix(tok, "(") {
-				break
+	for _, r := range fileStructureRows(wireframe) {
+		labels = append(labels, r.Path)
+		for _, entry := range strings.FieldsFunc(r.DependsOn, func(c rune) bool { return c == ',' || c == ';' }) {
+			if words := namedWords(entry); len(words) > 0 {
+				n.addDependsOn(words[0])
 			}
+		}
+	}
+	for _, label := range labels {
+		for _, tok := range namedWords(label) {
 			n.addNamed(tok)
 		}
 	}

@@ -485,7 +485,7 @@ func dropComment(data []byte, i int) int {
 		return j - i
 	case '*':
 		j := i + 2
-		for j+1 < len(data) && !(data[j] == '*' && data[j+1] == '/') {
+		for j+1 < len(data) && (data[j] != '*' || data[j+1] != '/') {
 			j++
 		}
 		return min(j+2, len(data)) - i

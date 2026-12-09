@@ -32,8 +32,13 @@ var checkTaskCmd = &cobra.Command{
 	Long: `bts check task --recipe {id} --task {task-id}
 
 Runs the deterministic per-task checks defined in Phase 10:
-  - import_drift:    file imports modules not listed as neighbors in
-                     wireframe.md's component diagram
+  - import_drift:    the file adds imports (compared with git HEAD) of
+                     project modules wireframe.md does not name in its
+                     diagram node labels or its File Structure table's
+                     File and Depends On cells; each import is resolved
+                     against the importing file, tsconfig paths, go.mod
+                     and the project's Python packages, and the standard
+                     library and packages are never judged
   - symbol_missing:  a modify_scope symbol is no longer in the file
                      (a -name entry, which the task removes, and
                      __doc__, the module docstring, are not looked for)
