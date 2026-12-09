@@ -36,7 +36,7 @@ func setupPerTask(t *testing.T, wireframe, domain, sourceFile, sourceBody string
 // Import inside wireframe's allowed neighbors → no findings.
 func TestCheckTaskStructure_AllowedImport(t *testing.T) {
 	wireframe := "```mermaid\nflowchart TD\n    A[\"src/auth/oauth.ts\\n(authenticates)\"]\n    B[\"src/types/user.ts\\n(definitions)\"]\n```\n"
-	source := `import { User } from "src/types/user";
+	source := `import { User } from "../types/user";
 export function validate() {}
 `
 	root, recipeDir := setupPerTask(t, wireframe, "", "src/auth/oauth.ts", source)
@@ -52,7 +52,9 @@ export function validate() {}
 // Import NOT in wireframe allowed set → import_drift major.
 func TestCheckTaskStructure_ImportDrift(t *testing.T) {
 	wireframe := "```mermaid\nflowchart TD\n    A[\"src/auth/oauth.ts\\n(authenticates)\"]\n```\n"
-	source := `import { Thing } from "src/unauthorized/module";
+	// Relative: with no tsconfig `baseUrl` or `paths`, a bare
+	// `src/unauthorized/module` is a package specifier, never judged.
+	source := `import { Thing } from "../unauthorized/module";
 export function x() {}
 `
 	root, recipeDir := setupPerTask(t, wireframe, "", "src/auth/oauth.ts", source)
