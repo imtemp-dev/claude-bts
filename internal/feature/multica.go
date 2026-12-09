@@ -214,7 +214,7 @@ type Action struct {
 // unmerged dependency, stacked, when that dependency has a draft pull
 // request and the stack stays within the feature's StackLimit; otherwise it
 // waits, and wait says why.  A dependency that merged into some other branch
-// waits too.
+// waits too.  The rule is stackRule, which Delivery states to the user.
 func chooseBase(dir string, f *Feature, p PlanItem, s *Status) (base, baseItem, wait string) {
 	var unmerged []string
 	for _, d := range p.DependsOn {
@@ -229,26 +229,25 @@ func chooseBase(dir string, f *Feature, p PlanItem, s *Status) (base, baseItem, 
 		}
 		unmerged = append(unmerged, d)
 	}
-	switch len(unmerged) {
-	case 0:
+	var pr *PRRecord
+	ready := func(d string) string {
+		it := f.Item(d)
+		if it == nil {
+			return d + " is not in the plan"
+		}
+		if pr, _ = itemPR(dir, it); pr == nil {
+			return d + " has no draft pull request yet"
+		}
+		return ""
+	}
+	on, wait := stackRule(unmerged, ready, func(d string) int { return stackDepth(f, d) }, f.StackLimit())
+	switch {
+	case wait != "":
+		return "", "", wait
+	case on == "":
 		return f.BaseBranch, "", ""
-	case 1:
-	default:
-		return "", "", fmt.Sprintf("%s have not merged; an item stacks on one unmerged item at most", strings.Join(unmerged, ", "))
 	}
-	d := unmerged[0]
-	it := f.Item(d)
-	if it == nil {
-		return "", "", d + " is not in the plan"
-	}
-	pr, _ := itemPR(dir, it)
-	if pr == nil {
-		return "", "", d + " has no draft pull request yet"
-	}
-	if limit, depth := f.StackLimit(), stackDepth(f, d)+1; depth > limit {
-		return "", "", fmt.Sprintf("stacking on %s would make %d unmerged levels (at most %d); waits for a merge", d, depth, limit)
-	}
-	return pr.Branch, d, ""
+	return pr.Branch, on, ""
 }
 
 // finishSetup does a sub-issue's pending setup steps in order, dropping each

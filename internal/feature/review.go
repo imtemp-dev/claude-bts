@@ -24,7 +24,18 @@ func ReviewSubject(root, dir string) (review.Subject, error) {
 		b, err := json.Marshal(cur.Plan())
 		return string(b), err
 	}
-	return review.FeatureSubject(root, dir, f.ID, plan), nil
+	sub := review.FeatureSubject(root, dir, f.ID, plan)
+	sub.Delivery = func() ([]string, error) {
+		cur, err := Load(dir)
+		if err != nil {
+			return nil, err
+		}
+		if d := Delivery(cur); d != nil {
+			return d.Lines, nil
+		}
+		return nil, nil
+	}
+	return sub, nil
 }
 
 // NeedsConfirmation reports whether the feature's intent, contracts and

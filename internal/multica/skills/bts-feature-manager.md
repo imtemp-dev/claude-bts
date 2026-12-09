@@ -45,7 +45,7 @@ Read `.multica/daemon_task_context.json` in your working directory:
 
    Express is a mode of the build recipe only.  When you show the plan, say which items are express and why; the user's confirmation covers the choice.
 
-4. Show the user the intent, the contracts and the plan (items, stages, dependencies).  When they confirm, record their words exactly:
+4. Show the user the intent, the contracts and the plan (items, stages, dependencies), and the Delivery block of `bts feature status <feature>` as bts prints it, never in your own words: it says what confirming commits to (the draft pull requests, where each starts or what it waits for, and the merge order).  When they confirm, record their words exactly:
 
    ```bash
    bts feature confirm <feature> --answer "<the user's words>"

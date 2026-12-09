@@ -119,7 +119,7 @@ For a small change, express keeps what makes a build trustworthy — confirmed i
 
 ## Features
 
-A change too large for one recipe becomes a **feature**: a plan of items you confirm once, each worked as its own recipe in its own worktree, with its own draft pull request stacked on the item it depends on. `bts feature` keeps the plan, the confirmed intent and contracts, and each item's attempts in a store outside the worktrees (`~/.bts/features/`, or `$BTS_FEATURE_STORE`). `bts multica setup` connects features to a Multica board, where a manager agent dispatches ready items to worker agents.
+A change too large for one recipe becomes a **feature**: a plan of items you confirm once, each worked as its own recipe in its own worktree, with its own draft pull request stacked on the item it depends on. Before you confirm, `bts feature status` states the plan's delivery shape: the draft pull requests, where each starts or what it waits for, and the merge order. `bts feature` keeps the plan, the confirmed intent and contracts, and each item's attempts in a store outside the worktrees (`~/.bts/features/`, or `$BTS_FEATURE_STORE`). `bts multica setup` connects features to a Multica board, where a manager agent dispatches ready items to worker agents.
 
 ## Pages
 

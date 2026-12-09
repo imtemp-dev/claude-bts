@@ -279,6 +279,12 @@ worker, and each worker that reported before its answer reached it.  With
 			}
 		}
 		fmt.Println("  (* not in the latest confirmation)")
+		// What the plan delivers, as the user confirms it (bts #40).
+		if d := s.Delivery; d != nil {
+			for _, l := range d.Lines {
+				fmt.Println("  " + l)
+			}
+		}
 		// A feature on Orca: this session's hold on its run, the run's mail
 		// and workers, read live and read-only (#36).
 		if v := feature.ReadOrcaRun(f, cwd); v != nil {
@@ -388,6 +394,16 @@ no new confirmation, and the next dispatch uses it.  With no depth it prints the
 			return err
 		}
 		fmt.Fprintf(os.Stderr, "[bts] %s: stacks may go %d unmerged levels deep (default %d)\n", args[0], n, feature.DefaultMaxStack)
+		// A confirmed plan's delivery shape changes without a new
+		// confirmation: say what it is now (bts #40).
+		if f, err := feature.Load(dir); err == nil && len(f.Confirmations) > 0 {
+			if d := feature.Delivery(f); d != nil {
+				fmt.Fprintln(os.Stderr, "[bts] the confirmed plan now delivers:")
+				for _, l := range d.Lines {
+					fmt.Fprintln(os.Stderr, "  "+l)
+				}
+			}
+		}
 		return nil
 	},
 }
