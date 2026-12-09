@@ -59,32 +59,49 @@ func ExtractImportGraph(files []string) (ImportGraph, error) {
 }
 
 func extractFileImports(path string) ([]string, error) {
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".go":
-		return extractGoImports(path)
-	case ".ts", ".tsx", ".mts", ".cts":
-		return extractTSImports(path)
-	case ".js", ".mjs", ".cjs", ".jsx":
-		return extractTSImports(path) // same regex family works
-	case ".py":
-		return extractPyImports(path)
-	default:
+	if !importLanguage(path) {
 		// Unknown language — return an empty list rather than failing,
 		// so the graph still records the file as present.
 		return nil, nil
 	}
-}
-
-func extractGoImports(path string) ([]string, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	defer f.Close()
+	return sourceImports(path, string(data))
+}
 
+// importLanguage reports whether the extractors read path's language.
+func importLanguage(path string) bool {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".go", ".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", ".py":
+		return true
+	}
+	return false
+}
+
+// sourceImports parses the imports of content, the source of a file
+// named path (whose extension picks the language).  It also reads a
+// file's committed version, which is not on disk.
+func sourceImports(path, content string) ([]string, error) {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".go":
+		return extractGoImports(content)
+	case ".ts", ".tsx", ".mts", ".cts":
+		return extractTSImports(content), nil
+	case ".js", ".mjs", ".cjs", ".jsx":
+		return extractTSImports(content), nil // same regex family works
+	case ".py":
+		return extractPyImports(content), nil
+	default:
+		return nil, nil
+	}
+}
+
+func extractGoImports(content string) ([]string, error) {
 	seen := map[string]bool{}
 	var out []string
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(strings.NewReader(content))
 	scanner.Buffer(make([]byte, 1024*1024), 1024*1024)
 
 	inBlock := false
@@ -111,13 +128,7 @@ func extractGoImports(path string) ([]string, error) {
 	return out, scanner.Err()
 }
 
-func extractTSImports(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	content := string(data)
-
+func extractTSImports(content string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range tsImportRe.FindAllStringSubmatch(content, -1) {
@@ -135,16 +146,10 @@ func extractTSImports(path string) ([]string, error) {
 			addImport(&out, seen, m[1])
 		}
 	}
-	return out, nil
+	return out
 }
 
-func extractPyImports(path string) ([]string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	content := string(data)
-
+func extractPyImports(content string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, m := range pyImportRe.FindAllStringSubmatch(content, -1) {
@@ -157,7 +162,7 @@ func extractPyImports(path string) ([]string, error) {
 			addImport(&out, seen, m[1])
 		}
 	}
-	return out, nil
+	return out
 }
 
 func addImport(out *[]string, seen map[string]bool, spec string) {

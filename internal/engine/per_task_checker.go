@@ -74,7 +74,7 @@ func CheckTaskStructure(projectRoot, recipeDir string, task *state.Task) []state
 	return findings
 }
 
-// checkImportDelta compares the task file's imports with the paths the
+// checkImportDelta compares the imports the task added with the paths the
 // wireframe names, and reports each project import whose module the
 // wireframe does not name as import_drift (major).
 //
@@ -83,10 +83,18 @@ func CheckTaskStructure(projectRoot, recipeDir string, task *state.Task) []state
 // import that does not resolve into the project (the standard library, a
 // package) is never judged.
 //
+// Only what the change added is judged (#41): the imports of the file as
+// committed at HEAD, before the recipe's change, are not, since a
+// wireframe describes the change and not every module the file already
+// used.  A file HEAD does not have is new, and all its imports count; a
+// modify task whose committed version git cannot read is not judged.  A
+// test file is not judged either: it imports the code under test and its
+// set-up helpers, which are no part of the design.
+//
 // When recipeDir or wireframe.md is missing, returns nil. This is a
 // best-effort check; absent upstream artifacts fall back silently.
 func checkImportDelta(task *state.Task, projectRoot, filePath, recipeDir string) *state.StructureFinding {
-	if recipeDir == "" {
+	if recipeDir == "" || IsTestPath(task.File) {
 		return nil
 	}
 	wireframePath := filepath.Join(recipeDir, "wireframe.md")
@@ -111,10 +119,24 @@ func checkImportDelta(task *state.Task, projectRoot, filePath, recipeDir string)
 
 	resolver := newImportResolver(projectRoot)
 	importer := projectRelPath(resolver.root, task.File)
+	before := map[string]bool{}
+	switch pre, state := readHeadFile(projectRoot, task.File); state {
+	case headPresent:
+		preImports, _ := sourceImports(task.File, pre)
+		for _, imp := range preImports {
+			if m, ok := resolver.resolve(importer, imp); ok {
+				before[m.target] = true
+			}
+		}
+	case headUnknown:
+		if task.Action == "modify" {
+			return nil
+		}
+	}
 	var drifts []string
 	for _, imp := range imports {
 		m, ok := resolver.resolve(importer, imp)
-		if !ok || neighbours.allow(path.Dir(importer), m) {
+		if !ok || before[m.target] || neighbours.allow(path.Dir(importer), m) {
 			continue
 		}
 		drifts = append(drifts, m.spec+" (resolves to "+m.target+")")

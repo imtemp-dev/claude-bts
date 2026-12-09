@@ -566,17 +566,44 @@ func fileScope(recipeDir string, task *state.Task) []string {
 // recipe's change, since a recipe's work stays uncommitted until it is
 // reviewed. ok=false outside git or for a file HEAD does not have.
 func headFile(root, rel string) (string, bool) {
+	s, state := readHeadFile(root, rel)
+	return s, state == headPresent
+}
+
+// headState is what git says of a file at HEAD.
+type headState int
+
+const (
+	headUnknown headState = iota // outside git, or git could not tell
+	headAbsent                   // HEAD has no such file, or there is no commit yet
+	headPresent
+)
+
+// readHeadFile reads the file as committed at HEAD.  The path is given as
+// `HEAD:./path`, which git reads from root: as `HEAD:path` it is read from
+// the repository's top level, so in a project rooted in a subdirectory of
+// its repository every file read as absent.
+func readHeadFile(root, rel string) (string, headState) {
+	if root == "" {
+		return "", headUnknown
+	}
 	rel = filepath.ToSlash(filepath.Clean(rel))
 	if filepath.IsAbs(rel) {
 		r, err := filepath.Rel(root, rel)
 		if err != nil || strings.HasPrefix(r, "..") {
-			return "", false
+			return "", headUnknown
 		}
 		rel = filepath.ToSlash(r)
 	}
-	out, err := exec.Command("git", "-C", root, "show", "HEAD:"+rel).Output()
-	if err != nil {
-		return "", false
+	out, err := exec.Command("git", "-C", root, "show", "HEAD:./"+rel).Output()
+	if err == nil {
+		return string(out), headPresent
 	}
-	return string(out), true
+	if exec.Command("git", "-C", root, "rev-parse", "--verify", "-q", "HEAD^{commit}").Run() == nil {
+		return "", headAbsent
+	}
+	if exec.Command("git", "-C", root, "rev-parse", "--git-dir").Run() == nil {
+		return "", headAbsent // a repository with no commit yet
+	}
+	return "", headUnknown
 }

@@ -165,6 +165,69 @@ func TestImportDrift_TsconfigPathsAlias(t *testing.T) {
 		[]string{"@/unlisted/x", "src/unlisted/x"}, []string{"@/features/list"})
 }
 
+// #41: a modify task is judged on the imports it added since the file's
+// committed version, not on the ones the file already had (here one into
+// a directory the wireframe does not name).
+func TestImportDrift_ModifyTaskJudgesOnlyAddedImports(t *testing.T) {
+	const before = "import { filters } from '../shared/metric-filters';\nexport function keep() { return filters; }\n"
+	root, recipeDir := scopeRepo(t, "src/lib/old.ts", before)
+	wf := driftWireframe([]string{"src/lib/old.ts"})
+	if err := os.WriteFile(filepath.Join(recipeDir, "wireframe.md"), []byte(wf), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	writeScopeFile(t, root, "src/lib/old.ts", strings.Replace(before, "return filters;", "return filters + 1;", 1))
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.ts", "modify"), nil, nil)
+
+	writeScopeFile(t, root, "src/lib/old.ts", "import { u } from '../unlisted/x';\n"+before)
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.ts", "modify"),
+		[]string{"../unlisted/x"}, []string{"../shared/metric-filters"})
+}
+
+// The same holds for a project rooted in a subdirectory of its git
+// repository, whose files git reads from that directory.
+func TestImportDrift_ProjectInRepositorySubdirectory(t *testing.T) {
+	const before = "import { filters } from '../shared/metric-filters';\nexport function keep() { return filters; }\n"
+	repo, _ := scopeRepo(t, "app/src/lib/old.ts", before)
+	root, recipeDir := filepath.Join(repo, "app"), filepath.Join(repo, "app", ".bts", "specs", "recipes", "r-001")
+	if err := os.MkdirAll(recipeDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(recipeDir, "wireframe.md"), []byte(driftWireframe([]string{"src/lib/old.ts"})), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if pre, ok := headFile(root, "src/lib/old.ts"); !ok || pre != before {
+		t.Fatalf("headFile from the project's subdirectory: want the committed file, got %q %v", pre, ok)
+	}
+	writeScopeFile(t, root, "src/lib/old.ts", strings.Replace(before, "return filters;", "return filters + 1;", 1))
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.ts", "modify"), nil, nil)
+}
+
+// A modify task whose committed version git cannot read (no repository)
+// is not judged: every import would read as added.  A new file is.
+func TestImportDrift_NoBaselineJudgesOnlyNewFiles(t *testing.T) {
+	wf := driftWireframe([]string{"src/lib/old.ts"})
+	root, recipeDir := driftProject(t, wf, map[string]string{
+		"src/lib/old.ts": "import { u } from '../unlisted/x';\nexport const k = u;\n",
+	})
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.ts", "modify"), nil, nil)
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.ts", "create"), []string{"../unlisted/x"}, nil)
+}
+
+// A test file imports the code under test and its set-up helpers, which
+// the wireframe does not describe; it is not judged.
+func TestImportDrift_TestFilesNotJudged(t *testing.T) {
+	wf := driftWireframe([]string{"src/lib/old.ts"})
+	root, recipeDir := driftProject(t, wf, map[string]string{
+		"src/lib/old.test.ts":  "import { setup } from '../testing/setup';\nimport { keep } from './old';\n",
+		"tests/test_old.py":    "from fixtures.db import session\n",
+		"fixtures/db.py":       "session = None\n",
+		"fixtures/__init__.py": "",
+	})
+	wantDrift(t, driftCheck(root, recipeDir, "src/lib/old.test.ts", "create"), nil, nil)
+	wantDrift(t, driftCheck(root, recipeDir, "tests/test_old.py", "create"), nil, nil)
+}
+
 // Go's standard library has no dot in its first path element; it is
 // never the project's module.
 func TestImportDrift_GoStandardLibraryNotJudged(t *testing.T) {
