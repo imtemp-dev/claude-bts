@@ -24,21 +24,23 @@ Requirements → Planning → Design → Implementation → Verification → Rel
 ### Phase Flow
 
 ```
-discovery → scoping → research → wireframe → draft ←→ adaptive loop → finalize
-                                                          ↓
+discovery → scoping → research → domain-model → architect → wireframe → draft ←→ adaptive loop → finalize
+                                                                             ↓
                                               implement → test → prove (able to fail, interrogate, drive the app) → review → sync → status → complete
 ```
+
+domain-model and architect run in blueprint and build recipes.  A build recipe replaces the draft loop with skeleton → falsify → one review.
 
 ### Recipe Types and Their Lifecycle
 
 | Recipe | Phases Used | Output |
 |--------|-------------|--------|
 | build | scoping → research → domain → architect → wireframe → skeleton → falsify → one review → finalize → implement → test → prove → review → sync → complete | build spec (final.md) + skeleton + falsifiers + code |
-| blueprint | discovery → scoping → adaptive loop → finalize → implement → complete | Level 3 spec + code |
+| blueprint | discovery → scoping → research → domain → architect → wireframe → adaptive loop → finalize → implement → test → prove → review → sync → complete | Level 3 spec + code |
 | design | research → adaptive loop → finalize | Level 2 design doc |
 | analyze | research → adaptive loop → finalize | Level 1 analysis doc |
-| fix | research → draft → verify → implement → test → review → complete | fix-spec.md + code |
-| debug | research → perspectives → draft → verify → finalize → implement → complete | debug spec + code |
+| fix | diagnose → fix-spec → reproduce → expert review → verify → confirm → implement → test → prove → review → complete | fix-spec.md + code |
+| debug | perspectives → cross-reference → hypothesis → draft → verify → finalize → implement → test → prove → review → sync → complete (via /bts-implement) | debug spec + code |
 
 ### Choosing a recipe type
 
@@ -112,29 +114,75 @@ The loop runs automatically. It pauses ONLY for:
 
 ## Completion
 
+The stop hook decides each completion marker and refuses it while any gate
+listed under it fails.  This section is authoritative for which gates each
+marker has; the owning skill says how to meet each one.  The IDs are the
+gate registry's, and `bts recipe override list --gates` shows the ones a
+recorded override can pass.
+
 ### Spec Completion
-Output `<bts>DONE</bts>` only when:
-1. /assess declares Level 3
-2. /sync-check passes
-3. Last verify-log entry shows critical=0, major=0
+`<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,
+no decision waits on the user, verification.md and the verify log exist,
+and no `[!BTS-BLOCK]` comment is open.  Then:
+- `verification_not_passed`: the spec's last verify round left critical=0, major=0, minor_resolvable=0
+- `convergence_budget`: that round is not marked failed
+- `full_pass_before_final`: it was a full-document pass, not a scoped delta
+- `all_dimensions_before_final`: it ran both verify and audit
+- `revision_recorded_before_final`: it recorded the document's revision (doc_hash)
+- `replicated_clean_pass`: `verify.confirm_passes` clean rounds on that same revision
+- `absence_is_not_closure`: no finding in the ledger is still owed
+- `verify_after_modification`: no verified document changed since its last round (rule 3)
+- `deferred_minors_declared`: every deferred minor is a Known Uncertainties entry
+- `falsifier_assigned`: blueprint only; every invariant names its falsifier
+- `sync_check_before_final`: blueprint only; a sync-check passed after the last draft edit (rule 8)
+
+The hook then sets phase=finalize and level=3.0 itself.
+
+### Build Spec Completion
+`<bts>DONE</bts>` on a build recipe.  First, no decision waits on the
+user, final.md exists, and build-evidence.json and domain.md are readable.
+Then, in this order:
+- `skeleton_builds`: the last `bts check build` passed on the code as it is now
+- `falsifiers_red`: every invariant domain.md introduces has a falsifier recorded failing on the skeleton
+- `carried_green`: every `[carried]` invariant's existing test is recorded passing there
+- `scope_coverage`: every In Scope item has its row in final.md's Scope coverage
+- `build_review_clean`: one full review of final.md left no critical or major, and final.md is unchanged since or covered by a clean delta review
+- `build_verify_clean`: express recipes, in place of `build_review_clean`; `bts verify` of final.md as it is now finds no critical or major
 
 ### Implementation Completion
-Output `<bts>IMPLEMENT DONE</bts>` only when:
-1. All tasks in tasks.json are `done` or `skipped` (no `blocked` or `pending`)
-2. test-results.json shows status=pass
-3. /review has run (review.md exists)
-4. /sync has run (deviation.md exists)
+`<bts>IMPLEMENT DONE</bts>`:
+- `spec_before_code`: tasks.json exists, and every task is `done` or `skipped` (none `blocked` or `pending`)
+- `test_after_implement`: test-results.json shows status=pass
+- `tests_cover_current_code`: those tests ran on the code as it is now
+- `falsifiers_green`: build only; every invariant's falsifier passes on the current code
+- `falsifiers_able_to_fail`: build only; every introduced invariant's falsifier failed with its guard broken
+- `generated_current`: the wireframe's generate rows were regenerated on the current code
+- `interrogate_clean`: a verified interrogate run, with every reproduced finding fixed or waived
+- `app_proven`: every planned user journey driven through the real app or deferred with an owner, or the change has no user-facing surface
+- `review_before_done`: review.md exists
+- `review_criticals_proven`: every critical in review.md carries the run that shows it
+- `sync_after_test`: deviation.md exists
+- `uncertainties_resolved`: every Known Uncertainties entry says Resolved [L4|L5]:, Diverged: or Still-unknown:
+- `deviation_driver_required`: every deviation.md row has an ID, a Driver and a Severity
+- `modify_scope_respected`: every declared modify scope names symbols that exist in its file
 
-deviation.md is a **report**, not a gate. Deviations and not-implemented items
-are recorded for follow-up but do NOT block completion.
+deviation.md's content is a **report**: deviations and not-implemented items
+are recorded for follow-up and do not block completion.  Its existence is
+`sync_after_test`, and its rows' shape is `deviation_driver_required`.
 
 ### Fix Completion
-Output `<bts>FIX DONE</bts>` only when:
-1. fix-spec.md exists (fix documented)
-2. test-results.json shows status=pass
+`<bts>FIX DONE</bts>`, once fix-spec.md exists:
+- `verify_after_modification`: the verified fix-spec.md is unchanged since its last round
+- `test_after_implement`: test-results.json shows status=pass
+- `tests_cover_current_code`: those tests ran on the code as it is now
+- `interrogate_clean`: as for implementation
+- `app_proven`: as for implementation
 
-Fix recipes implement code directly (not via /bts-implement).
-fix-spec.md is the authoritative document, not final.md.
+The hook does not check review.md for a fix: the fix skill's Step 10 review
+is a practice step.  Fix recipes implement code directly (not via
+/bts-implement), so the implementation gates on tasks, review, sync,
+uncertainties and deviations do not apply.  fix-spec.md is the
+authoritative document, not final.md.
 
 ### Follow-up After Completion
 After a recipe reaches `complete`, its deviation.md feeds the next cycle:

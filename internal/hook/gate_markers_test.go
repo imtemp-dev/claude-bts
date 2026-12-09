@@ -1,0 +1,218 @@
+package hook
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"testing"
+
+	"github.com/imtemp-dev/claude-bts/internal/engine"
+)
+
+// markerHandlers names, for each completion marker, the function that
+// decides it.
+var markerHandlers = map[string]struct{ file, fn string }{
+	engine.MarkerDone:          {"stop.go", "handleSpecDone"},
+	engine.MarkerBuildDone:     {"stop_build.go", "buildSpecGate"},
+	engine.MarkerImplementDone: {"stop.go", "handleImplementDone"},
+	engine.MarkerFixDone:       {"stop.go", "handleFixDone"},
+}
+
+// gateCalls maps a check a handler calls to the gate it enforces, for the
+// gates that are not named by a string literal at the call site.
+// "EvaluateCompletionEvidence" is filled from the evaluator's own
+// GateFailure literals, so a new completion-evidence gate needs no entry.
+var gateCalls = map[string][]string{
+	"LoadTaskState":         {"spec_before_code"},
+	"LoadTestResults":       {"test_after_implement"},
+	"testsCoverCurrentCode": {"tests_cover_current_code"},
+	"generatedCurrent":      {"generated_current"},
+	"interrogateClean":      {"interrogate_clean"},
+	"appProven":             {"app_proven"},
+	"reviewCriticalsProven": {"review_criticals_proven"},
+	"uncertaintiesResolved": {"uncertainties_resolved"},
+	"CheckDeviationSchema":  {"deviation_driver_required"},
+	"CheckModifyScope":      {"modify_scope_respected"},
+	"DirtyVerifiedDocs":     {"verify_after_modification"},
+	"ReadChangelog":         {"sync_check_before_final"},
+}
+
+// buildPreconditions are names buildSpecGate returns for a record it
+// cannot read or a step not yet taken, not for a gate.
+var buildPreconditions = map[string]bool{
+	"decisions": true, "final_md": true, "evidence": true, "domain": true,
+}
+
+// The gates each completion handler checks are exactly the registry
+// entries that carry its marker.  A gate is seen in a handler as a string
+// literal passed to gateBlock or implementGate, as a string literal
+// buildSpecGate returns first, or as a call listed in gateCalls.  This is
+// the code end of the chain TestRecipeProtocol_CompletionListsNameEveryGate
+// (internal/engine) continues into the rule: a gate added to a handler
+// without a registry marker fails here, and once the marker is added the
+// rule fails until it lists the gate (issue #23).
+//
+// A check written inline as a bare blockOutput, with no gate name and no
+// listed call, is invisible here; the completion handlers' structural
+// checks (a missing file, an unfinished task) are of that kind.
+func TestGateRegistry_MarkersMatchHandlers(t *testing.T) {
+	calls := map[string][]string{"EvaluateCompletionEvidence": completionEvidenceGates(t)}
+	for k, v := range gateCalls {
+		calls[k] = v
+	}
+
+	registry := map[string]engine.HardGate{}
+	for _, g := range append(append([]engine.HardGate{}, engine.HardGates...), engine.InvariantGates...) {
+		registry[g.ID] = g
+	}
+
+	fset := token.NewFileSet()
+	files := map[string]*ast.File{}
+	for _, h := range markerHandlers {
+		if files[h.file] != nil {
+			continue
+		}
+		f, err := parser.ParseFile(fset, h.file, nil, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[h.file] = f
+	}
+
+	for marker, h := range markerHandlers {
+		body := funcBody(files[h.file], h.fn)
+		if body == nil {
+			t.Errorf("%s: no func %s in %s", marker, h.fn, h.file)
+			continue
+		}
+		seen := handlerGates(t, h.fn, body, calls)
+		want := map[string]bool{}
+		for id, g := range registry {
+			for _, m := range g.Markers {
+				if m == marker {
+					want[id] = true
+				}
+			}
+		}
+		var unregistered, unmarked, absent []string
+		for id := range seen {
+			if _, ok := registry[id]; !ok {
+				unregistered = append(unregistered, id)
+			} else if !want[id] {
+				unmarked = append(unmarked, id)
+			}
+		}
+		for id := range want {
+			if !seen[id] {
+				absent = append(absent, id)
+			}
+		}
+		sort.Strings(unregistered)
+		sort.Strings(unmarked)
+		sort.Strings(absent)
+		if len(unregistered) > 0 {
+			t.Errorf("%s: %s checks %v, which the gate registry does not list", marker, h.fn, unregistered)
+		}
+		if len(unmarked) > 0 {
+			t.Errorf("%s: %s checks %v, whose registry entries do not carry %q", marker, h.fn, unmarked, marker)
+		}
+		if len(absent) > 0 {
+			t.Errorf("%s: the registry marks %v as blocking it, but %s does not check them", marker, absent, h.fn)
+		}
+	}
+}
+
+func funcBody(f *ast.File, name string) *ast.BlockStmt {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Name.Name == name {
+			return fd.Body
+		}
+	}
+	return nil
+}
+
+func handlerGates(t *testing.T, fn string, body *ast.BlockStmt, calls map[string][]string) map[string]bool {
+	t.Helper()
+	seen := map[string]bool{}
+	ast.Inspect(body, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.CallExpr:
+			name := calleeName(n.Fun)
+			if (name == "gateBlock" || name == "implementGate") && len(n.Args) >= 3 {
+				if id, ok := stringLit(n.Args[2]); ok {
+					seen[id] = true
+				} else if sel, ok := n.Args[2].(*ast.SelectorExpr); !ok || sel.Sel.Name != "Gate" {
+					// f.Gate is a completion-evidence failure, counted
+					// through EvaluateCompletionEvidence.  Anything else
+					// hides a gate this test cannot name.
+					t.Errorf("%s: %s is called with a gate that is not a string literal", fn, name)
+				}
+			}
+			for _, id := range calls[name] {
+				seen[id] = true
+			}
+		case *ast.ReturnStmt:
+			if fn == "buildSpecGate" && len(n.Results) > 0 {
+				if id, ok := stringLit(n.Results[0]); ok && id != "" && !buildPreconditions[id] {
+					seen[id] = true
+				}
+			}
+		}
+		return true
+	})
+	return seen
+}
+
+func calleeName(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.Ident:
+		return e.Name
+	case *ast.SelectorExpr:
+		return e.Sel.Name
+	}
+	return ""
+}
+
+func stringLit(e ast.Expr) (string, bool) {
+	lit, ok := e.(*ast.BasicLit)
+	if !ok || lit.Kind != token.STRING {
+		return "", false
+	}
+	s, err := strconv.Unquote(lit.Value)
+	return s, err == nil
+}
+
+// completionEvidenceGates reads the gate names engine.EvaluateCompletionEvidence
+// can report: every `Gate: "..."` literal in completion_evidence.go.
+func completionEvidenceGates(t *testing.T) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "engine", "completion_evidence.go"), nil, parser.SkipObjectResolution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	set := map[string]bool{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		kv, ok := n.(*ast.KeyValueExpr)
+		if !ok {
+			return true
+		}
+		if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Gate" {
+			if id, ok := stringLit(kv.Value); ok {
+				set[id] = true
+			}
+		}
+		return true
+	})
+	if len(set) == 0 {
+		t.Fatal("completion_evidence.go names no gates; the parse is out of date")
+	}
+	out := make([]string, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}

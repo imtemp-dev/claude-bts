@@ -154,8 +154,9 @@ decision hold`).
     pass.
 12. **Status.** `Skill("bts-status")` with `{id}`.
 13. **Finalize.** Output `<bts>DONE</bts>`. The stop hook checks
-    `skeleton_builds`, `falsifiers_red` (introduced invariants red,
-    carried ones green), `scope_coverage` and `build_review_clean`, and
+    `skeleton_builds`, `falsifiers_red` (introduced invariants red),
+    `carried_green` (carried ones green), `scope_coverage` and
+    `build_review_clean`, and
     moves the recipe to `finalize`.
 14. **Implement.** `/bts-implement {id}`. It starts with the user's
     review of `final.md` (on the review page with `review.surface: local`
@@ -221,7 +222,8 @@ before its architect step.
   rerunning what the fix touched.  Minors are fixed or left to the code
   review.
 - **Step 13, finalize:** the DONE gates are `skeleton_builds`,
-  `falsifiers_red`, `scope_coverage` and `build_verify_clean`, which runs
+  `falsifiers_red`, `carried_green`, `scope_coverage` and
+  `build_verify_clean`, which runs
   the same `bts verify` on `final.md` as it is then.
 - **Step 14, implement:** as written, the user's review of `final.md`
   included; its page is one drawing.  `bts interrogate prepare` seats one

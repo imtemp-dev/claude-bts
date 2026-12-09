@@ -35,14 +35,20 @@ See `bts-recipe-protocol.md § Mandatory Rules` for the taxonomy
 ## Phase Lifecycle and Resume
 
 ```
-finalize → implement → test → sync → status → complete
+finalize → implement → test → prove (able to fail, interrogate, drive the app) → review → resolve uncertainties → sync → status → complete
 ```
+
+Able to fail runs for build recipes only.  The prove steps run in phase
+`test`; resolving Known Uncertainties runs in phase `review`.
 
 On resume, check recipe phase and skip completed sub-steps:
 - phase=implement → resume task loop
-- phase=test → check test-results.json, skip if pass
+- phase=test → check test-results.json, skip the run if it passed on the current code; then each prove step (bts-implement Steps 5.2-5.45), skipped when its record already holds for the current code
+- phase=review → check review.md, skip if exists; then resolve Known Uncertainties (Step 5.7)
 - phase=sync → check deviation.md, skip if exists
 - phase=status → run status only
+
+`bts-recipe-protocol.md § Completion` lists every gate `<bts>IMPLEMENT DONE</bts>` checks.
 
 ## Resilience Rules
 
