@@ -520,6 +520,12 @@ func Confirm(dir, answer string) (int, error) {
 		if err := state.WriteJSON(filepath.Join(cdir, PlanFile), plan); err != nil {
 			return "", err
 		}
+		// The delivery shape the user was shown, kept as a record.
+		if d := Delivery(f); d != nil {
+			if err := os.WriteFile(filepath.Join(cdir, DeliveryFile), []byte(strings.Join(d.Lines, "\n")+"\n"), 0644); err != nil {
+				return "", err
+			}
+		}
 		f.Confirmations = append(f.Confirmations, c)
 		n = c.N
 		return fmt.Sprintf("confirmation %d: %s", c.N, answer), nil

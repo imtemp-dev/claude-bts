@@ -94,6 +94,9 @@ type Subject struct {
 	HashDoc func(doc string) (string, error)
 	// Log records a version change in the subject's changelog; may be nil.
 	Log func(rev Revision)
+	// Delivery, for a feature, returns the delivery shape bts derives from
+	// its plan as it stands, the lines as bts prints them; may be nil.
+	Delivery func() ([]string, error)
 }
 
 // RecipeSubject is a recipe's review: its documents and record live in the

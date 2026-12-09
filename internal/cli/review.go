@@ -167,6 +167,12 @@ func printBrief(b *review.Brief, local bool) {
 	for _, s := range b.Sections {
 		fmt.Printf("  - %s\n", s)
 	}
+	if len(b.Delivery) > 0 {
+		fmt.Println("Delivery shape (show these lines as written):")
+		for _, l := range b.Delivery {
+			fmt.Printf("  %s\n", l)
+		}
+	}
 	cfg, _ := json.Marshal(b.Config)
 	if local {
 		fmt.Printf("Kit v%s: link it from the page by base name (<link rel=\"stylesheet\" href=\"bts-review-kit.css\">, <script src=\"bts-review-kit.js\"></script>); the server serves it\n", b.KitVersion)

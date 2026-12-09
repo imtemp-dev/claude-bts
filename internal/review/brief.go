@@ -61,6 +61,7 @@ var sections = map[string][]string{
 	"feature": {
 		"What the feature delivers: today and after, drawn side by side (a mock of the output when there is one)",
 		"The items as a dependency graph: each item a box with its type and mode, an arrow for each depends-on, and the order the workers start in",
+		"The delivery shape bts derived from the plan (brief.delivery), its lines as written: one draft pull request per item, the base each starts on or what it waits for, the merge order and the restack after each merge; each stacked item's arrow drawn as a stack",
 		"Each item's slice: what it delivers, and what it leaves for the items after it",
 		"The contracts between items, each drawn on the edge it governs: what crosses it, which item provides it and which rely on it",
 		"Key decisions: what was chosen and what was rejected",
@@ -104,6 +105,9 @@ type Brief struct {
 	Capabilities map[string]interface{} `json:"capabilities"`
 	Config       map[string]interface{} `json:"config"`
 	Revisions    []Revision             `json:"revisions,omitempty"`
+	// Delivery is a feature's delivery shape, the lines as bts prints
+	// them: the page shows them as written.
+	Delivery []string `json:"delivery,omitempty"`
 }
 
 // Capabilities is the declaration every review page publishes with.
@@ -170,6 +174,11 @@ func PageBrief(sub Subject, point string) (*Brief, error) {
 	switch point {
 	case FeaturePoint:
 		b.Sections = append(b.Sections, sections["feature"]...)
+		if sub.Delivery != nil {
+			if b.Delivery, err = sub.Delivery(); err != nil {
+				return nil, err
+			}
+		}
 	case "intent":
 		b.Sections = append(b.Sections, sections["intent"]...)
 	case "scope":

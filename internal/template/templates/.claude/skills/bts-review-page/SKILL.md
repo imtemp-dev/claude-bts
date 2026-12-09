@@ -261,6 +261,11 @@ and everything above applies with these differences:
   the items that rely on it.  Give every item, edge and contract a
   `data-note`, so a note can say "split this item" or "this contract is
   missing a field".
+- The brief's Delivery shape is what confirming the plan commits to: one
+  draft pull request per item, where each starts or what it waits for,
+  the merge order and the restack after each merge.  Show its lines as bts
+  printed them (never reworded or recomputed), and draw each stacked
+  item's arrow as a stack on the item it stacks on.
 - `bts review attach --feature {f} --url <link>`.
 - Export rounds and notes to `.bts/local/features/{f}/review/export`.  A
   proposal targets `intent.md`, `contracts.md` or `plan`.  On Update plan, a

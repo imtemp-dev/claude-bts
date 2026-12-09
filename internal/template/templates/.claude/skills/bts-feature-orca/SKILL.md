@@ -56,7 +56,11 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    workers or one that ran `bts feature attach`.
 2. `bts feature status <feature>`: the feature is confirmed.  If it has no
    confirmed plan, settle it with the user first: `bts feature create`,
-   `bts feature item add`, `intent.md` and `contracts.md` written.  With
+   `bts feature item add`, `intent.md` and `contracts.md` written.  The
+   plan's Delivery block in `bts feature status` says what confirming it
+   commits to: the draft pull requests, where each starts or what it waits
+   for, and the merge order.  Show it to the user as bts prints it, never
+   in your own words.  With
    `review.surface: local` (the default) or `artifact` the user reviews and
    confirms it on a page (/bts-review-page § Feature), recorded with
    `bts feature confirm <feature> --via review --hash <fingerprint>

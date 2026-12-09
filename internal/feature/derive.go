@@ -254,9 +254,11 @@ type Status struct {
 	Confirmation int           `json:"confirmation"`
 	Pending      []string      `json:"pending,omitempty"`
 	Items        []*ItemStatus `json:"items"`
-	Rev          int           `json:"rev"`
-	Multica      *MulticaLink  `json:"multica,omitempty"`
-	Orca         *OrcaLink     `json:"orca,omitempty"`
+	// Delivery is the shape the working plan will deliver (bts #40).
+	Delivery *DeliveryShape `json:"delivery,omitempty"`
+	Rev      int            `json:"rev"`
+	Multica  *MulticaLink   `json:"multica,omitempty"`
+	Orca     *OrcaLink      `json:"orca,omitempty"`
 }
 
 // Derive computes the feature's and every item's state from feature.json and
@@ -277,6 +279,7 @@ func Derive(dir string, f *Feature) (*Status, error) {
 	s := &Status{
 		ID: f.ID, Title: f.Title, Ticket: f.Ticket, Dir: dir, Repo: f.Repo, BaseBranch: f.BaseBranch, MaxStack: f.StackLimit(),
 		Confirmation: n, Pending: Pending(dir, f), Rev: f.Rev, Multica: f.Multica, Orca: f.Orca,
+		Delivery: Delivery(f),
 	}
 	// The working items, then any confirmed item the working plan dropped:
 	// it stays in force until the user confirms the removal.
