@@ -83,6 +83,40 @@ func (p PassedOverride) How() string {
 	return "granted before " + label + "; whether it was applied was not recorded"
 }
 
+// StandsIn says how an override stands in for gate's step, for a reader
+// that would otherwise report the step's record missing (doctor, `bts
+// recipe log --phase`): "in force" when the stop hook would apply one at
+// the gate's marker now, or how the recipe passed a marker under one
+// (PassedOverride.How).  "" when none does.  The completion gates accept
+// the override in place of the step, so the reader then agrees with them
+// (issue #186).  A marker the recipe was moved past on the command line
+// (Forced) counts for nothing: no gate accepted anything there, and the
+// grants that stood then are taken with no check that they still applied.
+func (v OverrideView) StandsIn(gate string) string {
+	for _, p := range v.Passed {
+		if p.Gate == gate && !p.Forced {
+			return p.How()
+		}
+	}
+	for _, r := range v.InForce {
+		if r.Gate == gate {
+			return "in force"
+		}
+	}
+	return ""
+}
+
+// PassedUnder returns the override of gate that a marker the recipe passed
+// was passed under, if there is one.
+func (v OverrideView) PassedUnder(gate string) (PassedOverride, bool) {
+	for _, p := range v.Passed {
+		if p.Gate == gate {
+			return p, true
+		}
+	}
+	return PassedOverride{}, false
+}
+
 // RecipeOverrides reads a recipe's override ledger, and the record of the
 // completion markers it has passed, into an OverrideView.  A missing
 // ledger is an empty view, but for what the markers recorded.

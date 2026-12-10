@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/comment"
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 	"github.com/imtemp-dev/claude-bts/internal/template"
@@ -155,13 +156,19 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		fmt.Printf("\n── Recipe: %s (%s) \"%s\" — %s\n",
 			recipe.ID, recipe.Type, truncate(recipe.Topic, 35), recipe.Phase)
 
+		// The override view, read once for the checks of a step's records
+		// (it can fingerprint the whole tree), so that they agree with the
+		// completion gates, which accept an override in place of the step
+		// (issue #186).  An unreadable ledger reads as no override.
+		view, _ := engine.RecipeOverrides(root, recipe)
+
 		var issues []doctorIssue
-		issues = append(issues, checkDocuments(recipeDir, recipe)...)
+		issues = append(issues, checkDocuments(recipeDir, recipe, view)...)
 
 		manifest, _ := state.LoadManifest(root, recipe.ID)
 		issues = append(issues, checkManifestConsistency(recipeDir, recipe.ID, manifest)...)
-		issues = append(issues, checkVerifyLog(recipeDir, recipe.ID)...)
-		issues = append(issues, checkFlowCompliance(recipeDir, recipe)...)
+		issues = append(issues, checkVerifyLog(recipeDir, recipe.ID, view)...)
+		issues = append(issues, checkFlowCompliance(recipeDir, recipe, view)...)
 		issues = append(issues, checkOpenComments(recipeDir, recipe.ID, recipe.Phase)...)
 		issues = append(issues, checkTestResultsProvenance(root, recipe.ID)...)
 		issues = append(issues, checkReviewFindingsBlock(root, recipe.ID)...)
@@ -286,13 +293,26 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// checkDocuments verifies expected files exist based on recipe type and phase.
-func checkDocuments(recipeDir string, recipe *state.RecipeState) []doctorIssue {
+// checkDocuments verifies expected files exist based on recipe type and
+// phase.  A missing review.md or deviation.md is a note, not a problem,
+// when an override of the review's or the sync's gate stands in for the
+// step (view.StandsIn): IMPLEMENT DONE accepts it (issue #186).
+func checkDocuments(recipeDir string, recipe *state.RecipeState, view engine.OverrideView) []doctorIssue {
 	var issues []doctorIssue
 
 	exists := func(name string) bool {
 		_, err := os.Stat(filepath.Join(recipeDir, name))
 		return err == nil
+	}
+	// missing reports file, the record of the step gate checks, at level
+	// with fix, or notes the override that stands in for the step.
+	missing := func(file, gate, level, fix string) {
+		if how := view.StandsIn(gate); how != "" {
+			issues = append(issues, doctorIssue{"info", "documents",
+				fmt.Sprintf("%s — missing, but %s is overridden (%s)", file, gate, how), ""})
+			return
+		}
+		issues = append(issues, doctorIssue{level, "documents", file + " — missing", fix})
 	}
 
 	phaseWeight := map[string]int{
@@ -356,9 +376,7 @@ func checkDocuments(recipeDir string, recipe *state.RecipeState) []doctorIssue {
 			issues = append(issues, checkTestFile(recipeDir)...)
 		}
 		if pw >= 8 && !exists("review.md") {
-			issues = append(issues, doctorIssue{"error", "documents",
-				"review.md — missing",
-				"Run /bts-review to generate code review"})
+			missing("review.md", "review_before_done", "error", "Run /bts-review to generate code review")
 		}
 
 	default: // blueprint, analyze, design
@@ -394,14 +412,10 @@ func checkDocuments(recipeDir string, recipe *state.RecipeState) []doctorIssue {
 			issues = append(issues, checkTestFile(recipeDir)...)
 		}
 		if pw >= 8 && !exists("review.md") {
-			issues = append(issues, doctorIssue{"error", "documents",
-				"review.md — missing",
-				"Run /bts-review to generate code review"})
+			missing("review.md", "review_before_done", "error", "Run /bts-review to generate code review")
 		}
 		if pw >= 8 && !exists("deviation.md") {
-			issues = append(issues, doctorIssue{"warning", "documents",
-				"deviation.md — missing",
-				"Run /bts-sync to compare spec with code"})
+			missing("deviation.md", "sync_after_test", "warning", "Run /bts-sync to compare spec with code")
 		}
 	}
 
@@ -478,7 +492,13 @@ func checkOpenDecisions(root, recipeID string) []doctorIssue {
 	return issues
 }
 
-func checkVerifyLog(recipeDir string, recipeID string) []doctorIssue {
+// checkVerifyLog checks the verify log against the changelog, and its last
+// round for open criticals and majors.  Those are a note, not an error,
+// once <bts>DONE</bts> passed under an override of verification_not_passed
+// granted on that round's document and revision (doneExcused): the
+// round-cap exit of #29 left doctor erring in every phase after DONE (the
+// override liveness plan's PR-B, beside #186).
+func checkVerifyLog(recipeDir string, recipeID string, view engine.OverrideView) []doctorIssue {
 	var issues []doctorIssue
 	logPath := filepath.Join(recipeDir, "verify-log.jsonl")
 	changelogPath := filepath.Join(recipeDir, "changelog.jsonl")
@@ -495,13 +515,36 @@ func checkVerifyLog(recipeDir string, recipeID string) []doctorIssue {
 	// Check verify-log last entry for unresolved issues
 	if last, err := readLastVerify(logPath); err == nil {
 		if last.Critical > 0 || last.Major > 0 {
-			issues = append(issues, doctorIssue{"error", "flow",
-				fmt.Sprintf("verify-log: %d critical, %d major unresolved", last.Critical, last.Major),
-				"Fix issues and re-run /bts-verify"})
+			open := fmt.Sprintf("verify-log: %d critical, %d major unresolved", last.Critical, last.Major)
+			if how := doneExcused(view, last); how != "" {
+				issues = append(issues, doctorIssue{"info", "flow",
+					open + ", but verification_not_passed is overridden (" + how + ")", ""})
+			} else {
+				issues = append(issues, doctorIssue{"error", "flow", open, "Fix issues and re-run /bts-verify"})
+			}
 		}
 	}
 
 	return issues
+}
+
+// doneExcused says how the recipe passed <bts>DONE</bts> under an override
+// of verification_not_passed granted on last's document and revision, or
+// "" when it did not.  Only a marker passed counts: with an override in
+// force the recipe is still in its verify loop, where doctor names the
+// override beside the error, and DONE may yet go another way.  An
+// override on another document or revision excused another round.
+func doneExcused(view engine.OverrideView, last *state.VerifyLogEntry) string {
+	p, ok := view.PassedUnder("verification_not_passed")
+	switch {
+	case !ok:
+		return ""
+	case p.Doc != "" && last.Doc != "" && p.Doc != last.Doc:
+		return ""
+	case p.DocHash != "" && last.DocHash != "" && p.DocHash != last.DocHash:
+		return ""
+	}
+	return p.How()
 }
 
 func checkTasks(recipeDir string) []doctorIssue {
@@ -662,7 +705,7 @@ func verifyRoundsRecorded(recipeDir string) bool {
 }
 
 // checkFlowCompliance analyzes changelog action sequence.
-func checkFlowCompliance(recipeDir string, recipe *state.RecipeState) []doctorIssue {
+func checkFlowCompliance(recipeDir string, recipe *state.RecipeState, view engine.OverrideView) []doctorIssue {
 	var issues []doctorIssue
 	changelogPath := filepath.Join(recipeDir, "changelog.jsonl")
 	actions := readActions(changelogPath)
@@ -693,8 +736,11 @@ func checkFlowCompliance(recipeDir string, recipe *state.RecipeState) []doctorIs
 			"Run /bts-test to generate and execute tests"})
 	}
 
-	// Check: test without review
-	if pw >= 8 && containsAction(actions, "test") && !containsAction(actions, "review") {
+	// Check: test without review.  A review skipped under an override of
+	// its gate logs no review action, and checkDocuments notes the override
+	// beside the missing review.md (issue #186).
+	if pw >= 8 && containsAction(actions, "test") && !containsAction(actions, "review") &&
+		view.StandsIn("review_before_done") == "" {
 		issues = append(issues, doctorIssue{"warning", "flow",
 			"test without review",
 			"Run /bts-review to check code quality"})

@@ -1340,16 +1340,36 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 
 	case "sync":
 		if !exists("review.md") {
-			warn("review.md not found — run /bts-review first")
+			skipped(root, recipe, newPhase, "review.md", "review_before_done", "run /bts-review first")
 		}
 
 	case "status":
 		if !exists("deviation.md") {
-			warn("deviation.md not found — run /bts-sync first")
+			skipped(root, recipe, newPhase, "deviation.md", "sync_after_test", "run /bts-sync first")
 		}
 	}
 
 	return nil
+}
+
+// skipped says that file, the record of the step gate checks, is missing
+// as the recipe moves to newPhase: a warning naming remedy, or, when an
+// override of gate stands in for the step, a note, since IMPLEMENT DONE
+// accepts the override in place of the step (issue #186).  The override
+// is judged in newPhase, as doctor will judge it after the move: a
+// complete recipe set back past its marker reads its grants as standing
+// again, not as history.  The override view is read only here, for a
+// missing file: it can fingerprint the whole tree.
+func skipped(root string, recipe *state.RecipeState, newPhase, file, gate, remedy string) {
+	at := *recipe
+	at.Phase = newPhase
+	if view, err := engine.RecipeOverrides(root, &at); err == nil {
+		if how := view.StandsIn(gate); how != "" {
+			fmt.Fprintf(os.Stderr, "ℹ %s not found, but %s is overridden (%s)\n", file, gate, how)
+			return
+		}
+	}
+	fmt.Fprintf(os.Stderr, "⚠ %s not found — %s\n", file, remedy)
 }
 
 // codeEditGoKey is the decision that records the user's go-ahead to start
