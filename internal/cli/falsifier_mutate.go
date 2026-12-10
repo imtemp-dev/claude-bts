@@ -46,7 +46,7 @@ func init() {
 	falsifierCmd.AddCommand(falsifierMutateCmd)
 	f := falsifierMutateCmd.Flags()
 	f.String("inv", "", "Invariant id from domain.md § 2, e.g. INV-003")
-	f.String("patch", "", "Git-style unified diff (a/ and b/ paths) that breaks the invariant's guard in the recipe's code")
+	f.String("patch", "", "Path to a file holding a git-style unified diff (a/ and b/ paths) that breaks the invariant's guard in the recipe's code; not the diff text itself")
 	f.String("expect", "", "Text the failing run must print: the invariant's own test id")
 	f.String("setup", "", "Command run in the copy before the falsifier, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup; with --rerun it replaces each run's stored setup)")
 	f.String("teardown", "", "Command run in the copy after each run, with the mutation undone, to undo what the run changed outside the copy, e.g. a reset of a database other worktrees share (default: implement.teardown_cmd, else the feature's teardown; with --rerun it replaces each run's stored teardown)")
@@ -197,7 +197,12 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	}
 	patch, err := os.ReadFile(o.PatchFile)
 	if err != nil {
-		return nil, fmt.Errorf("read patch: %w", err)
+		// Diff text in place of the path would otherwise fail as a file
+		// name that does not exist, with no word on why (bts #139).
+		if looksLikeDiffText(o.PatchFile) {
+			return nil, fmt.Errorf("--patch takes the path of a file holding the diff, not the diff text: write the diff to a file, e.g. $TMPDIR/%s.patch, and pass its path", o.Inv)
+		}
+		return nil, fmt.Errorf("read the --patch file: %w", err)
 	}
 	files, err := checkMutationPatch(root, recipeID, patch)
 	if err != nil {
@@ -527,6 +532,21 @@ func checkMutationPatch(root, recipeID string, patch []byte) ([]string, error) {
 		return nil, fmt.Errorf("the patch changes none of the recipe's code files (%s); break the guard where the code enforces the invariant", strings.Join(files, ", "))
 	}
 	return files, nil
+}
+
+// looksLikeDiffText reports whether a --patch value is a diff itself rather
+// than a file's path: it spans lines, or opens as a diff does.  A path
+// with a stray newline at an end is still a path.
+func looksLikeDiffText(s string) bool {
+	if strings.Contains(strings.TrimSpace(s), "\n") {
+		return true
+	}
+	for _, p := range []string{"diff --git ", "--- ", "+++ ", "@@ "} {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
 }
 
 // patchFiles lists the paths a git-style unified diff changes.

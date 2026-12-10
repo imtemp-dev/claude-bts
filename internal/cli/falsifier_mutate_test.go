@@ -54,6 +54,46 @@ const breakGuardPatch = "--- a/src/relay.py\n+++ b/src/relay.py\n@@ -3,7 +3,7 @@
 const commentOnlyPatch = "--- a/src/relay.py\n+++ b/src/relay.py\n@@ -2,7 +2,7 @@\n \n \n" +
 	" def allow(x):\n-    # the guard\n+    # the guard, reworded\n     return x > 0\n \n \n"
 
+// --patch takes a file's path.  The help says so, and diff text passed in
+// its place is told so rather than read as a file name that does not
+// exist (#139).
+func TestFalsifierMutate_PatchTakesAFilePath(t *testing.T) {
+	if u := falsifierMutateCmd.Flags().Lookup("patch").Usage; !strings.HasPrefix(u, "Path to a file") {
+		t.Errorf("--patch help does not say it takes a file path: %q", u)
+	}
+	root, id := newMutateFixture(t)
+	_, err := executeFalsifierMutate(root, id, mutateOptions{
+		Inv: "INV-001", PatchFile: breakGuardPatch, Expect: inv001TestID, TimeoutSec: 30,
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "not the diff text") || strings.Contains(err.Error(), "+++ b/") {
+		t.Errorf("diff text passed as --patch: %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "INV-001.patch")
+	_, err = executeFalsifierMutate(root, id, mutateOptions{
+		Inv: "INV-001", PatchFile: missing, Expect: inv001TestID, TimeoutSec: 30,
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--patch file") || !strings.Contains(err.Error(), missing) {
+		t.Errorf("a --patch file that does not exist: %v", err)
+	}
+	for in, want := range map[string]bool{
+		"index 1a2b3c4..5d6e7f8 100644\n--- a/src/relay.py": true, // spans lines
+		"diff --git a/src/relay.py b/src/relay.py":          true, // opens as a diff
+		"--- a/src/relay.py +++ b/src/relay.py":             true, // newlines flattened to spaces
+		"+++ b/src/relay.py":                                true,
+		"@@ -3,7 +3,7 @@":                                   true,
+		"$TMPDIR/INV-001.patch":                             false,
+		"mutations/INV-001.patch\n":                         false, // a stray trailing newline
+		"--patch-file.patch":                                false,
+		"---draft.patch":                                    false,
+		"+++draft.patch":                                    false,
+		"@@draft.patch":                                     false,
+	} {
+		if got := looksLikeDiffText(in); got != want {
+			t.Errorf("looksLikeDiffText(%q) = %v, want %v", in, got, want)
+		}
+	}
+}
+
 func TestFalsifierMutate_KilledIsRecordedAndTheProjectIsUntouched(t *testing.T) {
 	root, id := newMutateFixture(t)
 	before, _ := engine.CodeHash(root, id)
