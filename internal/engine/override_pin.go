@@ -2,7 +2,6 @@ package engine
 
 import (
 	"fmt"
-	"path/filepath"
 	"slices"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -45,8 +44,11 @@ func OverridePin(root, recipeID, gate string) (GateSubject, error) {
 func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, error) {
 	if s.None {
 		remedy := "Run /bts-verify first."
-		if GatePinsCode(gate) {
+		switch {
+		case GatePinsCode(gate):
 			remedy = "An override that is not pinned would keep applying after the code changes."
+		case s.Changed:
+			remedy = "Restore the text the round read, or run a full verify round on the current text and grant on its findings."
 		}
 		return s, &PinRefusal{Reason: s.Why, Remedy: remedy}
 	}
@@ -75,13 +77,6 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 	}
 	if s.Doc == "" {
 		return s, nil
-	}
-	if h, ok, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, recipeID), s.Doc)); err == nil && ok && h != s.Rev {
-		return s, &PinRefusal{
-			Reason: s.Doc + " changed since the verify round the gate judges read it, so an override granted on the text now " +
-				"would not apply until a verify round reads that text",
-			Remedy: "Restore the text the round read, or run a full verify round on the current text and grant on its findings.",
-		}
 	}
 	// Fail open on a read error, as rule 3 itself does.
 	if dirty, err := state.DirtyVerifiedDocs(root, recipeID); err == nil && slices.Contains(dirty, s.Doc) {

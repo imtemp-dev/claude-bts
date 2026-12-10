@@ -61,9 +61,11 @@ An override names ONE gate, enumerates the findings it excuses, and pins a
 revision: it applies only while the gate judges that revision, since the
 judgement was about that text.  Once the gate judges another (a verify round
 on edited text, or an edit to the spec falsifier_assigned reads), the
-override is stale and the gate is enforced again.  It names the document the
-gate reads, at the revision the gate judges (the default for --doc; another
-document is refused).  A gate about the verify round judges the text the
+override is stale and the gate is enforced again; an override of a gate about
+the verify round also stops applying once the document is edited after that
+round, since the marker would certify text the round did not read.  It names
+the document the gate reads, at the revision the gate judges (the default for
+--doc; another document is refused).  A gate about the verify round judges the text the
 round read, so grant before editing it: an override is refused once the file
 has changed since that round, or while rule 3 blocks DONE on that document
 whatever is granted, and when grant would refuse on the gate's state, the
@@ -232,7 +234,7 @@ var recipeOverrideGrantCmd = &cobra.Command{
 		case engine.GateReadsSpecFile(gate):
 			fmt.Println("  Pinned to the spec as it is now. Editing it makes the override stale.")
 		default:
-			fmt.Println("  Pinned to the text the last verify round read. A verify round on edited text makes it stale.")
+			fmt.Println("  Pinned to the text the last verify round read. Editing " + rec.Doc + ", or a verify round on edited text, makes it stale.")
 		}
 		fmt.Printf("  This recipe now reports as overridden in `bts recipe status`, `bts doctor` and `bts stats`.\n")
 		return nil
