@@ -236,12 +236,17 @@ func CurrentDocHashes(root, recipeID string, records []OverrideRecord) map[strin
 
 // OverrideSummary renders live overrides for a one-line status display.
 func OverrideSummary(root, recipeID string, records []OverrideRecord) string {
-	live := LiveOverrides(records, CurrentDocHashes(root, recipeID, records))
-	if len(live) == 0 {
+	return SummarizeOverrides(LiveOverrides(records, CurrentDocHashes(root, recipeID, records)))
+}
+
+// SummarizeOverrides renders overrides for a one-line display: each gate,
+// with the number of findings it excuses.
+func SummarizeOverrides(recs []OverrideRecord) string {
+	if len(recs) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(live))
-	for _, r := range live {
+	parts := make([]string, 0, len(recs))
+	for _, r := range recs {
 		p := r.Gate
 		if n := len(r.Findings); n > 0 {
 			p += fmt.Sprintf("(%d findings)", n)

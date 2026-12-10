@@ -1,5 +1,12 @@
 package engine
 
+import (
+	"slices"
+	"strings"
+
+	"github.com/imtemp-dev/claude-bts/internal/state"
+)
+
 // HardGate is a deterministic enforcement point for a mandatory rule.
 // Each entry pairs a stable ID used in rule frontmatter (e.g., "{gate:
 // hard}" inline tags) with the source location that actually enforces it.
@@ -12,13 +19,20 @@ package engine
 //     stop hook's completion handlers check are exactly the entries that
 //     carry their marker;
 //   - TestRecipeProtocol_CompletionListsNameEveryGate: bts-recipe-protocol.md
-//     § Completion lists each of those gates under its marker.
+//     § Completion lists each of those gates under its marker;
+//   - TestGateRegistry_TypeGuardsMatchRegistry (internal/hook): a gate a
+//     handler checks only inside `if recipe.Type == "..."` carries exactly
+//     those types in Types.
 type HardGate struct {
-	ID          string   // stable identifier cited in rule docs
-	Markers     []string // completion markers the stop hook refuses while this gate fails; nil for a gate that guards a command or is advisory
-	Rule        string   // rule source (file:rule-number)
-	Enforcement string   // code location that enforces it
-	Summary     string   // one-line explanation
+	ID      string   // stable identifier cited in rule docs
+	Markers []string // completion markers the stop hook refuses while this gate fails; nil for a gate that guards a command or is advisory
+	// Types are the recipe types whose handler checks the gate, when the
+	// handler checks it for some types only; nil for every type that
+	// reaches its markers.
+	Types       []string
+	Rule        string // rule source (file:rule-number)
+	Enforcement string // code location that enforces it
+	Summary     string // one-line explanation
 }
 
 // The completion markers a gate can block, for HardGate.Markers.  A build
@@ -55,6 +69,7 @@ var HardGates = []HardGate{
 	{
 		ID:          "sync_check_before_final",
 		Markers:     []string{MarkerDone},
+		Types:       []string{"blueprint"},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 8",
 		Enforcement: "internal/cli/sync_check.go (changelog append) + internal/hook/stop.go:handleSpecDone (pass-after-last-modification ordering gate, blueprint)",
 		Summary:     "Block <bts>DONE</bts> unless a passing sync-check changelog entry postdates the last draft/improve/comment-apply action",
@@ -137,6 +152,7 @@ var HardGates = []HardGate{
 	{
 		ID:          "falsifiers_green",
 		Markers:     []string{MarkerImplementDone},
+		Types:       []string{"build"},
 		Rule:        "bts-recipe-build SKILL.md, Implement",
 		Enforcement: "internal/hook/stop_build.go:buildFalsifiersGreen (handleImplementDone, build recipes)",
 		Summary:     "IMPLEMENT DONE blocked for a build recipe unless every invariant's falsifier, [carried] ones included, passed on the current code hash",
@@ -144,6 +160,7 @@ var HardGates = []HardGate{
 	{
 		ID:          "falsifiers_able_to_fail",
 		Markers:     []string{MarkerImplementDone},
+		Types:       []string{"build"},
 		Rule:        "bts-implement SKILL.md, Step 5.2 Able to fail",
 		Enforcement: "internal/hook/stop_build.go:buildFalsifiersAbleToFail (handleImplementDone, build recipes)",
 		Summary:     "IMPLEMENT DONE blocked for a build recipe unless every invariant it introduces (not a [carried] one) has a falsifier that failed in its own test on a copy of the current code with the invariant's guard broken (bts falsifier mutate), or is recorded as not mutable",
@@ -348,6 +365,7 @@ var InvariantGates = []HardGate{
 	{
 		ID:          "falsifier_assigned",
 		Markers:     []string{MarkerDone},
+		Types:       []string{"blueprint"},
 		Rule:        "bts-level-criteria.md §Level 3 falsifiers_assigned",
 		Enforcement: "internal/engine/falsifier_checker.go:CheckFalsifierCoverage + internal/hook/stop.go:handleSpecDone",
 		Summary:     "Every invariant a spec declares must name the test, probe or observation that would prove it false; agreement about prose is not evidence that anything was executed",
@@ -482,4 +500,153 @@ func OverridableGates() []HardGate {
 		}
 	}
 	return out
+}
+
+// recipeMarkers are the completion markers each recipe type reaches, as
+// bts-recipe-protocol.md's lifecycle table and § Completion state them.
+// The stop hook picks a handler by the marker's text, not by the recipe's
+// type (a session that prints another type's marker still reaches that
+// marker's gates, issue #180), so the code has no per-type answer to hold
+// this map to: it is the protocol's, held to the rule by
+// TestRecipeProtocol_CompletionNamesEachMarkersTypes.
+var recipeMarkers = map[string][]string{
+	"blueprint": {MarkerDone, MarkerImplementDone},
+	"debug":     {MarkerDone, MarkerImplementDone},
+	"design":    {MarkerDone},
+	"analyze":   {MarkerDone},
+	"build":     {MarkerBuildDone, MarkerImplementDone},
+	"fix":       {MarkerFixDone},
+}
+
+// RecipeMarkers returns the completion markers a recipe of the given type
+// reaches.  A type bts does not know, or none (a recipe written before
+// types were recorded), gets every marker the stop hook would decide for
+// it: only a build recipe's DONE goes to the build handler.
+func RecipeMarkers(recipeType string) []string {
+	if m, ok := recipeMarkers[recipeType]; ok {
+		return m
+	}
+	return []string{MarkerDone, MarkerImplementDone, MarkerFixDone}
+}
+
+// gateEntry finds a gate in either registry.
+func gateEntry(id string) (HardGate, bool) {
+	for _, g := range HardGates {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	for _, g := range InvariantGates {
+		if g.ID == id {
+			return g, true
+		}
+	}
+	return HardGate{}, false
+}
+
+// GateMarkersFor returns the completion markers at which a recipe of the
+// given type has gate checked: the gate's markers that the type reaches,
+// or none when its handler checks it only for other types (Types).
+func GateMarkersFor(gate, recipeType string) []string {
+	g, ok := gateEntry(gate)
+	if !ok || (len(g.Types) > 0 && !slices.Contains(g.Types, recipeType)) {
+		return nil
+	}
+	var out []string
+	for _, m := range g.Markers {
+		if slices.Contains(RecipeMarkers(recipeType), m) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// GateAppliesTo reports whether a completion marker a recipe of the given
+// type reaches checks gate.  `bts recipe override grant` accepted a fix
+// recipe's override of review_before_done, which FIX DONE never checks,
+// and status, doctor and stats then reported it in force (issue #176).
+func GateAppliesTo(gate, recipeType string) bool {
+	return len(GateMarkersFor(gate, recipeType)) > 0
+}
+
+// GateUncheckedWhy says why no completion marker a recipe of the given
+// type reaches checks gate, for a refusal or a warning, or returns "" when
+// one does.
+func GateUncheckedWhy(gate, recipeType string) string {
+	g, ok := gateEntry(gate)
+	switch {
+	case !ok:
+		return "it is not a completion gate"
+	case GateAppliesTo(gate, recipeType):
+		return ""
+	case len(g.Types) > 0 && !slices.Contains(g.Types, recipeType):
+		return "the stop hook checks it only for " + kindOf(g.Types)
+	}
+	return "none of the completion markers " + RecipeKind(recipeType) + " reaches checks it"
+}
+
+// RecipeKind names a recipe by its type for a message: "a fix recipe",
+// "an analyze recipe", or "a recipe with no type".
+func RecipeKind(recipeType string) string {
+	if recipeType == "" {
+		return "a recipe with no type"
+	}
+	return kindOf([]string{recipeType})
+}
+
+// kindOf names recipes of any of the given types: "a blueprint recipe",
+// "a blueprint or build recipe".
+func kindOf(types []string) string {
+	article := "a "
+	if strings.ContainsRune("aeiou", rune(types[0][0])) {
+		article = "an "
+	}
+	return article + strings.Join(types, " or ") + " recipe"
+}
+
+// OverridableGatesFor returns the IDs of the overridable gates the stop
+// hook checks for a recipe of the given type.
+func OverridableGatesFor(recipeType string) []string {
+	var out []string
+	for _, g := range OverridableGates() {
+		if GateAppliesTo(g.ID, recipeType) {
+			out = append(out, g.ID)
+		}
+	}
+	return out
+}
+
+// MarkerPassed reports whether a recipe in the given phase is past a
+// completion marker in its lifecycle, so its protocol does not print that
+// marker again: DONE moves a recipe to finalize, after which come the
+// implement phases; IMPLEMENT DONE and FIX DONE move it to complete.  (The
+// stop hook would still decide a DONE printed in an implement phase, since
+// it picks a handler by the marker's text.)  A cancelled recipe has passed
+// nothing, and reaches no marker again.
+func MarkerPassed(marker, phase string) bool {
+	switch marker {
+	case MarkerDone, MarkerBuildDone:
+		return phase == "finalize" || phase == "complete" || state.IsImplementPhase(phase)
+	case MarkerImplementDone, MarkerFixDone:
+		return phase == "complete"
+	}
+	return false
+}
+
+// GatePassed reports whether a recipe is past every marker at which it
+// has gate checked, so its lifecycle does not reach that gate again.  It
+// is false for a gate the recipe never has checked.
+func GatePassed(gate string, r *state.RecipeState) bool {
+	markers := GateMarkersFor(gate, r.Type)
+	for _, m := range markers {
+		if !MarkerPassed(m, r.Phase) {
+			return false
+		}
+	}
+	return len(markers) > 0
+}
+
+// MarkerLabel is the marker as a session prints it, for messages.
+func MarkerLabel(marker string) string {
+	return "<bts>" + strings.TrimSuffix(marker, " build") + "</bts>"
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
@@ -69,8 +70,8 @@ func gatherOutcomes(root string) ([]RecipeOutcome, error) {
 			o.FinalStatus = entries[len(entries)-1].Status
 		}
 
-		if recs, oerr := state.ReadOverrides(root, r.ID); oerr == nil {
-			for _, o2 := range state.LiveOverrides(recs, state.CurrentDocHashes(root, r.ID, recs)) {
+		if view, oerr := engine.RecipeOverrides(root, r); oerr == nil {
+			for _, o2 := range view.InForce {
 				o.Overrides = append(o.Overrides, o2.Gate)
 			}
 		}

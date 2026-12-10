@@ -385,6 +385,10 @@ bts recipe override grant {id} --gate replicated_clean_pass --doc draft.md \
   replaces. Gates that are not about findings (a missing full pass, an
   unreplicated round) take `--no-findings` instead; the block message
   tells you which one applies.
+- It is **read by a gate**.  An override is refused for a gate no
+  completion marker of the recipe's type checks, for one whose markers
+  the recipe is already past, and on a cancelled recipe: it would report
+  the recipe as overridden and change nothing.
 - It **names the document** and is **pinned** to the revision it was
   granted on. `--doc` is required for every document-scoped gate, and
   the file must be readable — an override that is not pinned matches
