@@ -169,6 +169,54 @@ func TestRecipeProtocol_CompletionListsNameEveryGate(t *testing.T) {
 	}
 }
 
+// Each § Completion subsection opens by naming the recipe types its marker
+// is for ("`<bts>DONE</bts>` on a blueprint, design, analyze or debug
+// recipe").  RecipeMarkers is the same map in code, and
+// `bts recipe override grant` refuses an override of a gate whose markers
+// the recipe's type never reaches (issue #176), so the two must agree.
+func TestRecipeProtocol_CompletionNamesEachMarkersTypes(t *testing.T) {
+	// The rule is compared over RecipeTypes, so a type the map names that
+	// RecipeTypes does not, or the reverse, would escape the comparison.
+	mapped := map[string]bool{}
+	for typ := range recipeMarkers {
+		mapped[typ] = true
+	}
+	if missing, extra := diffSets(RecipeTypes, mapped); len(missing) > 0 || len(extra) > 0 {
+		t.Errorf("recipeMarkers has no entry for %v, and an entry for %v that RecipeTypes does not know", missing, extra)
+	}
+	sections := ruleSections(readRule(t, "bts-recipe-protocol.md"), "## Completion")
+	phrase := regexp.MustCompile(`on an? ([a-z, ]+?) recipe`)
+	for marker, heading := range completionHeadings {
+		body := sections[heading]
+		opening, _, _ := strings.Cut(strings.TrimSpace(body), "\n\n")
+		m := phrase.FindStringSubmatch(opening)
+		if m == nil {
+			t.Errorf("%s: %q does not open by naming the recipe types it is for (\"... on a <type> or <type> recipe\")", marker, heading)
+			continue
+		}
+		named := map[string]bool{}
+		for _, part := range strings.Split(m[1], ",") {
+			for _, typ := range strings.Split(part, " or ") {
+				if typ = strings.TrimSpace(typ); typ != "" {
+					named[typ] = true
+				}
+			}
+		}
+		want := map[string]bool{}
+		for typ := range RecipeTypes {
+			for _, mk := range RecipeMarkers(typ) {
+				if mk == marker {
+					want[typ] = true
+				}
+			}
+		}
+		if missing, extra := diffSets(want, named); len(missing) > 0 || len(extra) > 0 {
+			t.Errorf("%s: RecipeMarkers gives it to %v, which %q does not name; it names %v, which RecipeMarkers does not give it",
+				marker, missing, heading, extra)
+		}
+	}
+}
+
 // ruleSections splits the part of a rule file under the level-2 heading
 // parent into its level-3 subsections, keyed by heading line.
 func ruleSections(text, parent string) map[string]string {

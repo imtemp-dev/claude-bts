@@ -367,12 +367,39 @@ func checkUnrecordedRevisions(root, recipeID string) []doctorIssue {
 // hard gates with seven majors open, and `bts doctor` reported a healthy
 // recipe, because the decisions lived only as prose in changelog.jsonl.
 func checkActiveOverrides(root, recipeID string) []doctorIssue {
-	records, err := state.ReadOverrides(root, recipeID)
-	if err != nil || len(records) == 0 {
+	recipe, err := state.LoadRecipeState(root, recipeID)
+	if err != nil {
+		return nil
+	}
+	view, err := engine.RecipeOverrides(root, recipe)
+	if err != nil {
 		return nil
 	}
 	var issues []doctorIssue
-	for _, r := range state.LiveOverrides(records, state.CurrentDocHashes(root, recipeID, records)) {
+	// An override the recipe's completion gates never read must not read
+	// as one in force.  grant refuses these now (issue #176); a ledger may
+	// still hold ones granted before, or written by hand, and revoking is
+	// how to clear them.  Only the ones pinned to the document or code as
+	// it is are named, the ones doctor reported in force before: a stale
+	// one would not apply even where a gate read it.  A cancelled recipe's
+	// are not: nothing reads it again, so there is nothing to clear.
+	if len(view.Inapplicable) > 0 && recipe.Phase != "cancelled" {
+		current := state.CurrentDocHashes(root, recipeID, view.Inapplicable)
+		for _, r := range state.LiveOverrides(view.Inapplicable, current) {
+			why := engine.GateUncheckedWhy(r.Gate, recipe.Type)
+			if !engine.IsOverridableGate(r.Gate) {
+				why = "it is not a gate an override can pass"
+			}
+			issues = append(issues, doctorIssue{
+				level:   "warning",
+				section: "verification",
+				message: fmt.Sprintf("override of %s%s has no effect: %s, so the recipe's completion gates never read it", r.Gate, docSuffix(r.Doc), why),
+				fix: "`bts recipe override revoke " + recipeID + " --gate " + r.Gate +
+					" --reason \"no completion gate of this recipe reads it\"` clears it",
+			})
+		}
+	}
+	for _, r := range view.InForce {
 		what := r.Gate
 		if r.Doc != "" {
 			what += " on " + r.Doc
@@ -392,6 +419,17 @@ func checkActiveOverrides(root, recipeID string) []doctorIssue {
 			fix: "keep it if the judgement still holds, or `bts recipe override revoke " + recipeID +
 				" --gate " + r.Gate + " --reason \"...\"` to put the gate back",
 		})
+	}
+	// A marker passed under an override stays on the record (issue #174).
+	// It is history, with nothing to fix, so it is info: a warning would
+	// fail `bts doctor --strict` for good, and revoking no longer removes
+	// it.
+	for _, p := range view.Passed {
+		msg := fmt.Sprintf("override of %s%s: %s", p.Gate, docSuffix(p.Doc), p.How())
+		if p.Reason != "" {
+			msg += " — " + state.TruncateRunes(strings.ReplaceAll(p.Reason, "\n", " "), 120)
+		}
+		issues = append(issues, doctorIssue{level: "info", section: "verification", message: msg})
 	}
 	return issues
 }

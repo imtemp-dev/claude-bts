@@ -48,6 +48,7 @@ type Manifest struct {
 	Outcome         string `json:"outcome,omitempty"`       // "done", "cancelled", or "" while open
 	CompletedVia    string `json:"completed_via,omitempty"` // "gate", "forced", "unknown"
 	ActiveOverrides int    `json:"active_overrides,omitempty"`
+	PassedOverrides int    `json:"passed_overrides,omitempty"` // overrides on the record of a completion marker the recipe is past: recorded by the hook, or for an older or forced completion the grants that stood then (engine.OverrideView.Passed)
 	Branch          string `json:"branch,omitempty"`
 	HeadSHA         string `json:"head_sha,omitempty"`
 	Dirty           bool   `json:"dirty,omitempty"`

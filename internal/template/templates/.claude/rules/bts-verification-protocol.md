@@ -385,6 +385,10 @@ bts recipe override grant {id} --gate replicated_clean_pass --doc draft.md \
   replaces. Gates that are not about findings (a missing full pass, an
   unreplicated round) take `--no-findings` instead; the block message
   tells you which one applies.
+- It is **read by a gate**.  An override is refused for a gate no
+  completion marker of the recipe's type checks, for one whose markers
+  the recipe is already past, and on a cancelled recipe: it would report
+  the recipe as overridden and change nothing.
 - It **names the document** and is **pinned** to the revision it was
   granted on. `--doc` is required for every document-scoped gate, and
   the file must be readable — an override that is not pinned matches
@@ -394,8 +398,11 @@ bts recipe override grant {id} --gate replicated_clean_pass --doc draft.md \
   too: without knowing which text is in front of it, an override is not
   evidence about anything.
 - It is **visible**: `bts recipe status`, `bts doctor` and `bts stats`
-  report the recipe as overridden until it is revoked, and `bts stats`
-  excludes it from any claim that the gates held.
+  report the recipe as overridden while the override is in force, and
+  `bts stats` excludes it from any claim that the gates held.  Once a
+  completion gate passes under it, the stop hook records that on the
+  phase change, and the recipe's history keeps it: a later edit or a
+  revoke does not take it off the record.
 
 Revoke with `bts recipe override revoke {id} --gate <gate> --reason "..."`.
 

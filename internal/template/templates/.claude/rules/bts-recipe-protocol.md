@@ -118,7 +118,9 @@ The stop hook decides each completion marker and refuses it while any gate
 listed under it fails.  This section is authoritative for which gates each
 marker has; the owning skill says how to meet each one.  The IDs are the
 gate registry's, and `bts recipe override list --gates` shows the ones a
-recorded override can pass.
+recorded override can pass.  `bts recipe override grant` refuses one for a
+gate no marker of the recipe's type lists, or whose markers the recipe is
+already past: its completion gates would never read it.
 
 ### Spec Completion
 `<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,
@@ -150,7 +152,7 @@ Then, in this order:
 - `build_verify_clean`: express recipes, in place of `build_review_clean`; `bts verify` of final.md as it is now finds no critical or major
 
 ### Implementation Completion
-`<bts>IMPLEMENT DONE</bts>`:
+`<bts>IMPLEMENT DONE</bts>` on a blueprint, build or debug recipe:
 - `spec_before_code`: tasks.json exists, and every task is `done` or `skipped` (none `blocked` or `pending`)
 - `test_after_implement`: test-results.json shows status=pass
 - `tests_cover_current_code`: those tests ran on the code as it is now
@@ -171,7 +173,7 @@ are recorded for follow-up and do not block completion.  Its existence is
 `sync_after_test`, and its rows' shape is `deviation_driver_required`.
 
 ### Fix Completion
-`<bts>FIX DONE</bts>`, once fix-spec.md exists:
+`<bts>FIX DONE</bts>` on a fix recipe, once fix-spec.md exists:
 - `verify_after_modification`: the verified fix-spec.md is unchanged since its last round
 - `test_after_implement`: test-results.json shows status=pass
 - `tests_cover_current_code`: those tests ran on the code as it is now

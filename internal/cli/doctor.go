@@ -33,10 +33,27 @@ var doctorCmd = &cobra.Command{
 }
 
 type doctorIssue struct {
-	level   string // "error", "warning"
+	level   string // "error", "warning", or "info": printed, not counted, and not failing --strict
 	section string // "documents", "manifest", "flow"
 	message string
 	fix     string // resolution guidance
+}
+
+// tallyIssues counts a recipe's errors and warnings.  An info issue is
+// neither: it is printed, and `--strict` does not fail on it (a completion
+// passed under an override stays on the record, with nothing to fix).
+// Any other level counts as a warning.
+func tallyIssues(issues []doctorIssue) (errs, warns int) {
+	for _, iss := range issues {
+		switch iss.level {
+		case "error":
+			errs++
+		case "info":
+		default:
+			warns++
+		}
+	}
+	return errs, warns
 }
 
 func runDoctor(cmd *cobra.Command, args []string) error {
@@ -159,31 +176,31 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		issues = append(issues, checkOpenDecisions(root, recipe.ID)...)
 		issues = append(issues, checkGateEvidence(root, recipe.ID)...)
 
-		if len(issues) == 0 {
+		errs, warns := tallyIssues(issues)
+		if errs+warns == 0 {
 			fmt.Println("   ✓ All checks pass")
-		} else {
-			for _, iss := range issues {
-				mark := "✗"
-				if iss.level == "warning" {
-					mark = "⚠"
-				}
-				fmt.Printf("   %s [%s] %s\n", mark, iss.section, iss.message)
-				if iss.fix != "" {
-					fmt.Printf("     → %s\n", iss.fix)
-				}
+		}
+		for _, iss := range issues {
+			mark := "✗"
+			switch iss.level {
+			case "warning":
+				mark = "⚠"
+			case "info":
+				mark = "ℹ"
+			}
+			fmt.Printf("   %s [%s] %s\n", mark, iss.section, iss.message)
+			if iss.fix != "" {
+				fmt.Printf("     → %s\n", iss.fix)
 			}
 		}
 
 		for _, iss := range issues {
-			if iss.level == "error" {
-				totalErrors++
-				if iss.fix != "" && len(quickFixes) < 3 {
-					quickFixes = append(quickFixes, iss.fix)
-				}
-			} else {
-				totalWarnings++
+			if iss.level == "error" && iss.fix != "" && len(quickFixes) < 3 {
+				quickFixes = append(quickFixes, iss.fix)
 			}
 		}
+		totalErrors += errs
+		totalWarnings += warns
 	}
 
 	// Project-level checks

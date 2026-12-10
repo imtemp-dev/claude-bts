@@ -36,6 +36,31 @@ type ChangelogEntry struct {
 	// build ran which phase (trial problem #55). Absent on entries written
 	// before the field existed.
 	BtsVersion string `json:"bts_version,omitempty"`
+	// Passed is what the Stop hook recorded when this phase change passed
+	// a completion marker: the marker and the overrides that carried the
+	// recipe past its gates.  Absent on other entries, on a phase set by
+	// hand, and on entries written before it existed.
+	Passed *MarkerRecord `json:"passed,omitempty"`
+}
+
+// MarkerRecord is what the Stop hook records when a recipe passes a
+// completion marker.  Overrides is empty, not absent, when no override
+// was applied, so a reader tells "none applied" from an entry written
+// before the record existed.  The reports read it in place of asking
+// whether an override still matches the text: one that carried the
+// recipe past its gate stays on the record after the document or code
+// changes, or the override is revoked (issue #174).
+type MarkerRecord struct {
+	Marker    string        `json:"marker"`
+	Overrides []OverrideRef `json:"overrides"`
+}
+
+// OverrideRef names the ledger record of an override the hook applied:
+// its gate, its document and the revision it was pinned to.
+type OverrideRef struct {
+	Gate    string `json:"gate"`
+	Doc     string `json:"doc,omitempty"`
+	DocHash string `json:"doc_hash,omitempty"`
 }
 
 // ChangelogPath returns the changelog file path for a recipe.
@@ -78,6 +103,19 @@ const (
 // LogPhaseChangeVia is LogPhaseChange with the source of the change, kept on
 // the changelog entry.
 func LogPhaseChangeVia(root, recipeID, from, to, via string) error {
+	return logPhaseChange(root, recipeID, from, to, via, nil)
+}
+
+// LogMarkerPassed is LogPhaseChangeVia for a completion through the Stop
+// hook's gates (PhaseViaGate), with what the hook recorded at the marker.
+func LogMarkerPassed(root, recipeID, from, to string, rec *MarkerRecord) error {
+	if rec != nil && rec.Overrides == nil {
+		rec.Overrides = []OverrideRef{}
+	}
+	return logPhaseChange(root, recipeID, from, to, PhaseViaGate, rec)
+}
+
+func logPhaseChange(root, recipeID, from, to, via string, passed *MarkerRecord) error {
 	// A move to the phase the recipe is already in is no transition: it
 	// wrote "discovery → discovery" rows that `bts stats` printed as extra
 	// 0 s stages (trial problem #94).
@@ -92,6 +130,7 @@ func LogPhaseChangeVia(root, recipeID, from, to, via string) error {
 		Action: "phase",
 		Result: shown + " → " + to,
 		Via:    via,
+		Passed: passed,
 	})
 	// Observers run after the entry is written, so they can read it.
 	for _, o := range phaseObservers {

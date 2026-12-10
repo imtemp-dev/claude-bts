@@ -34,7 +34,10 @@ import (
 //   - It pins the revision it was granted on. Edit the document and the
 //     override goes stale, because the judgement was about that text.
 //   - It lives in tracked state and surfaces in status, doctor and stats
-//     for the life of the recipe.
+//     while it is in force.  Once a completion gate passes under it, the
+//     Stop hook records that on the phase change (MarkerRecord), and the
+//     recipe's history keeps it whatever is edited or revoked after
+//     (issue #174).
 
 // OverrideRecord is one operator decision to proceed past a hard gate.
 type OverrideRecord struct {
@@ -178,9 +181,26 @@ func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) Ove
 // the same way as grants meant `revoke --gate G` (no --doc) filed itself
 // under a key nothing had ever granted.
 func LiveOverrides(records []OverrideRecord, current map[string]string) []OverrideRecord {
-	byKey := map[string]OverrideRecord{}
+	var out []OverrideRecord
+	for _, i := range StandingOverrides(records) {
+		r := records[i]
+		if current != nil && r.DocHash != "" && current[r.Doc] != r.DocHash {
+			continue // granted on text the document no longer carries
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// StandingOverrides returns the positions in records of the grants that
+// stand: the newest per gate and document that no later revocation took
+// back, in the order their gate and document first appear.  It is
+// LiveOverrides without the staleness filter, by position, so a reader
+// can tell two identical records apart.
+func StandingOverrides(records []OverrideRecord) []int {
+	byKey := map[string]int{}
 	var order []string
-	for _, r := range records {
+	for i, r := range records {
 		if r.Revoked {
 			for _, key := range order {
 				gate, doc, _ := strings.Cut(key, "\x00")
@@ -194,18 +214,13 @@ func LiveOverrides(records []OverrideRecord, current map[string]string) []Overri
 		if !slices.Contains(order, key) {
 			order = append(order, key)
 		}
-		byKey[key] = r
+		byKey[key] = i
 	}
-	var out []OverrideRecord
+	var out []int
 	for _, key := range order {
-		r, ok := byKey[key]
-		if !ok {
-			continue
+		if i, ok := byKey[key]; ok {
+			out = append(out, i)
 		}
-		if current != nil && r.DocHash != "" && current[r.Doc] != r.DocHash {
-			continue // granted on text the document no longer carries
-		}
-		out = append(out, r)
 	}
 	return out
 }
@@ -236,12 +251,17 @@ func CurrentDocHashes(root, recipeID string, records []OverrideRecord) map[strin
 
 // OverrideSummary renders live overrides for a one-line status display.
 func OverrideSummary(root, recipeID string, records []OverrideRecord) string {
-	live := LiveOverrides(records, CurrentDocHashes(root, recipeID, records))
-	if len(live) == 0 {
+	return SummarizeOverrides(LiveOverrides(records, CurrentDocHashes(root, recipeID, records)))
+}
+
+// SummarizeOverrides renders overrides for a one-line display: each gate,
+// with the number of findings it excuses.
+func SummarizeOverrides(recs []OverrideRecord) string {
+	if len(recs) == 0 {
 		return ""
 	}
-	parts := make([]string, 0, len(live))
-	for _, r := range live {
+	parts := make([]string, 0, len(recs))
+	for _, r := range recs {
 		p := r.Gate
 		if n := len(r.Findings); n > 0 {
 			p += fmt.Sprintf("(%d findings)", n)

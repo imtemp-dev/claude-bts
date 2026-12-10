@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
@@ -69,9 +71,20 @@ func gatherOutcomes(root string) ([]RecipeOutcome, error) {
 			o.FinalStatus = entries[len(entries)-1].Status
 		}
 
-		if recs, oerr := state.ReadOverrides(root, r.ID); oerr == nil {
-			for _, o2 := range state.LiveOverrides(recs, state.CurrentDocHashes(root, r.ID, recs)) {
-				o.Overrides = append(o.Overrides, o2.Gate)
+		// The gates it passed under an override stay on the record after
+		// the code or document changes (issue #174), so the recipe stays
+		// out of the means; the ones in force would carry it past the
+		// gates it has still to pass.
+		if view, oerr := engine.RecipeOverrides(root, r); oerr == nil {
+			for _, p := range view.Passed {
+				if !slices.Contains(o.Overrides, p.Gate) {
+					o.Overrides = append(o.Overrides, p.Gate)
+				}
+			}
+			for _, o2 := range view.InForce {
+				if !slices.Contains(o.Overrides, o2.Gate) {
+					o.Overrides = append(o.Overrides, o2.Gate)
+				}
 			}
 		}
 

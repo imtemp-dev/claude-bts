@@ -111,10 +111,16 @@ var recipeStatusCmd = &cobra.Command{
 		// An overridden recipe must never read as an ordinary one. A
 		// measured recipe finalized past two hard gates and every status
 		// surface went on reporting it as a clean completion.
-		if recs, oerr := state.ReadOverrides(root, recipe.ID); oerr == nil {
-			if summary := state.OverrideSummary(root, recipe.ID, recs); summary != "" {
+		if view, oerr := engine.RecipeOverrides(root, recipe); oerr == nil {
+			if summary := state.SummarizeOverrides(view.InForce); summary != "" {
 				fmt.Printf("  Overrides:    %s\n", summary)
 				fmt.Printf("                (gates bypassed by recorded operator decision — `bts recipe override list`)\n")
+			}
+			// Once a marker passes under an override, the record keeps it
+			// whatever is edited after (issue #174).
+			if summary := passedSummary(view.Passed); summary != "" {
+				fmt.Printf("  Passed under: %s\n", summary)
+				fmt.Printf("                (completion markers passed under a recorded override)\n")
 			}
 		}
 		// A retired falsifier is skipped by the gates, so it is shown

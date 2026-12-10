@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 	"github.com/imtemp-dev/claude-bts/pkg/version"
 )
@@ -234,8 +235,9 @@ func Sync(root, recipeID string) error {
 	case "cancelled":
 		m.Outcome = "cancelled"
 	}
-	if recs, err := state.ReadOverrides(root, recipeID); err == nil && len(recs) > 0 {
-		m.ActiveOverrides = len(state.LiveOverrides(recs, state.CurrentDocHashes(root, recipeID, recs)))
+	if view, err := engine.RecipeOverrides(root, r); err == nil {
+		m.ActiveOverrides = len(view.InForce)
+		m.PassedOverrides = len(view.Passed)
 	}
 	if err := state.WriteJSON(filepath.Join(stage, ManifestFile), m); err != nil {
 		return err

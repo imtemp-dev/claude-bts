@@ -131,6 +131,7 @@ Optional fields:
 - `result` (string): summary of outcome
 - `level` (number): level after this action
 - `bts_version` (string): the bts build that wrote the entry; bts stamps it. Every phase change is an entry with action `phase` and result `<from> → <to>`
+- `passed` (object): on the `phase` entry of a completion through the stop hook's gates, the `marker` it passed (`DONE`, `DONE build` for a build recipe's DONE, `IMPLEMENT DONE` or `FIX DONE`) and the `overrides` (each `gate`, `doc`, `doc_hash`) its gates applied, `[]` when none did; the stop hook writes it, and the reports read it as the recipe's history
 
 ## verify-log.jsonl
 
