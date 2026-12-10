@@ -49,7 +49,7 @@ Required fields:
 - `documents` (object): keys are file paths, values are DocumentEntry objects
 
 DocumentEntry required fields:
-- `type` (string): one of "research", "wireframe", "scope", "draft", "debate", "simulation", "verification", "implementation", "test-result", "deviation", "review", "final"
+- `type` (string): one of "discover", "research", "scope", "domain", "architect-decision", "wireframe", "draft", "debate", "simulation", "verification", "implementation", "test-result", "deviation", "review", "final"; older recipes may carry "finalize" for final.md, which is still accepted, but `bts recipe log` records "final"
 - `created_at` (string): ISO 8601 timestamp
 
 DocumentEntry optional fields:

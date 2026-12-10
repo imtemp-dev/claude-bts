@@ -32,21 +32,21 @@ func readRule(t *testing.T, name string) string {
 }
 
 // schemaEnumLine returns the line of bts-schema.md that documents field in
-// the recipe.json section: the first "- `field` (string):" line after the
-// "recipe.json" heading.
-func schemaEnumLine(t *testing.T, field string) string {
+// one file's section: the first "- `field` (string):" line after the
+// heading that names file.
+func schemaEnumLine(t *testing.T, file, field string) string {
 	t.Helper()
-	inRecipe := false
+	inSection := false
 	for _, l := range strings.Split(readRule(t, "bts-schema.md"), "\n") {
 		if strings.HasPrefix(l, "#") {
-			inRecipe = strings.Contains(l, "recipe.json")
+			inSection = strings.Contains(l, file)
 			continue
 		}
-		if inRecipe && strings.HasPrefix(l, "- `"+field+"` (string):") {
+		if inSection && strings.HasPrefix(l, "- `"+field+"` (string):") {
 			return l
 		}
 	}
-	t.Fatalf("bts-schema.md has no recipe.json `%s` line", field)
+	t.Fatalf("bts-schema.md has no %s `%s` line", file, field)
 	return ""
 }
 
@@ -75,16 +75,28 @@ func diffSets(want, got map[string]bool) (missing, extra []string) {
 }
 
 func TestSchemaRule_RecipeTypesMatchValidator(t *testing.T) {
-	missing, extra := diffSets(RecipeTypes, quotedNames(schemaEnumLine(t, "type")))
+	missing, extra := diffSets(RecipeTypes, quotedNames(schemaEnumLine(t, "recipe.json", "type")))
 	if len(missing)+len(extra) > 0 {
 		t.Errorf("bts-schema.md's recipe.json type list differs from engine.RecipeTypes: missing %v, not accepted %v", missing, extra)
 	}
 }
 
 func TestSchemaRule_RecipePhasesMatchValidator(t *testing.T) {
-	missing, extra := diffSets(RecipePhases, quotedNames(schemaEnumLine(t, "phase")))
+	missing, extra := diffSets(RecipePhases, quotedNames(schemaEnumLine(t, "recipe.json", "phase")))
 	if len(missing)+len(extra) > 0 {
 		t.Errorf("bts-schema.md's recipe.json phase list differs from engine.RecipePhases: missing %v, not accepted %v", missing, extra)
+	}
+}
+
+// The manifest's document types had fallen four behind the validator
+// (discover, finalize, domain, architect-decision; issue #164), so an
+// agent reading the rule would take accepted types for invalid: three
+// that `bts recipe log` records, and the "finalize" older recipes carry
+// for final.md.
+func TestSchemaRule_ManifestDocTypesMatchValidator(t *testing.T) {
+	missing, extra := diffSets(ManifestDocTypes, quotedNames(schemaEnumLine(t, "manifest.json", "type")))
+	if len(missing)+len(extra) > 0 {
+		t.Errorf("bts-schema.md's manifest.json document type list differs from engine.ManifestDocTypes: missing %v, not accepted %v", missing, extra)
 	}
 }
 
