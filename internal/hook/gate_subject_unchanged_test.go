@@ -17,7 +17,9 @@ import (
 // decides.  oldRoundArgs, oldFalsifierArgs and oldCodeArgs are the hook's
 // call-site arguments before the move, copied from it, and
 // oldCodeGateSites and oldSpecFileGateSites the gates each kind of site
-// judged; each scenario requires SubjectOf to equal them for every gate.
+// judged; each scenario requires SubjectOf to equal them for every gate,
+// but for one change made since: no grant applies to a round whose
+// document is no longer the text the round read (issue #193).
 
 // oldCodeGateSites are the gates the hook judged by the code's fingerprint
 // before the move: the ones it passed to implementGate.
@@ -80,6 +82,7 @@ func oldCodeArgs(root, id string) (hash string, read bool) {
 func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 	type round = state.VerifyLogEntry
 	draftHash := "sha256:" + "d1"
+	draftNow := writeAndHash(t, filepath.Join(t.TempDir(), "draft.md"), "# draft\n")
 	cases := []struct {
 		name  string
 		log   []round // nil: no verify log
@@ -90,9 +93,16 @@ func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 			{Iteration: 1, Doc: "draft.md", DocHash: "sha256:a"},
 			{Iteration: 2, Doc: "draft.md", DocHash: draftHash, Major: 1},
 		}},
+		{name: "draft.md rounds, the last pinned to the text as it is", log: []round{
+			{Iteration: 1, Doc: "draft.md", DocHash: "sha256:a"},
+			{Iteration: 2, Doc: "draft.md", DocHash: draftNow, Major: 1},
+		}},
 		{name: "draft.md's last round recorded no revision", log: []round{
 			{Iteration: 1, Doc: "draft.md", DocHash: "sha256:a"},
 			{Iteration: 2, Doc: "draft.md"},
+		}},
+		{name: "draft.md's last round recorded a path that did not resolve, and no revision", log: []round{
+			{Iteration: 1, Doc: "draft.md", DocPath: "specs/draft.md"},
 		}},
 		{name: "another document's round after draft.md's", log: []round{
 			{Iteration: 1, Doc: "draft.md", DocHash: draftHash},
@@ -137,6 +147,14 @@ func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 			if !reflect.DeepEqual(oldEntry, newEntry) {
 				t.Errorf("the round the DONE gates judge changed: was %+v, now %+v", oldEntry, newEntry)
 			}
+			// The change since the move: the round's document is no
+			// longer the text it recorded reading, so no grant applies.
+			changed := false
+			if oldEntry != nil && oldEntry.DocHash != "" && oldDoc != "" {
+				if h, ok, err := state.FileContentHash(filepath.Join(dir, oldDoc)); err == nil && ok && h != oldEntry.DocHash {
+					changed = true
+				}
+			}
 			fDoc, fHash := oldFalsifierArgs(root, id)
 			cHash, cRead := oldCodeArgs(root, id)
 			// The hook picks a handler by the marker's text, not by the
@@ -156,7 +174,7 @@ func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 					case oldSpecFileGateSites[g.ID]:
 						want = engine.GateSubject{Doc: fDoc, Rev: fHash}
 					default:
-						want = engine.GateSubject{Doc: oldDoc, Rev: oldHash, None: oldEntry == nil}
+						want = engine.GateSubject{Doc: oldDoc, Rev: oldHash, None: oldEntry == nil || changed, Changed: changed}
 					}
 					got.Why = ""
 					if got != want {

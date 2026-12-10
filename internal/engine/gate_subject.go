@@ -36,10 +36,14 @@ type GateSubject struct {
 	// Rev is the revision a pinned grant must carry to apply.  "" when it
 	// cannot be known, so that no pinned grant applies.
 	Rev string
-	// None is set when the gate has nothing to judge yet, so that no
-	// grant applies: no verify round is recorded, or the code has no
-	// fingerprint.
+	// None is set when no grant can apply: the gate has nothing to judge
+	// yet (no verify round is recorded, or the code has no fingerprint),
+	// or Changed.
 	None bool
+	// Changed is set, with None, when the round's document is no longer
+	// the text the round read: DONE would certify text no grant was
+	// weighed on (issue #193).
+	Changed bool
 	// Why says why, when None.
 	Why string
 }
@@ -79,15 +83,40 @@ func SpecRound(root, recipeID string) (*state.VerifyLogEntry, error) {
 // revision_recorded_before_final, the gate that fires precisely when a
 // round recorded no revision, could never be overridden: grant refuses an
 // unpinned override, and a pinned one cannot match an empty revision.
+//
+// The fallback reads the document in the recipe's directory, where grant
+// pins it, even when the round recorded a path: `bts recipe log` records
+// the path its --doc resolved to and no revision when nothing was there.
+//
+// A grant applies only while the document is still the text the round
+// read, since that is the text DONE certifies (decision D1 (C) of the
+// override liveness plan).  Matching the round's revision alone let a
+// grant on a delta round's text pass DONE on text reverted to an earlier
+// full pass, or edited after a round when no full pass was recorded, which
+// rule 3 does not see: it compares the file with the last full pass (issue
+// #193).  The document is read where the round read it, and a file that
+// cannot be read is judged on the round as recorded, as rule 3 does.
 func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	if e == nil {
 		return GateSubject{None: true, Why: "no verify round is recorded, so the gate has nothing to judge yet"}
 	}
 	s := GateSubject{Doc: e.Doc, Rev: e.DocHash}
-	if s.Rev == "" && s.Doc != "" {
+	if s.Doc == "" {
+		return s
+	}
+	if s.Rev == "" {
 		if h, ok, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, recipeID), s.Doc)); err == nil && ok {
 			s.Rev = h
 		}
+		return s
+	}
+	path := filepath.Join(state.RecipeDir(root, recipeID), s.Doc)
+	if e.DocPath != "" {
+		path = filepath.Join(root, e.DocPath)
+	}
+	if h, ok, err := state.FileContentHash(path); err == nil && ok && h != s.Rev {
+		s.None, s.Changed = true, true
+		s.Why = s.Doc + " changed since the verify round the gate judges read it, and an override applies only to the text that round read"
 	}
 	return s
 }
