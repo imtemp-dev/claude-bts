@@ -62,8 +62,10 @@ revision it was granted on — edit the document and it goes stale, because the
 judgement was about that text.  It is refused for a gate the recipe will not
 reach: one no completion marker of its type checks, one whose markers the
 recipe is already past, or any gate of a cancelled recipe.  It lives in
-tracked state and shows up in status, doctor and stats for the life of the
-recipe.
+tracked state and shows up in status, doctor and stats while it is in force.
+Once a completion gate passes under it, the stop hook records that on the
+phase change, and the recipe's history keeps it whatever is edited or
+revoked after.
 
 The implement gates (falsifiers_green, falsifiers_able_to_fail,
 interrogate_clean, app_proven, review_before_done, sync_after_test) are
@@ -214,7 +216,7 @@ var recipeOverrideGrantCmd = &cobra.Command{
 
 var recipeOverrideListCmd = &cobra.Command{
 	Use:   "list [recipe-id]",
-	Short: "Show the overrides in force on a recipe",
+	Short: "Show the overrides in force on a recipe, and those it passed a gate under",
 	Args:  cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if gates, _ := cmd.Flags().GetBool("gates"); gates {
@@ -240,10 +242,10 @@ var recipeOverrideListCmd = &cobra.Command{
 			return fmt.Errorf("read overrides: %w", err)
 		}
 		all, _ := cmd.Flags().GetBool("all")
-		// Without --all the list is the overrides in force: the ones a
-		// gate would apply now.  Every row says what its record means now,
-		// so under --all a stale or revoked grant does not read as a live
-		// one.
+		// Without --all the list is the overrides that count: the ones a
+		// gate would apply now, and the ones a completion marker passed
+		// under.  Every row says what its record means now, so under --all
+		// a stale or revoked grant does not read as a live one.
 		var states []string
 		if recipe, rerr := state.LoadRecipeState(root, recipeID); rerr != nil {
 			// What a record means depends on the recipe's type and
@@ -264,7 +266,7 @@ var recipeOverrideListCmd = &cobra.Command{
 		}
 		var shown []overrideRow
 		for i, r := range records {
-			if all || states[i] == stateInForce {
+			if all || counts(states[i]) {
 				shown = append(shown, overrideRow{OverrideRecord: r, State: states[i]})
 			}
 		}
@@ -274,7 +276,7 @@ var recipeOverrideListCmd = &cobra.Command{
 			return enc.Encode(shown)
 		}
 		if len(shown) == 0 {
-			fmt.Println("No gate overrides in force on this recipe.")
+			fmt.Println("No gate overrides in force on this recipe, and none it passed a gate under.")
 			if n := len(records); n > 0 && !all {
 				fmt.Printf("  (%d record(s) in its ledger: `bts recipe override list %s --all` shows them and why each does not count)\n", n, recipeID)
 			}
@@ -351,7 +353,8 @@ var recipeOverrideRevokeCmd = &cobra.Command{
 			return nil
 		}
 		// An override the recipe's completion gates never read held
-		// nothing back, so revoking it enforces nothing again.
+		// nothing back, so revoking it enforces nothing again.  (On a
+		// recipe past the gate, or cancelled, the message is issue #181.)
 		recipe, rerr := state.LoadRecipeState(root, recipeID)
 		if rerr == nil && (!engine.IsOverridableGate(gate) || !engine.GateAppliesTo(gate, recipe.Type)) {
 			fmt.Printf("Override revoked: %s%s (%d record(s)). No completion gate of this recipe read it, so no gate changes.\n",
@@ -395,15 +398,39 @@ func overrideWouldBeRead(r *state.RecipeState, gate string) error {
 	return nil
 }
 
+// passedSummary names each override a completion marker passed under, for
+// `bts recipe status`, or "" when none did.
+func passedSummary(passed []engine.PassedOverride) string {
+	parts := make([]string, 0, len(passed))
+	for _, p := range passed {
+		s := p.Gate
+		if p.Doc != "" && p.Doc != state.CodeDoc {
+			s += " on " + p.Doc
+		}
+		s += " at " + strings.TrimSuffix(p.Marker, " build")
+		switch {
+		case p.Forced:
+			s += " (moved past without its gate)"
+		case !p.Recorded:
+			s += " (not recorded whether applied)"
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // What a ledger record means now, as `override list` names it.
 const (
 	stateInForce    = "in force"
 	stateStale      = "stale"
 	stateNotChecked = "not checked"
+	stateCancelled  = "cancelled"
 	stateSuperseded = "superseded"
 	stateRevoked    = "revoked"
 	stateRevocation = "revocation"
+	stateNotApplied = "not applied"
 	stateUnknown    = "unknown"
+	statePassed     = "passed "
 )
 
 // overrideRow is one ledger record with what it means now.
@@ -415,9 +442,11 @@ type overrideRow struct {
 // recordStates names what each ledger record means now, by its position
 // in the ledger: a grant a later grant of the same gate and document
 // replaced is superseded, one a later revocation took back is revoked,
-// and a standing grant is in force, stale or not checked as the view
-// sorts it.  Records are told apart by position, not content: two grants
-// can match to the second.
+// and a standing grant is in force, stale, not checked or cancelled as
+// the view sorts it, or not applied at the markers the recipe is past.
+// A grant a marker passed under says so, whatever came after it.
+// Records are told apart by position, not content: two grants can match
+// to the second.
 func recordStates(records []state.OverrideRecord, v engine.OverrideView) []string {
 	key := func(r state.OverrideRecord) string { return r.Gate + "\x00" + r.Doc }
 	out := make([]string, len(records))
@@ -448,10 +477,43 @@ func recordStates(records []state.OverrideRecord, v engine.OverrideView) []strin
 	for _, r := range v.Inapplicable {
 		sorted[key(r)] = stateNotChecked
 	}
+	for _, r := range v.Cancelled {
+		sorted[key(r)] = stateCancelled
+	}
 	for k, i := range standing {
-		out[i] = sorted[k]
+		st, ok := sorted[k]
+		if !ok {
+			// The recipe is past every marker that checks the gate, and
+			// none passed under this grant.
+			st = stateNotApplied
+		}
+		out[i] = st
+	}
+	// A grant a marker passed under is history, whatever came after it.
+	for _, p := range v.Passed {
+		if p.Index >= 0 && p.Index < len(out) {
+			out[p.Index] = passedState(p)
+		}
 	}
 	return out
+}
+
+// passedState names a grant on the record of a marker the recipe passed.
+func passedState(p engine.PassedOverride) string {
+	marker := strings.TrimSuffix(p.Marker, " build")
+	switch {
+	case p.Recorded:
+		return statePassed + marker
+	case p.Forced:
+		return "before " + marker + ", no gate ran"
+	}
+	return "before " + marker + ", unrecorded"
+}
+
+// counts reports whether a record with this state is one `override list`
+// shows without --all: in force, or on the record of a marker passed.
+func counts(st string) bool {
+	return st == stateInForce || strings.HasPrefix(st, statePassed) || strings.HasPrefix(st, "before ")
 }
 
 // docSuffix names the document a revocation applies to, for its message.

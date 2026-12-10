@@ -116,6 +116,12 @@ var recipeStatusCmd = &cobra.Command{
 				fmt.Printf("  Overrides:    %s\n", summary)
 				fmt.Printf("                (gates bypassed by recorded operator decision — `bts recipe override list`)\n")
 			}
+			// Once a marker passes under an override, the record keeps it
+			// whatever is edited after (issue #174).
+			if summary := passedSummary(view.Passed); summary != "" {
+				fmt.Printf("  Passed under: %s\n", summary)
+				fmt.Printf("                (completion markers passed under a recorded override)\n")
+			}
 		}
 		// A retired falsifier is skipped by the gates, so it is shown
 		// beside the overrides (bts #28).

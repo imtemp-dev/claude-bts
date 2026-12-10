@@ -329,7 +329,7 @@ var HardGates = []HardGate{
 		ID:          "gate_override_recorded",
 		Rule:        "bts-verification-protocol.md §Gate Overrides",
 		Enforcement: "internal/state/override.go + internal/hook/stop.go:overrideAllows",
-		Summary:     "Proceeding past a hard gate requires a recorded override naming that one gate, enumerating the findings it excuses, and pinned to the revision it was granted on; it surfaces in status, doctor and stats for the life of the recipe",
+		Summary:     "Proceeding past a hard gate requires a recorded override naming that one gate, enumerating the findings it excuses, and pinned to the revision it was granted on; it surfaces in status, doctor and stats while it is in force, and stays on the record of a completion marker passed under it",
 	},
 	{
 		ID:          "absence_is_not_closure",

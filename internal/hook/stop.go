@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/comment"
@@ -16,7 +17,27 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
-type stopHandler struct{}
+type stopHandler struct {
+	// applied are the overrides the gates of the marker being decided
+	// applied, recorded on the phase change when the marker passes, so the
+	// reports keep them after the text or code they were pinned to changes
+	// (issue #174).  decide empties it.
+	applied []state.OverrideRef
+}
+
+// apply notes an override a gate applied.
+func (h *stopHandler) apply(r state.OverrideRecord) {
+	ref := state.OverrideRef{Gate: r.Gate, Doc: r.Doc, DocHash: r.DocHash}
+	if !slices.Contains(h.applied, ref) {
+		h.applied = append(h.applied, ref)
+	}
+}
+
+// passed is the record of a marker passing, with the overrides its gates
+// applied.
+func (h *stopHandler) passed(marker string) *state.MarkerRecord {
+	return &state.MarkerRecord{Marker: marker, Overrides: append([]state.OverrideRef{}, h.applied...)}
+}
 
 func NewStopHandler() Handler {
 	return &stopHandler{}
@@ -116,6 +137,7 @@ func syncFeatureStore(root string) {
 // decide runs the gates and returns the raw decision, before the block
 // budget is applied.
 func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error) {
+	h.applied = nil
 	recipe, err := state.GetActiveRecipe(root)
 	if err != nil || recipe == nil {
 		// No active recipe as far as bts can read.  A recipe.json that
@@ -472,7 +494,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 
 	resolvable := lastEntry.EffectiveResolvable()
 	if lastEntry.Critical > 0 || lastEntry.Major > 0 || resolvable > 0 {
-		if out, blocked := gateBlock(root, recipe.ID, "verification_not_passed",
+		if out, blocked := h.gateBlock(root, recipe.ID, "verification_not_passed",
 			lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
 				"Verification not passed for %s: %d critical, %d major, %d minor [resolvable] remain. Fix and re-verify. Deferred minors are runtime watch-items and do not block here.",
 				lastEntry.Doc, lastEntry.Critical, lastEntry.Major, resolvable,
@@ -486,7 +508,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		if lastEntry.Budget > 0 {
 			budget = fmt.Sprintf("verify.max_iterations=%d", lastEntry.Budget)
 		}
-		if out, blocked := gateBlock(root, recipe.ID, "convergence_budget",
+		if out, blocked := h.gateBlock(root, recipe.ID, "convergence_budget",
 			lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
 				"Last verification round is marked failed (convergence budget exhausted under %s). "+
 					"The loop stopped making progress — resolve with the user rather than re-emitting DONE. "+
@@ -522,7 +544,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 			// unclean round fails before any other is even looked at —
 			// carried full_pass, dimensions and replication with it.
 			for _, f := range ev.Failures {
-				if out, blocked := gateBlock(root, recipe.ID, f.Gate,
+				if out, blocked := h.gateBlock(root, recipe.ID, f.Gate,
 					lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
 						"%s cannot be finalized on the evidence recorded: %s.\n%s",
 						lastEntry.Doc, f.Reason, f.Remedy,
@@ -570,7 +592,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 					"signature of a repair and of a verifier rewording the same defect. Resolve them and re-verify, or " +
 					"dismiss the ones that are not defects with `bts recipe findings dismiss`. " +
 					"See `bts recipe findings list " + recipe.ID + " --doc " + lastEntry.Doc + " --open`."
-				if out, blocked := gateBlock(root, recipe.ID, "absence_is_not_closure",
+				if out, blocked := h.gateBlock(root, recipe.ID, "absence_is_not_closure",
 					lastEntry.Doc, lastEntry.DocHash, body); blocked {
 					return out, nil
 				}
@@ -606,7 +628,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 			specPath = filepath.Join(recipeDir, "draft.md")
 		}
 		if all, _, uerr := engine.CheckKnownUncertainties(specPath); uerr == nil && len(all) == 0 {
-			if out, blocked := gateBlock(root, recipe.ID, "deferred_minors_declared",
+			if out, blocked := h.gateBlock(root, recipe.ID, "deferred_minors_declared",
 				lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
 					"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line, re-run /bts-verify (the append is a modification — rule 3), then re-emit DONE.",
 					lastEntry.MinorDeferred, filepath.Base(specPath),
@@ -641,7 +663,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 				// the spec as it stands, which is the question the pin
 				// asks. (Step 2c has the same shape and the same gap; it
 				// is left alone here rather than changed unmeasured.)
-				if out, blocked := gateBlock(root, recipe.ID, "falsifier_assigned",
+				if out, blocked := h.gateBlock(root, recipe.ID, "falsifier_assigned",
 					filepath.Base(specPath), "", fmt.Sprintf(
 						"%s declares %d invariant(s) with no falsifier: %s. Add a row naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify (the edit is a modification — rule 3) and re-emit DONE.",
 						filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "),
@@ -725,7 +747,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		Phase:         "finalize",
 		PreviousPhase: prevPhase,
 	})
-	_ = state.LogPhaseChangeVia(root, recipe.ID, prevPhase, "finalize", state.PhaseViaGate)
+	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerDone))
 
 	fmt.Fprintf(os.Stderr, "[bts] Spec verified ✓ Next: /bts-implement %s\n", recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
@@ -791,27 +813,27 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 		return out, nil
 	}
 	if recipe.Type == "build" {
-		if out := implementGate(root, recipe.ID, "falsifiers_green", buildFalsifiersGreen(root, recipe.ID)); out != nil {
+		if out := h.implementGate(root, recipe.ID, "falsifiers_green", buildFalsifiersGreen(root, recipe.ID)); out != nil {
 			return out, nil
 		}
-		if out := implementGate(root, recipe.ID, "falsifiers_able_to_fail", buildFalsifiersAbleToFail(root, recipe.ID)); out != nil {
+		if out := h.implementGate(root, recipe.ID, "falsifiers_able_to_fail", buildFalsifiersAbleToFail(root, recipe.ID)); out != nil {
 			return out, nil
 		}
 	}
 	if out := generatedCurrent(root, recipe.ID); out != nil {
 		return out, nil
 	}
-	if out := implementGate(root, recipe.ID, "interrogate_clean", interrogateClean(root, recipe.ID)); out != nil {
+	if out := h.implementGate(root, recipe.ID, "interrogate_clean", interrogateClean(root, recipe.ID)); out != nil {
 		return out, nil
 	}
-	if out := implementGate(root, recipe.ID, "app_proven", appProven(root, recipe.ID)); out != nil {
+	if out := h.implementGate(root, recipe.ID, "app_proven", appProven(root, recipe.ID)); out != nil {
 		return out, nil
 	}
 
 	// 3. Check that review has run (review.md exists)
 	reviewPath := filepath.Join(state.RecipeDir(root, recipe.ID), "review.md")
 	if _, err := os.Stat(reviewPath); os.IsNotExist(err) {
-		if out := implementGate(root, recipe.ID, "review_before_done",
+		if out := h.implementGate(root, recipe.ID, "review_before_done",
 			blockOutput(fmt.Sprintf("No review.md found. Run %s to complete review.", implCmd))); out != nil {
 			return out, nil
 		}
@@ -822,7 +844,7 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 	// 4. Check that sync has run (deviation.md exists)
 	deviationPath := filepath.Join(state.RecipeDir(root, recipe.ID), "deviation.md")
 	if _, err := os.Stat(deviationPath); os.IsNotExist(err) {
-		if out := implementGate(root, recipe.ID, "sync_after_test",
+		if out := h.implementGate(root, recipe.ID, "sync_after_test",
 			blockOutput(fmt.Sprintf("No deviation.md found. Run %s to sync spec with code.", implCmd))); out != nil {
 			return out, nil
 		}
@@ -887,7 +909,7 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 		Phase:         "complete",
 		PreviousPhase: prevPhase,
 	})
-	_ = state.LogPhaseChangeVia(root, recipe.ID, prevPhase, "complete", state.PhaseViaGate)
+	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "complete", h.passed(engine.MarkerImplementDone))
 
 	if recipe.Feature != "" {
 		return featureDoneHint(root, recipe, "Implementation complete."), nil
@@ -1024,10 +1046,10 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 	// without the interrogate round or the drive records that the same way
 	// (issue #165).  A fix writes no tasks.json, so the override is pinned
 	// to the whole tree's fingerprint and any later edit makes it stale.
-	if out := implementGate(root, recipe.ID, "interrogate_clean", interrogateClean(root, recipe.ID)); out != nil {
+	if out := h.implementGate(root, recipe.ID, "interrogate_clean", interrogateClean(root, recipe.ID)); out != nil {
 		return out, nil
 	}
-	if out := implementGate(root, recipe.ID, "app_proven", appProven(root, recipe.ID)); out != nil {
+	if out := h.implementGate(root, recipe.ID, "app_proven", appProven(root, recipe.ID)); out != nil {
 		return out, nil
 	}
 
@@ -1043,7 +1065,7 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 		Phase:         "complete",
 		PreviousPhase: prevPhase,
 	})
-	_ = state.LogPhaseChangeVia(root, recipe.ID, prevPhase, "complete", state.PhaseViaGate)
+	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "complete", h.passed(engine.MarkerFixDone))
 
 	if recipe.Feature != "" {
 		return featureDoneHint(root, recipe, "Fix complete."), nil
@@ -1138,9 +1160,10 @@ func readLastVerifyEntry(path string) (*state.VerifyLogEntry, error) {
 // invocation the CLI will actually accept. Before this, one hard-coded
 // footer served all of them and named `--finding <F-...>` for gates that
 // fire on rounds with no findings at all.
-func gateBlock(root, recipeID, gate, doc, docHash, body string) (*HookOutput, bool) {
-	if ok, note := overrideAllows(root, recipeID, gate, doc, docHash); ok {
+func (h *stopHandler) gateBlock(root, recipeID, gate, doc, docHash, body string) (*HookOutput, bool) {
+	if rec, note := overrideAllows(root, recipeID, gate, doc, docHash); rec != nil {
 		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		h.apply(*rec)
 		return nil, false
 	}
 	if footer := overrideFooter(recipeID, gate, doc); footer != "" {
@@ -1186,7 +1209,7 @@ func overrideFooter(recipeID, gate, doc string) string {
 // as it is now, the gate is passed and says so; without one, the block
 // names how the user's decision to finish without the step is recorded
 // (trial problem #125).
-func implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
+func (h *stopHandler) implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
 	if out == nil || out.Decision != "block" {
 		return out
 	}
@@ -1197,8 +1220,9 @@ func implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
 		// override it cannot pin, so the block names no grant.
 		return out
 	}
-	if ok, note := overrideAllows(root, recipeID, gate, state.CodeDoc, hash); ok {
+	if rec, note := overrideAllows(root, recipeID, gate, state.CodeDoc, hash); rec != nil {
 		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		h.apply(*rec)
 		return nil
 	}
 	if footer := overrideFooter(recipeID, gate, ""); footer != "" {
@@ -1207,9 +1231,12 @@ func implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
 	return out
 }
 
-func overrideAllows(root, recipeID, gate, docBase, docHash string) (bool, string) {
+// overrideAllows returns the override in force for a gate on the given
+// document and revision, with the note the hook prints when it applies
+// it, or nil.
+func overrideAllows(root, recipeID, gate, docBase, docHash string) (*state.OverrideRecord, string) {
 	if gate == "" {
-		return false, ""
+		return nil, ""
 	}
 	// When the ROUND recorded no revision, fall back to what the document
 	// hashes to right now. Without this, `revision_recorded_before_final`
@@ -1230,11 +1257,11 @@ func overrideAllows(root, recipeID, gate, docBase, docHash string) (bool, string
 	// hand-written record cannot excuse a gate that protects the
 	// integrity of the record rather than a judgement call.
 	if !engine.IsOverridableGate(gate) {
-		return false, ""
+		return nil, ""
 	}
 	records, err := state.ReadOverrides(root, recipeID)
 	if err != nil || len(records) == 0 {
-		return false, ""
+		return nil, ""
 	}
 	st := state.ActiveOverride(records, gate, docBase, docHash)
 	switch {
@@ -1244,7 +1271,7 @@ func overrideAllows(root, recipeID, gate, docBase, docHash string) (bool, string
 			note += fmt.Sprintf(" excusing %d finding(s)", n)
 		}
 		note += ": " + firstLine(st.Record.Reason)
-		return true, note
+		return &st.Record, note
 	case st.Stale:
 		on := "an unrecorded revision"
 		if docHash != "" {
@@ -1255,7 +1282,7 @@ func overrideAllows(root, recipeID, gate, docBase, docHash string) (bool, string
 				"re-grant it against the current text if the judgement still holds\n",
 			gate, shortRev(st.Granted), docBase, on)
 	}
-	return false, ""
+	return nil, ""
 }
 
 // shortRev trims a digest to something a hook line can carry.

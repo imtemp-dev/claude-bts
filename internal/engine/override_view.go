@@ -1,50 +1,293 @@
 package engine
 
-import "github.com/imtemp-dev/claude-bts/internal/state"
+import (
+	"strings"
+	"time"
 
-// OverrideView sorts a recipe's standing overrides (the newest record per
-// gate and document, revocations removed) by what each one means now.
+	"github.com/imtemp-dev/claude-bts/internal/state"
+)
+
+// OverrideView sorts a recipe's overrides by what each one means now.
 // `bts recipe status`, `bts doctor`, `bts stats`, `bts recipe override list`
 // and the feature store's manifest read it, so they agree with the stop
-// hook about which overrides a gate would apply.
+// hook about which overrides a gate would apply, and keep the ones a gate
+// did apply after the recipe has moved past it.
 type OverrideView struct {
-	// InForce are the overrides a completion gate would apply now: pinned
-	// to the document or code as it is (state.LiveOverrides).
+	// InForce are the overrides a completion gate the recipe has still to
+	// pass would apply now: pinned to the document or code as it is
+	// (state.LiveOverrides).
 	InForce []state.OverrideRecord
 	// Stale were granted on a revision the document or code no longer
 	// has, so no gate applies them unless they are granted again.
 	Stale []state.OverrideRecord
 	// Inapplicable are overrides of a gate no completion marker of the
 	// recipe's type checks (GateUncheckedWhy), or of one that takes no
-	// override, whatever revision they are pinned to.  `bts recipe override
-	// grant` refuses them now (issue #176); these were granted before that,
-	// or written by hand, and the recipe's own completion gates never read
-	// them.  (The stop hook picks a handler by the marker's text, so a
-	// session that prints another type's marker would: issue #180.)
+	// override, whatever revision they are pinned to.  `bts recipe
+	// override grant` refuses them now (issue #176); these were granted
+	// before that, or written by hand, and the recipe's own completion
+	// gates never read them.  (The stop hook picks a handler by the
+	// marker's text, so a session that prints another type's marker
+	// would: issue #180.  One a marker recorded applying is in Passed.)
 	Inapplicable []state.OverrideRecord
+	// Cancelled are a cancelled recipe's standing grants that no marker
+	// passed under: nothing reads them again.
+	Cancelled []state.OverrideRecord
+	// Passed are the overrides the recipe passed a completion marker
+	// under, for each marker it is past (a cancelled recipe: was past
+	// when it was cancelled).  An override of a gate whose markers the
+	// recipe is past is history: it is here when a marker passed under
+	// it, and in none of the lists above.  Edits and revocations after the
+	// marker do not change this (issue #174).
+	Passed []PassedOverride
 }
 
-// RecipeOverrides reads a recipe's override ledger into an OverrideView.
-// A missing ledger is an empty view.
+// PassedOverride is an override on the record of a completion marker the
+// recipe passed.
+type PassedOverride struct {
+	state.OverrideRecord
+	// Marker is the completion marker it was granted for, which the
+	// recipe passed.
+	Marker string
+	// Recorded is true when the Stop hook recorded applying it at Marker.
+	// When false, the marker passed before the hook recorded what it
+	// applied, and this was granted before the marker: whether a gate
+	// applied it is not known.
+	Recorded bool
+	// Forced is true when the recipe moved past Marker without its gate:
+	// its phase was set on the command line (`bts recipe log --phase`) or
+	// by `bts recipe reconcile`.
+	Forced bool
+	// Index is its position in the override ledger, or -1 when the
+	// ledger no longer holds the record the hook applied.
+	Index int
+}
+
+// How says how the recipe's record knows of the override, for a report.
+func (p PassedOverride) How() string {
+	label := MarkerLabel(p.Marker)
+	switch {
+	case p.Recorded:
+		return "passed " + label + " under it"
+	case p.Forced:
+		return "granted before the recipe moved past " + label + " without its gate"
+	}
+	return "granted before " + label + "; whether it was applied was not recorded"
+}
+
+// RecipeOverrides reads a recipe's override ledger, and the record of the
+// completion markers it has passed, into an OverrideView.  A missing
+// ledger is an empty view, but for what the markers recorded.
 func RecipeOverrides(root string, r *state.RecipeState) (OverrideView, error) {
 	records, err := state.ReadOverrides(root, r.ID)
-	if err != nil || len(records) == 0 {
+	if err != nil {
 		return OverrideView{}, err
 	}
+	entries, _ := state.ReadChangelog(root, r.ID)
+	// A cancelled recipe keeps what it passed before it was cancelled.
+	at := *r
+	cancelled := r.Phase == "cancelled"
+	if cancelled {
+		at.Phase = phaseBeforeCancel(entries)
+	}
+	v := OverrideView{Passed: passedOverrides(&at, records, entries)}
+	inPassed := map[int]bool{}
+	for _, p := range v.Passed {
+		if p.Index >= 0 {
+			inPassed[p.Index] = true
+		}
+	}
+	var open []state.OverrideRecord
+	for _, i := range state.StandingOverrides(records) {
+		rec := records[i]
+		applies := IsOverridableGate(rec.Gate) && GateAppliesTo(rec.Gate, r.Type)
+		past := GatePassed(rec.Gate, &at)
+		switch {
+		case inPassed[i] && (past || !applies || cancelled):
+			// History: a marker passed under it, and no gate ahead reads it.
+		case !applies:
+			v.Inapplicable = append(v.Inapplicable, rec)
+		case cancelled:
+			v.Cancelled = append(v.Cancelled, rec)
+		case past:
+			// The recipe is past every marker that checks the gate, and
+			// none passed under this grant.
+		default:
+			open = append(open, rec)
+		}
+	}
+	if len(open) == 0 {
+		return v, nil
+	}
+	// Only the overrides a gate has still to read are hashed against the
+	// text and code as they are; for a fix recipe that is a walk of the
+	// whole tree.
 	live := map[string]bool{}
-	for _, rec := range state.LiveOverrides(records, state.CurrentDocHashes(root, r.ID, records)) {
+	for _, rec := range state.LiveOverrides(open, state.CurrentDocHashes(root, r.ID, open)) {
 		live[rec.Gate+"\x00"+rec.Doc] = true
 	}
-	var v OverrideView
-	for _, rec := range state.LiveOverrides(records, nil) {
-		switch {
-		case !IsOverridableGate(rec.Gate) || !GateAppliesTo(rec.Gate, r.Type):
-			v.Inapplicable = append(v.Inapplicable, rec)
-		case live[rec.Gate+"\x00"+rec.Doc]:
+	for _, rec := range open {
+		if live[rec.Gate+"\x00"+rec.Doc] {
 			v.InForce = append(v.InForce, rec)
-		default:
+		} else {
 			v.Stale = append(v.Stale, rec)
 		}
 	}
 	return v, nil
+}
+
+// phaseChange reads a phase entry's "<from> → <to>"; from is "" for a new
+// recipe.
+func phaseChange(e state.ChangelogEntry) (from, to string, ok bool) {
+	if e.Action != "phase" {
+		return "", "", false
+	}
+	from, to, ok = strings.Cut(e.Result, " → ")
+	if from == "(new)" {
+		from = ""
+	}
+	return from, to, ok
+}
+
+// phaseBeforeCancel is the phase a cancelled recipe was cancelled from,
+// or "" when its changelog does not say.
+func phaseBeforeCancel(entries []state.ChangelogEntry) string {
+	for i := len(entries) - 1; i >= 0; i-- {
+		if from, to, ok := phaseChange(entries[i]); ok && to == "cancelled" {
+			return from
+		}
+	}
+	return ""
+}
+
+// markerEntry is the phase change by which the recipe passed the
+// markers leading to phase: for finalize (DONE), the last one out of the
+// spec loop into a phase past it, since the recipe may have moved on and
+// been set back into finalize by hand; for complete, the last one into
+// complete.  nil when the changelog has none.
+func markerEntry(entries []state.ChangelogEntry, phase string) (int, *state.ChangelogEntry) {
+	for i := len(entries) - 1; i >= 0; i-- {
+		from, to, ok := phaseChange(entries[i])
+		if !ok {
+			continue
+		}
+		if phase == "complete" && to == "complete" ||
+			phase == "finalize" && state.Rule3Applies(from) && !state.Rule3Applies(to) && to != "cancelled" {
+			return i, &entries[i]
+		}
+	}
+	return -1, nil
+}
+
+// markerPhase is the phase a completion marker moves a recipe to, which
+// the Stop hook's phase change into records the marker on.
+func markerPhase(marker string) string {
+	if marker == MarkerDone || marker == MarkerBuildDone {
+		return "finalize"
+	}
+	return "complete"
+}
+
+// passedOverrides reads, for each completion marker the recipe is past,
+// the overrides it passed under, from the phase change that passed it
+// (markerEntry).  Where that entry carries what the hook recorded, those
+// are the ones.  Where it carries none (an entry written before the hook
+// recorded it, or a phase set without the gate), they are the grants that
+// stood when it was written, of a gate that marker checks; with no entry
+// at all, the grants that stand.
+func passedOverrides(r *state.RecipeState, records []state.OverrideRecord, entries []state.ChangelogEntry) []PassedOverride {
+	var phases []string
+	for _, m := range RecipeMarkers(r.Type) {
+		if p := markerPhase(m); MarkerPassed(m, r.Phase) && (len(phases) == 0 || phases[len(phases)-1] != p) {
+			phases = append(phases, p)
+		}
+	}
+	var out []PassedOverride
+	for _, phase := range phases {
+		i, entry := markerEntry(entries, phase)
+		if entry != nil && entry.Passed != nil {
+			out = append(out, recordedOverrides(records, entry)...)
+			continue
+		}
+		forced := entry != nil && (entry.Via == state.PhaseViaCLI || reconciled(entries, i))
+		out = append(out, unrecordedOverrides(r, records, phase, entry, forced)...)
+	}
+	return out
+}
+
+// reconciled reports whether the phase change at i was made by `bts recipe
+// reconcile`, which writes it with no via and then a finalize entry saying
+// it reconciled.  Reconcile checks the verify log, not the gates, so no
+// gate read an override.
+func reconciled(entries []state.ChangelogEntry, i int) bool {
+	return entries[i].Via == "" && i+1 < len(entries) &&
+		entries[i+1].Action == "finalize" && strings.HasPrefix(entries[i+1].Result, "reconciled from")
+}
+
+// recordedOverrides are the overrides the hook recorded applying when it
+// wrote entry, each matched to its ledger record: the newest grant of
+// that gate, document and revision made no later than the entry, or the
+// newest one at all when the clocks disagree.
+func recordedOverrides(records []state.OverrideRecord, entry *state.ChangelogEntry) []PassedOverride {
+	var out []PassedOverride
+	for _, ref := range entry.Passed.Overrides {
+		p := PassedOverride{
+			OverrideRecord: state.OverrideRecord{Gate: ref.Gate, Doc: ref.Doc, DocHash: ref.DocHash},
+			Marker:         entry.Passed.Marker,
+			Recorded:       true,
+			Index:          -1,
+		}
+		for i := len(records) - 1; i >= 0; i-- {
+			g := records[i]
+			if g.Revoked || g.Gate != ref.Gate || g.Doc != ref.Doc || g.DocHash != ref.DocHash {
+				continue
+			}
+			if p.Index < 0 {
+				p.Index = i
+			}
+			if !laterThan(g.Timestamp, entry.Timestamp) {
+				p.Index = i
+				break
+			}
+		}
+		if p.Index >= 0 {
+			p.OverrideRecord = records[p.Index]
+		}
+		out = append(out, p)
+	}
+	return out
+}
+
+// unrecordedOverrides are the grants that stood when the recipe moved
+// into phase, of a gate a marker leading there checks for its type, for
+// an entry that records nothing; with no entry, the grants that stand.
+func unrecordedOverrides(r *state.RecipeState, records []state.OverrideRecord, phase string, entry *state.ChangelogEntry, forced bool) []PassedOverride {
+	var before []state.OverrideRecord
+	var at []int
+	for i, rec := range records {
+		if entry == nil || !laterThan(rec.Timestamp, entry.Timestamp) {
+			before, at = append(before, rec), append(at, i)
+		}
+	}
+	var out []PassedOverride
+	for _, j := range state.StandingOverrides(before) {
+		rec := before[j]
+		if !IsOverridableGate(rec.Gate) {
+			continue
+		}
+		for _, m := range GateMarkersFor(rec.Gate, r.Type) {
+			if markerPhase(m) == phase && MarkerPassed(m, r.Phase) {
+				out = append(out, PassedOverride{OverrideRecord: rec, Marker: m, Forced: forced, Index: at[j]})
+				break
+			}
+		}
+	}
+	return out
+}
+
+// laterThan reports whether timestamp a is after b.  An unreadable one is
+// not: a record whose time cannot be read is not held out of the history.
+func laterThan(a, b string) bool {
+	ta, errA := time.Parse(time.RFC3339, a)
+	tb, errB := time.Parse(time.RFC3339, b)
+	return errA == nil && errB == nil && ta.After(tb)
 }

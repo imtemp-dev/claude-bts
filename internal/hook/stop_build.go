@@ -47,7 +47,9 @@ func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState
 		Phase:         "finalize",
 		PreviousPhase: prevPhase,
 	})
-	_ = state.LogPhaseChangeVia(root, recipe.ID, prevPhase, "finalize", state.PhaseViaGate)
+	// None of a build recipe's DONE gates takes an override, so the
+	// record says none applied.
+	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerBuildDone))
 	fmt.Fprintf(os.Stderr, "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", introduced, carried, recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
 		fmt.Fprintf(os.Stderr, "[bts] %s\n", offer)

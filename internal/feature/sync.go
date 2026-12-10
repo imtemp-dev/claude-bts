@@ -237,6 +237,7 @@ func Sync(root, recipeID string) error {
 	}
 	if view, err := engine.RecipeOverrides(root, r); err == nil {
 		m.ActiveOverrides = len(view.InForce)
+		m.PassedOverrides = len(view.Passed)
 	}
 	if err := state.WriteJSON(filepath.Join(stage, ManifestFile), m); err != nil {
 		return err

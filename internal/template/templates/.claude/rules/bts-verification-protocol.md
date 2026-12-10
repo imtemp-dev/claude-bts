@@ -398,8 +398,11 @@ bts recipe override grant {id} --gate replicated_clean_pass --doc draft.md \
   too: without knowing which text is in front of it, an override is not
   evidence about anything.
 - It is **visible**: `bts recipe status`, `bts doctor` and `bts stats`
-  report the recipe as overridden until it is revoked, and `bts stats`
-  excludes it from any claim that the gates held.
+  report the recipe as overridden while the override is in force, and
+  `bts stats` excludes it from any claim that the gates held.  Once a
+  completion gate passes under it, the stop hook records that on the
+  phase change, and the recipe's history keeps it: a later edit or a
+  revoke does not take it off the record.
 
 Revoke with `bts recipe override revoke {id} --gate <gate> --reason "..."`.
 
