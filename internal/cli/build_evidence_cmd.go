@@ -270,23 +270,8 @@ var falsifierCheckCmd = &cobra.Command{
 			want = "red"
 		}
 		carried := carriedInvariants(root, args[0])
-		bad := 0
 		fmt.Printf("\n[bts] falsifiers, expecting %s:\n", want)
-		for _, id := range sortedKeys(results) {
-			r := results[id]
-			mark := "ok"
-			if !falsifierRunAsExpected(r, carried[id], red) {
-				mark = "WRONG"
-				if r.NoTests != "" {
-					mark += " (ran no test: " + r.NoTests + ")"
-				}
-				bad++
-			}
-			if carried[id] && red {
-				mark += " (carried, expects green)"
-			}
-			fmt.Printf("  %-10s exit=%-3d %s\n", id, r.ExitCode, mark)
-		}
+		bad := writeFalsifierCheck(os.Stdout, results, carried, red, timeout)
 		if stopped != nil {
 			for _, s := range stopped.runs {
 				fmt.Printf("  %-10s stopped before its test, not recorded\n", s.id)
@@ -585,13 +570,15 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	if len(replaced) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the check ran; the runs here were not recorded\n", strings.Join(replaced, ", "))
 	}
-	passed, noTest := 0, 0
+	passed, noTest, timedOut := 0, 0, 0
 	for _, run := range results {
 		switch {
 		case run.NoTests != "":
 			noTest++
 		case run.Passed():
 			passed++
+		case run.TimedOut:
+			timedOut++
 		}
 	}
 	want := "green"
@@ -604,6 +591,9 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	}
 	if noTest > 0 {
 		result += fmt.Sprintf("; %d ran no test", noTest)
+	}
+	if timedOut > 0 {
+		result += fmt.Sprintf("; %d timed out", timedOut)
 	}
 	if len(retired) > 0 {
 		result += fmt.Sprintf("; retired, not run: %s", strings.Join(retired, ", "))
@@ -646,6 +636,41 @@ func countCarried(results map[string]*state.CommandRun, carried map[string]bool)
 		}
 	}
 	return n
+}
+
+// writeFalsifierCheck prints one line per rerun falsifier, its exit and
+// whether it came out as expected, and returns how many did not.  A run
+// the timeout killed says so instead of reading as a wrong result by its
+// exit 137: it was still running when it was killed (bts #107).  It still
+// counts as the run it is: not a pass, and under --red the red gate's
+// red, which the line still shows to be a timeout.
+func writeFalsifierCheck(w io.Writer, results map[string]*state.CommandRun, carried map[string]bool, red bool, timeoutSec int) int {
+	timeoutSec = runTimeout(timeoutSec)
+	bad := 0
+	for _, id := range sortedKeys(results) {
+		r := results[id]
+		mark := "ok"
+		switch {
+		case falsifierRunAsExpected(r, carried[id], red):
+			if r.TimedOut {
+				mark = fmt.Sprintf("red only by timing out after %ds (the test never finished)", timeoutSec)
+			}
+		case r.TimedOut:
+			mark = fmt.Sprintf("TIMED OUT after %ds (killed while still running; rerun it, with a larger --timeout if it needs one)", timeoutSec)
+			bad++
+		case r.NoTests != "":
+			mark = "WRONG (ran no test: " + r.NoTests + ")"
+			bad++
+		default:
+			mark = "WRONG"
+			bad++
+		}
+		if carried[id] && red {
+			mark += " (carried, expects green)"
+		}
+		fmt.Fprintf(w, "  %-10s exit=%-3d %s\n", id, r.ExitCode, mark)
+	}
+	return bad
 }
 
 // falsifierRunAsExpected reports whether a rerun came out as its invariant
