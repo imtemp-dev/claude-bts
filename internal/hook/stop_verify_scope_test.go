@@ -29,7 +29,9 @@ func TestStopSpecDone_WireframeRoundCannotSatisfyDraftGate(t *testing.T) {
 	if out.Decision != "block" {
 		t.Fatalf("expected block — draft.md still has 2 critical, got decision=%q", out.Decision)
 	}
-	if !strings.Contains(out.Reason, "draft.md") {
+	// The block's own text, not its override footer, must name draft.md:
+	// the footer names a document too.
+	if !strings.Contains(out.Reason, "Verification not passed for draft.md") {
 		t.Errorf("reason should name the document that failed, got %q", out.Reason)
 	}
 }

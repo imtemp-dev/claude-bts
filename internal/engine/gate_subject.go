@@ -1,0 +1,191 @@
+package engine
+
+import (
+	"os"
+	"path/filepath"
+
+	"github.com/imtemp-dev/claude-bts/internal/state"
+)
+
+// GateSubject is what a completion gate judges if its marker is decided
+// now: the document an override of it must name, and the revision the
+// override must be pinned to.
+//
+// The stop hook takes the subject of every gate it checks from here
+// (SubjectOf, so the gate registry is the one place that says which
+// subject a gate judges), and every report of an override
+// (RecipeOverrides, so status, doctor, stats, the feature store,
+// `override list`, the next-step hint and `override revoke`) asks
+// OverrideJudge.Verdict, which reads the same subject.  Before, each
+// compared a grant with its own reference: the hook with the revision the
+// verify round recorded, the reports with the named document as it is,
+// revoke with nothing.  A grant on text the round read was applied by the
+// hook and reported stale, a grant on the edited text the other way round
+// (issue #182); a falsifier_assigned grant on draft.md was reported in
+// force while the gate read final.md (#179); and revoke said a gate was
+// enforced again when no gate would have applied the grant (#181).
+//
+// The subject does not depend on the recipe's type: the stop hook picks a
+// handler by the marker's text (issue #180).  Nor does it say whether the
+// gate is reached: an earlier gate may block first.
+type GateSubject struct {
+	// Doc is the document's basename, state.CodeDoc for a gate about the
+	// code, or "" for a verify round a legacy log recorded with no
+	// document, which a grant naming any document matches.
+	Doc string
+	// Rev is the revision a pinned grant must carry to apply.  "" when it
+	// cannot be known, so that no pinned grant applies.
+	Rev string
+	// None is set when the gate has nothing to judge yet, so that no
+	// grant applies: no verify round is recorded, or the code has no
+	// fingerprint.
+	None bool
+	// Why says why, when None.
+	Why string
+}
+
+// SpecFile is the spec document a completion gate reads for what the spec
+// declares: final.md once it exists, else draft.md.
+func SpecFile(root, recipeID string) string {
+	dir := state.RecipeDir(root, recipeID)
+	path := filepath.Join(dir, "final.md")
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		path = filepath.Join(dir, "draft.md")
+	}
+	return path
+}
+
+// SpecRound is the verify round the spec completion gates judge: the last
+// round of draft.md, else the last round recorded for any document (a log
+// that names no document is draft.md's).  nil when none is recorded.  A
+// log that cannot be read to its end is judged on the rounds read; the
+// error is returned only when there are none.
+func SpecRound(root, recipeID string) (*state.VerifyLogEntry, error) {
+	entries, err := state.ReadVerifyLog(root, recipeID)
+	if len(entries) == 0 {
+		return nil, err
+	}
+	if scoped := state.VerifyEntriesForDoc(entries, "draft.md"); len(scoped) > 0 {
+		e := scoped[len(scoped)-1]
+		return &e, nil
+	}
+	e := entries[len(entries)-1]
+	return &e, nil
+}
+
+// RoundSubject is the subject of a gate that judges verify round e: its
+// document, at the revision it recorded, or, when it recorded none, at the
+// document's revision now.  Without that fallback,
+// revision_recorded_before_final, the gate that fires precisely when a
+// round recorded no revision, could never be overridden: grant refuses an
+// unpinned override, and a pinned one cannot match an empty revision.
+func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
+	if e == nil {
+		return GateSubject{None: true, Why: "no verify round is recorded, so the gate has nothing to judge yet"}
+	}
+	s := GateSubject{Doc: e.Doc, Rev: e.DocHash}
+	if s.Rev == "" && s.Doc != "" {
+		if h, ok, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, recipeID), s.Doc)); err == nil && ok {
+			s.Rev = h
+		}
+	}
+	return s
+}
+
+// CodeSubject is the subject of a gate about the code: its fingerprint.
+func CodeSubject(root, recipeID string) GateSubject {
+	h, err := state.RecipeImplHash(root, recipeID)
+	if err != nil || h == "" {
+		return GateSubject{Doc: state.CodeDoc, None: true,
+			Why: "the recipe's code has no fingerprint (its tasks name no file, or it is outside a git repository), so the gate reads no override"}
+	}
+	return GateSubject{Doc: state.CodeDoc, Rev: h}
+}
+
+// SpecFileSubject is the subject of a gate about what the spec declares
+// (falsifier_assigned): the spec file as it is now.
+func SpecFileSubject(root, recipeID string) GateSubject {
+	path := SpecFile(root, recipeID)
+	s := GateSubject{Doc: filepath.Base(path)}
+	if h, ok, err := state.FileContentHash(path); err == nil && ok {
+		s.Rev = h
+	}
+	return s
+}
+
+// SubjectOf is the subject of gate for the recipe now.
+func SubjectOf(root, recipeID, gate string) GateSubject {
+	return NewOverrideJudge(root, recipeID).Subject(gate)
+}
+
+// OverrideJudge answers, for one recipe, what each gate judges and whether
+// it applies a grant, taking each subject once: the code's fingerprint can
+// be a walk of the whole tree.  It holds what it read, so it is for one
+// report, not for keeping.
+type OverrideJudge struct {
+	root, recipeID string
+	round          *GateSubject
+	code           *GateSubject
+	spec           *GateSubject
+}
+
+// NewOverrideJudge returns an OverrideJudge for the recipe.
+func NewOverrideJudge(root, recipeID string) *OverrideJudge {
+	return &OverrideJudge{root: root, recipeID: recipeID}
+}
+
+// Subject is the subject of gate for the recipe now (SubjectOf).
+func (c *OverrideJudge) Subject(gate string) GateSubject {
+	switch {
+	case GatePinsCode(gate):
+		if c.code == nil {
+			s := CodeSubject(c.root, c.recipeID)
+			c.code = &s
+		}
+		return *c.code
+	case GateReadsSpecFile(gate):
+		if c.spec == nil {
+			s := SpecFileSubject(c.root, c.recipeID)
+			c.spec = &s
+		}
+		return *c.spec
+	}
+	if c.round == nil {
+		e, err := SpecRound(c.root, c.recipeID)
+		s := RoundSubject(c.root, c.recipeID, e)
+		if e == nil && err != nil {
+			s.Why = "the verify log cannot be read (" + err.Error() + ")"
+		}
+		c.round = &s
+	}
+	return *c.round
+}
+
+// Verdict says whether a gate judging what it judges now applies the grant
+// at records[i], and, when it does not, why.  The answer is the stop
+// hook's: state.ActiveOverride's fold over the whole ledger (later records
+// win, a revocation clears), at the gate's subject, choosing this record.
+func (c *OverrideJudge) Verdict(records []state.OverrideRecord, i int) (bool, string) {
+	rec := records[i]
+	s := c.Subject(rec.Gate)
+	if s.None {
+		return false, s.Why
+	}
+	st := state.ActiveOverride(records, rec.Gate, s.Doc, s.Rev)
+	switch {
+	case st.Active && st.Index == i:
+		return true, ""
+	case rec.Doc != "" && s.Doc != "" && rec.Doc != s.Doc:
+		return false, "granted on " + rec.Doc + ", while the gate reads " + s.Doc
+	case rec.DocHash != "" && rec.DocHash != s.Rev:
+		if rec.Doc == state.CodeDoc {
+			return false, "granted on the code as it was, and the code has changed since"
+		}
+		doc := rec.Doc
+		if doc == "" {
+			doc = "the document"
+		}
+		return false, "granted on a revision of " + doc + " other than the one the gate judges"
+	}
+	return false, "a later record of the gate takes its place"
+}

@@ -31,8 +31,9 @@ import (
 //   - It names ONE gate. There is no blanket override.
 //   - It enumerates the finding IDs it excuses, so an override cannot
 //     silently widen to defects nobody weighed.
-//   - It pins the revision it was granted on. Edit the document and the
-//     override goes stale, because the judgement was about that text.
+//   - It pins a revision, and applies only while that is the revision
+//     the gate judges (engine.GateSubject): the judgement was about that
+//     text, so once the gate judges another the override is stale.
 //   - It lives in tracked state and surfaces in status, doctor and stats
 //     while it is in force.  Once a completion gate passes under it, the
 //     Stop hook records that on the phase change (MarkerRecord), and the
@@ -119,6 +120,7 @@ type OverrideStatus struct {
 	Active  bool
 	Stale   bool           // an override exists but was granted on another revision
 	Record  OverrideRecord // the governing record, when one was found
+	Index   int            // the governing record's position in the ledger; meaningful only when Active or Stale
 	Granted string         // hash the override was granted on, when stale
 }
 
@@ -153,10 +155,10 @@ func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) Ove
 			continue
 		}
 		if r.DocHash != "" && r.DocHash != docHash {
-			st = OverrideStatus{Stale: true, Record: r, Granted: r.DocHash}
+			st = OverrideStatus{Stale: true, Record: r, Index: i, Granted: r.DocHash}
 			continue
 		}
-		st = OverrideStatus{Active: true, Record: r}
+		st = OverrideStatus{Active: true, Record: r, Index: i}
 	}
 	return st
 }
@@ -175,6 +177,13 @@ func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) Ove
 // `bts stats` went on excluding the recipe from the correlation it added
 // specifically to avoid over-claiming. Every surface disagreed with the
 // gate, in the direction that flatters the override.
+//
+// The file as it is is not what every gate judges, though: a DONE gate
+// judges the text its verify round read, and falsifier_assigned reads
+// final.md once it exists (issues #182, #179).  So whether a gate a
+// recipe still has to pass applies a grant is engine.OverrideJudge.Verdict's
+// question, which the reports ask; this filter is left to doctor's report
+// of grants no gate of the recipe reads at all.
 //
 // Revocation matching mirrors ActiveOverride: a revocation naming no
 // document takes back every override of that gate. Keying revocations
@@ -247,11 +256,6 @@ func CurrentDocHashes(root, recipeID string, records []OverrideRecord) map[strin
 		}
 	}
 	return out
-}
-
-// OverrideSummary renders live overrides for a one-line status display.
-func OverrideSummary(root, recipeID string, records []OverrideRecord) string {
-	return SummarizeOverrides(LiveOverrides(records, CurrentDocHashes(root, recipeID, records)))
 }
 
 // SummarizeOverrides renders overrides for a one-line display: each gate,

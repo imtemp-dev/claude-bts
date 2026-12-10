@@ -482,20 +482,20 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// gate for draft.md — the counts checked belonged to a different
 	// document. state.VerifyEntriesForDoc falls back to the whole stream
 	// for legacy logs that record no doc, so old recipes are unaffected.
-	logPath := filepath.Join(recipeDir, "verify-log.jsonl")
-	lastEntry, err := readLastVerifyEntry(logPath)
-	if err != nil {
+	//
+	// The round comes from engine.SpecRound, and gateBlock matches an
+	// override with what the gate judges by engine.SubjectOf, which the
+	// reports read too, so they cannot disagree with the gate about
+	// whether an override applies (issue #182).
+	lastEntry, _ := engine.SpecRound(root, recipe.ID)
+	if lastEntry == nil {
 		return blockOutput("No verification log found. Run verification before completing."), nil
-	}
-	gateDoc := "draft.md"
-	if e, derr := state.LastVerifyEntryForDoc(root, recipe.ID, gateDoc); derr == nil && e != nil {
-		lastEntry = e
 	}
 
 	resolvable := lastEntry.EffectiveResolvable()
 	if lastEntry.Critical > 0 || lastEntry.Major > 0 || resolvable > 0 {
 		if out, blocked := h.gateBlock(root, recipe.ID, "verification_not_passed",
-			lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
+			fmt.Sprintf(
 				"Verification not passed for %s: %d critical, %d major, %d minor [resolvable] remain. Fix and re-verify. Deferred minors are runtime watch-items and do not block here.",
 				lastEntry.Doc, lastEntry.Critical, lastEntry.Major, resolvable,
 			)); blocked {
@@ -509,7 +509,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 			budget = fmt.Sprintf("verify.max_iterations=%d", lastEntry.Budget)
 		}
 		if out, blocked := h.gateBlock(root, recipe.ID, "convergence_budget",
-			lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
+			fmt.Sprintf(
 				"Last verification round is marked failed (convergence budget exhausted under %s). "+
 					"The loop stopped making progress — resolve with the user rather than re-emitting DONE. "+
 					"See `bts recipe findings list --open` for the findings that would not clear.",
@@ -545,7 +545,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 			// carried full_pass, dimensions and replication with it.
 			for _, f := range ev.Failures {
 				if out, blocked := h.gateBlock(root, recipe.ID, f.Gate,
-					lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
+					fmt.Sprintf(
 						"%s cannot be finalized on the evidence recorded: %s.\n%s",
 						lastEntry.Doc, f.Reason, f.Remedy,
 					)); blocked {
@@ -593,7 +593,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 					"dismiss the ones that are not defects with `bts recipe findings dismiss`. " +
 					"See `bts recipe findings list " + recipe.ID + " --doc " + lastEntry.Doc + " --open`."
 				if out, blocked := h.gateBlock(root, recipe.ID, "absence_is_not_closure",
-					lastEntry.Doc, lastEntry.DocHash, body); blocked {
+					body); blocked {
 					return out, nil
 				}
 			}
@@ -623,13 +623,11 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// rule 3b). Without this, deferred findings silently vanish between
 	// spec and implementation.
 	if lastEntry.MinorDeferred > 0 {
-		specPath := filepath.Join(recipeDir, "final.md")
-		if _, statErr := os.Stat(specPath); os.IsNotExist(statErr) {
-			specPath = filepath.Join(recipeDir, "draft.md")
-		}
+		specPath := engine.SpecFile(root, recipe.ID)
 		if all, _, uerr := engine.CheckKnownUncertainties(specPath); uerr == nil && len(all) == 0 {
+			// Pinned to the round, though it reads the spec file: issue #195.
 			if out, blocked := h.gateBlock(root, recipe.ID, "deferred_minors_declared",
-				lastEntry.Doc, lastEntry.DocHash, fmt.Sprintf(
+				fmt.Sprintf(
 					"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line, re-run /bts-verify (the append is a modification — rule 3), then re-emit DONE.",
 					lastEntry.MinorDeferred, filepath.Base(specPath),
 				)); blocked {
@@ -645,10 +643,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// findings were questions a single command answers, and the spec named
 	// a falsifier for none of its nine invariants.
 	if recipe.Type == "blueprint" {
-		specPath := filepath.Join(recipeDir, "final.md")
-		if _, statErr := os.Stat(specPath); os.IsNotExist(statErr) {
-			specPath = filepath.Join(recipeDir, "draft.md")
-		}
+		specPath := engine.SpecFile(root, recipe.ID)
 		if data, rerr := os.ReadFile(specPath); rerr == nil {
 			if uncovered := engine.FalsifierCoverage(string(data)); len(uncovered) > 0 {
 				ids := make([]string, 0, len(uncovered))
@@ -659,12 +654,13 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 				// lastEntry.Doc — the DONE-path gates resolve that to
 				// draft.md, and an override pinned there would survive
 				// every later edit to final.md, which is the text it
-				// excused. Passing an empty hash makes overrideAllows hash
-				// the spec as it stands, which is the question the pin
-				// asks. (Step 2c has the same shape and the same gap; it
-				// is left alone here rather than changed unmeasured.)
+				// excused. The subject is the spec as it stands, which is
+				// the question the pin asks (engine.GateReadsSpecFile, so
+				// SubjectOf gives engine.SpecFileSubject). (Step 2c has the
+				// same shape and the same gap; it is left alone here
+				// rather than changed unmeasured: issue #195.)
 				if out, blocked := h.gateBlock(root, recipe.ID, "falsifier_assigned",
-					filepath.Base(specPath), "", fmt.Sprintf(
+					fmt.Sprintf(
 						"%s declares %d invariant(s) with no falsifier: %s. Add a row naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify (the edit is a modification — rule 3) and re-emit DONE.",
 						filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "),
 					)); blocked {
@@ -1156,17 +1152,23 @@ func readLastVerifyEntry(path string) (*state.VerifyLogEntry, error) {
 // override for that gate. It returns (nil, false) when an override
 // applies, so the caller falls through to the next gate.
 //
+// What the gate judges, which an override must be pinned to, comes from
+// engine.SubjectOf: the gate registry, not the call site, says which
+// subject a gate has, so the hook and every report of an override read
+// the same one (issue #182).
+//
 // Every overridable gate goes through here so the footer names the grant
 // invocation the CLI will actually accept. Before this, one hard-coded
 // footer served all of them and named `--finding <F-...>` for gates that
 // fire on rounds with no findings at all.
-func (h *stopHandler) gateBlock(root, recipeID, gate, doc, docHash, body string) (*HookOutput, bool) {
-	if rec, note := overrideAllows(root, recipeID, gate, doc, docHash); rec != nil {
+func (h *stopHandler) gateBlock(root, recipeID, gate, body string) (*HookOutput, bool) {
+	subject := engine.SubjectOf(root, recipeID, gate)
+	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
 		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
 		h.apply(*rec)
 		return nil, false
 	}
-	if footer := overrideFooter(recipeID, gate, doc); footer != "" {
+	if footer := overrideFooter(recipeID, gate, subject.Doc); footer != "" {
 		body += "\n\n" + footer
 	}
 	return blockOutput(body), true
@@ -1213,14 +1215,15 @@ func (h *stopHandler) implementGate(root, recipeID, gate string, out *HookOutput
 	if out == nil || out.Decision != "block" {
 		return out
 	}
-	hash, err := state.RecipeImplHash(root, recipeID)
-	if err != nil || hash == "" {
+	subject := engine.SubjectOf(root, recipeID, gate)
+	if subject.None {
 		// No fingerprint (a recipe whose tasks name no file, outside a git
 		// repository): `bts recipe override grant` refuses to record an
-		// override it cannot pin, so the block names no grant.
+		// override it cannot pin, so the block names no grant, and the
+		// reports count none in force (issue #196).
 		return out
 	}
-	if rec, note := overrideAllows(root, recipeID, gate, state.CodeDoc, hash); rec != nil {
+	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
 		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
 		h.apply(*rec)
 		return nil
@@ -1231,27 +1234,17 @@ func (h *stopHandler) implementGate(root, recipeID, gate string, out *HookOutput
 	return out
 }
 
-// overrideAllows returns the override in force for a gate on the given
-// document and revision, with the note the hook prints when it applies
-// it, or nil.
-func overrideAllows(root, recipeID, gate, docBase, docHash string) (*state.OverrideRecord, string) {
-	if gate == "" {
+// overrideAllows returns the override in force for a gate judging
+// subject, with the note the hook prints when it applies it, or nil.  The
+// subject comes from engine.SubjectOf, as it does for every report of an
+// override, so they agree with the gate (issue #182).  A round that
+// recorded no revision is judged at the document's revision now:
+// engine.RoundSubject says why.
+func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*state.OverrideRecord, string) {
+	if gate == "" || subject.None {
 		return nil, ""
 	}
-	// When the ROUND recorded no revision, fall back to what the document
-	// hashes to right now. Without this, `revision_recorded_before_final`
-	// was unoverridable in principle: `override grant` refuses to record
-	// an unpinned override, and every pinned one reads as stale against
-	// an empty round hash — so the block message told the operator to run
-	// a command whose result could never apply. Hashing the file answers
-	// the question the pin actually asks: is the text in front of us the
-	// text that was judged.
-	if docHash == "" && docBase != "" {
-		if h, ok, err := state.FileContentHash(
-			filepath.Join(state.RecipeDir(root, recipeID), docBase)); err == nil && ok {
-			docHash = h
-		}
-	}
+	docBase, docHash := subject.Doc, subject.Rev
 	// The CLI refuses to grant an override for a non-overridable gate,
 	// but overrides.jsonl is a plain file in the repo. Re-check here so a
 	// hand-written record cannot excuse a gate that protects the
@@ -1264,6 +1257,19 @@ func overrideAllows(root, recipeID, gate, docBase, docHash string) (*state.Overr
 		return nil, ""
 	}
 	st := state.ActiveOverride(records, gate, docBase, docHash)
+	if !st.Active && !st.Stale {
+		// A grant on another document matches nothing here, which used to
+		// pass in silence: a falsifier_assigned grant on draft.md, while
+		// the gate reads final.md (issue #179).
+		for _, i := range state.StandingOverrides(records) {
+			if r := records[i]; r.Gate == gate && r.Doc != "" && docBase != "" && r.Doc != docBase {
+				fmt.Fprintf(os.Stderr,
+					"[bts] the %s override was granted on %s, but the gate reads %s, so it does not apply — "+
+						"grant it on %s if the judgement holds for that text\n",
+					gate, r.Doc, docBase, docBase)
+			}
+		}
+	}
 	switch {
 	case st.Active:
 		note := fmt.Sprintf("proceeding past %s under a recorded override", gate)

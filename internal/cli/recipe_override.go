@@ -57,12 +57,15 @@ This makes that bypass explicit and narrow:
       --reason "both majors are false claims in justification prose; neither
                 changes a line of code or a test assertion"
 
-An override names ONE gate, enumerates the findings it excuses, and pins the
-revision it was granted on — edit the document and it goes stale, because the
-judgement was about that text.  It is refused for a gate the recipe will not
-reach: one no completion marker of its type checks, one whose markers the
-recipe is already past, or any gate of a cancelled recipe.  It lives in
-tracked state and shows up in status, doctor and stats while it is in force.
+An override names ONE gate, enumerates the findings it excuses, and pins a
+revision: it applies only while the gate judges that revision, since the
+judgement was about that text.  Once the gate judges another (a verify round
+on edited text, or an edit to the spec falsifier_assigned reads), the
+override is stale and the gate is enforced again.  It is refused for a gate
+the recipe will not reach: one no completion marker of its type checks, one
+whose markers the recipe is already past, or any gate of a cancelled recipe.
+It lives in tracked state and shows up in status, doctor and stats while it
+is in force.
 Once a completion gate passes under it, the stop hook records that on the
 phase change, and the recipe's history keeps it whatever is edited or
 revoked after.
@@ -247,6 +250,7 @@ var recipeOverrideListCmd = &cobra.Command{
 		// under.  Every row says what its record means now, so under --all
 		// a stale or revoked grant does not read as a live one.
 		var states []string
+		why := map[string]string{}
 		if recipe, rerr := state.LoadRecipeState(root, recipeID); rerr != nil {
 			// What a record means depends on the recipe's type and
 			// phase.  Guessing them would misread a grant, so the ledger
@@ -263,11 +267,18 @@ var recipeOverrideListCmd = &cobra.Command{
 				return fmt.Errorf("read overrides: %w", verr)
 			}
 			states = recordStates(records, view)
+			for _, s := range view.Stale {
+				why[s.Gate+"\x00"+s.Doc] = s.Why
+			}
 		}
 		var shown []overrideRow
 		for i, r := range records {
 			if all || counts(states[i]) {
-				shown = append(shown, overrideRow{OverrideRecord: r, State: states[i]})
+				row := overrideRow{OverrideRecord: r, State: states[i]}
+				if row.State == stateStale {
+					row.Why = why[r.Gate+"\x00"+r.Doc]
+				}
+				shown = append(shown, row)
 			}
 		}
 		if asJSON, _ := cmd.Flags().GetBool("json"); asJSON {
@@ -283,15 +294,17 @@ var recipeOverrideListCmd = &cobra.Command{
 			return nil
 		}
 		w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "GATE\tDOC\tSTATE\tFINDINGS\tPINNED\tWHEN\tREASON")
+		// Status and doctor never name a stale grant, so WHY is where the
+		// reason it does not apply is read.
+		fmt.Fprintln(w, "GATE\tDOC\tSTATE\tFINDINGS\tPINNED\tWHEN\tREASON\tWHY")
 		for _, r := range shown {
 			pinned := "no"
 			if r.DocHash != "" {
 				pinned = "yes"
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\n",
+			fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%s\t%s\t%s\t%s\n",
 				r.Gate, r.Doc, r.State, len(r.Findings), pinned, r.Timestamp,
-				state.TruncateRunes(strings.ReplaceAll(r.Reason, "\n", " "), 70))
+				state.TruncateRunes(strings.ReplaceAll(r.Reason, "\n", " "), 70), r.Why)
 		}
 		return w.Flush()
 	},
@@ -323,14 +336,10 @@ var recipeOverrideRevokeCmd = &cobra.Command{
 		// Say what was actually taken back. Revoking nothing is not an
 		// error — an operator tidying up should not be blocked — but it
 		// must not read as having restored a gate.
-		var standing, matched []state.OverrideRecord
-		if records, rerr := state.ReadOverrides(root, recipeID); rerr == nil {
-			standing = state.LiveOverrides(records, nil)
-			for _, live := range standing {
-				if live.Gate == gate && (rec.Doc == "" || live.Doc == "" || live.Doc == rec.Doc) {
-					matched = append(matched, live)
-				}
-			}
+		records, _ := state.ReadOverrides(root, recipeID)
+		var standing []state.OverrideRecord
+		for _, i := range state.StandingOverrides(records) {
+			standing = append(standing, records[i])
 		}
 
 		// grant validates the gate name; revoke did not, and reported
@@ -344,27 +353,101 @@ var recipeOverrideRevokeCmd = &cobra.Command{
 			return fmt.Errorf("unknown gate %q — run `bts recipe override list --gates` for the IDs that can be overridden", gate)
 		}
 
+		// What the grants mean is read before and after the revocation, so
+		// the message says what it changed: revoke said "The gate is
+		// enforced again." for a grant already stale, and on a recipe past
+		// the gate or complete (issue #181).
+		recipe, lerr := state.LoadRecipeState(root, recipeID)
+		var before *engine.OverrideView
+		if lerr == nil {
+			if v, verr := engine.RecipeOverrides(root, recipe); verr == nil {
+				before = &v
+			}
+		}
 		if err := state.AppendOverride(root, recipeID, rec); err != nil {
 			return fmt.Errorf("record revocation: %w", err)
 		}
-		if len(matched) == 0 {
-			fmt.Printf("Revocation recorded for %s, but no override of that gate was in force%s — nothing changed.\n",
-				gate, docSuffix(rec.Doc))
-			return nil
+		after, _ := state.ReadOverrides(root, recipeID)
+		var taken []int
+		still := map[int]bool{}
+		for _, i := range state.StandingOverrides(after) {
+			still[i] = true
 		}
-		// An override the recipe's completion gates never read held
-		// nothing back, so revoking it enforces nothing again.  (On a
-		// recipe past the gate, or cancelled, the message is issue #181.)
-		recipe, rerr := state.LoadRecipeState(root, recipeID)
-		if rerr == nil && (!engine.IsOverridableGate(gate) || !engine.GateAppliesTo(gate, recipe.Type)) {
-			fmt.Printf("Override revoked: %s%s (%d record(s)). No completion gate of this recipe read it, so no gate changes.\n",
-				gate, docSuffix(rec.Doc), len(matched))
-			return nil
+		for _, i := range state.StandingOverrides(records) {
+			if !still[i] {
+				taken = append(taken, i)
+			}
 		}
-		fmt.Printf("Override revoked: %s%s (%d record(s)). The gate is enforced again.\n",
-			gate, docSuffix(rec.Doc), len(matched))
+		fmt.Println(revokeMessage(root, recipe, gate, rec.Doc, records, taken, before))
 		return nil
 	},
+}
+
+// revokeMessage says what a revocation of gate (on doc) changed: the
+// grants it took back (taken, positions in records, the ledger before
+// it) and what they meant then (before, nil when it could not be read).
+// Only a gate that applied a grant before and applies none now is
+// enforced again; that is read from the view after the revocation, since
+// the stop hook's fold, not the ledger's standing grants, decides it.
+func revokeMessage(root string, recipe *state.RecipeState, gate, doc string, records []state.OverrideRecord, taken []int, before *engine.OverrideView) string {
+	head := fmt.Sprintf("Override revoked: %s%s (%d record(s)).", gate, docSuffix(doc), len(taken))
+	if before == nil {
+		if len(taken) == 0 {
+			return fmt.Sprintf("Revocation recorded for %s, but no override of that gate stood%s — nothing changed.", gate, docSuffix(doc))
+		}
+		return head + " The recipe cannot be read, so whether a gate applied it is not known."
+	}
+	if after, err := engine.RecipeOverrides(root, recipe); err == nil {
+		now := map[string]bool{}
+		for _, r := range after.InForce {
+			now[r.Gate+"\x00"+r.Doc] = true
+		}
+		for _, r := range before.InForce {
+			if r.Gate == gate && !now[r.Gate+"\x00"+r.Doc] {
+				if len(taken) == 0 {
+					return fmt.Sprintf("Revocation recorded for %s%s. The gate is enforced again.", gate, docSuffix(doc))
+				}
+				return head + " The gate is enforced again."
+			}
+		}
+	}
+	if len(taken) == 0 {
+		return fmt.Sprintf("Revocation recorded for %s, but no override of that gate stood%s — nothing changed.", gate, docSuffix(doc))
+	}
+	states := recordStates(records, *before)
+	find := func(match func(st string) bool) (int, bool) {
+		for _, i := range taken {
+			if match(states[i]) {
+				return i, true
+			}
+		}
+		return -1, false
+	}
+	if i, ok := find(func(st string) bool { return strings.HasPrefix(st, statePassed) || strings.HasPrefix(st, "before ") }); ok {
+		for _, p := range before.Passed {
+			if p.Index == i {
+				return head + " The recipe's record keeps it (" + p.How() + "), and no gate reads it again: nothing changes."
+			}
+		}
+	}
+	if i, ok := find(func(st string) bool { return st == stateStale }); ok {
+		for _, s := range before.Stale {
+			if s.Gate == records[i].Gate && s.Doc == records[i].Doc {
+				return head + " It did not apply — " + s.Why + " — so the gate was already enforced: nothing changes."
+			}
+		}
+	}
+	if _, ok := find(func(st string) bool { return st == stateNotChecked }); ok {
+		return head + " No completion gate of this recipe read it, so no gate changes."
+	}
+	if _, ok := find(func(st string) bool { return st == stateCancelled }); ok {
+		return head + " The recipe is cancelled, so no gate reads it again: nothing changes."
+	}
+	if _, ok := find(func(st string) bool { return st == stateInForce }); ok {
+		// Only when the view after the revocation could not be read.
+		return head + " The gate is enforced again."
+	}
+	return head + " The recipe is past every completion marker that checks it, so no gate reads it again: nothing changes."
 }
 
 // overrideWouldBeRead refuses an override the recipe's completion gates
@@ -437,6 +520,8 @@ const (
 type overrideRow struct {
 	state.OverrideRecord
 	State string `json:"state"`
+	// Why says why a stale grant would not apply (engine.StaleOverride).
+	Why string `json:"why,omitempty"`
 }
 
 // recordStates names what each ledger record means now, by its position
@@ -472,7 +557,7 @@ func recordStates(records []state.OverrideRecord, v engine.OverrideView) []strin
 		sorted[key(r)] = stateInForce
 	}
 	for _, r := range v.Stale {
-		sorted[key(r)] = stateStale
+		sorted[key(r.OverrideRecord)] = stateStale
 	}
 	for _, r := range v.Inapplicable {
 		sorted[key(r)] = stateNotChecked
