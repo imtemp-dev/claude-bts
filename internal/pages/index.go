@@ -76,7 +76,12 @@ func ProjectReviews(root string, resolve func(root, key string) (review.Subject,
 			out = append(out, e)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Mod.After(out[j].Mod) })
+	sort.Slice(out, func(i, j int) bool {
+		if !out[i].Mod.Equal(out[j].Mod) {
+			return out[i].Mod.After(out[j].Mod)
+		}
+		return out[i].Key < out[j].Key
+	})
 	return out
 }
 
