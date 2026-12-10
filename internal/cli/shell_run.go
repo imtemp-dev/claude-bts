@@ -32,15 +32,22 @@ func runShellCommand(root, cmdStr string, timeoutSec int, sink io.Writer) (*shel
 	return runShellCommandIn(context.Background(), root, cmdStr, nil, timeoutSec, sink)
 }
 
+// runTimeout is the limit a run gets for a --timeout value: none given, or
+// none above zero, is 600 seconds.
+func runTimeout(sec int) int {
+	if sec <= 0 {
+		return 600
+	}
+	return sec
+}
+
 // runShellCommandIn is runShellCommand under a parent context, with env
 // added to the environment bts inherited: a mutation copy's run marker
 // (bts #78).  When the parent ends first, the process group is killed as
 // on a timeout and the run reads as Interrupted.  Every other caller keeps
 // runShellCommand.
 func runShellCommandIn(parent context.Context, root, cmdStr string, env []string, timeoutSec int, sink io.Writer) (*shellRun, error) {
-	if timeoutSec <= 0 {
-		timeoutSec = 600
-	}
+	timeoutSec = runTimeout(timeoutSec)
 	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
 	defer cancel()
 
