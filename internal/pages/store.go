@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -101,13 +102,32 @@ func List(home string) ([]*Page, error) {
 			out = append(out, p)
 		}
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Updated != out[j].Updated {
-			return out[i].Updated > out[j].Updated
-		}
-		return out[i].ID < out[j].ID
-	})
+	slices.SortFunc(out, newerFirst)
 	return out, nil
+}
+
+// newerFirst orders pages the most recently updated first, then the most
+// recently created, then by id. The stamps compare as instants, not text:
+// RFC3339Nano drops trailing zeros, so "…:00.12345Z" sorts after the later
+// "…:00.123457Z" as a string.
+func newerFirst(a, b *Page) int {
+	if c := stamp(b.Updated).Compare(stamp(a.Updated)); c != 0 {
+		return c
+	}
+	if c := stamp(b.Created).Compare(stamp(a.Created)); c != 0 {
+		return c
+	}
+	return strings.Compare(a.ID, b.ID)
+}
+
+// stamp reads a page's RFC3339 stamp; one that does not parse counts as the
+// oldest.
+func stamp(s string) time.Time {
+	t, err := time.Parse(time.RFC3339Nano, s)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
 }
 
 // PublishOptions are what `bts page publish` passes.
@@ -255,7 +275,9 @@ func Publish(home string, o PublishOptions) (*Page, bool, error) {
 		title = strings.TrimSuffix(filepath.Base(src), filepath.Ext(src))
 	}
 	created := p == nil
-	// Nanoseconds, so two publishes in one second still order.
+	// Nanoseconds, so two publishes in one second still order.  The text
+	// varies in width (trailing zeros are dropped), so the stamps order only
+	// as parsed instants (newerFirst), never as strings.
 	at := time.Now().UTC().Format(time.RFC3339Nano)
 	if created {
 		id, err := NewPageID(title)
