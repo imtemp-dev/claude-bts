@@ -154,3 +154,30 @@ func TestFixDone_TheUserCanFinishPastProveGatesOnRecord(t *testing.T) {
 		t.Fatalf("FIX DONE past the overrides completes the fix, got phase %q", rs.Phase)
 	}
 }
+
+// Outside a git repository a fix recipe's code has no fingerprint, so
+// `bts recipe override grant` refuses to record an override it could not
+// pin.  The block must not name that command: it would send the session
+// to a grant that fails.
+func TestFixDone_OutsideGitTheBlockNamesNoGrant(t *testing.T) {
+	root, id := setupStopRoot(t)
+	recipe, _ := state.LoadRecipeState(root, id)
+	recipe.Type, recipe.Phase = "fix", "test"
+	_ = state.SaveRecipeState(root, recipe)
+	dir := state.RecipeDir(root, id)
+	_ = os.WriteFile(filepath.Join(dir, "fix-spec.md"), []byte("# Fix\n"), 0644)
+	_ = os.WriteFile(filepath.Join(dir, "test-results.json"), []byte(`{"recipe_id":"`+id+`","status":"pass","total":1,"passed":1}`), 0644)
+	if h, _ := state.RecipeImplHash(root, id); h != "" {
+		t.Skipf("the test directory is inside a git repository (fingerprint %s)", h)
+	}
+	out, err := NewStopHandler().Handle(&HookInput{CWD: root, LastAssistantMessage: "<bts>FIX DONE</bts>"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Decision != "block" || !strings.Contains(out.Reason, "No interrogate run") {
+		t.Fatalf("FIX DONE without interrogate must block, got %q %q", out.Decision, out.Reason)
+	}
+	if strings.Contains(out.Reason, "override grant") {
+		t.Fatalf("with no code fingerprint the grant would be refused, so the block must not name it, got %q", out.Reason)
+	}
+}

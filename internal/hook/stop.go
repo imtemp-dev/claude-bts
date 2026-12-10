@@ -1190,11 +1190,16 @@ func implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
 	if out == nil || out.Decision != "block" {
 		return out
 	}
-	if hash, err := state.RecipeImplHash(root, recipeID); err == nil && hash != "" {
-		if ok, note := overrideAllows(root, recipeID, gate, state.CodeDoc, hash); ok {
-			fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
-			return nil
-		}
+	hash, err := state.RecipeImplHash(root, recipeID)
+	if err != nil || hash == "" {
+		// No fingerprint (a recipe whose tasks name no file, outside a git
+		// repository): `bts recipe override grant` refuses to record an
+		// override it cannot pin, so the block names no grant.
+		return out
+	}
+	if ok, note := overrideAllows(root, recipeID, gate, state.CodeDoc, hash); ok {
+		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		return nil
 	}
 	if footer := overrideFooter(recipeID, gate, ""); footer != "" {
 		out.Reason += "\n" + footer
