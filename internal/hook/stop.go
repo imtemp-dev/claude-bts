@@ -1020,11 +1020,14 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 		return out, nil
 	}
 	// The fix recipe's Step 9 runs the prove stage; its records gate the
-	// fix as they gate an implementation.
-	if out := interrogateClean(root, recipe.ID); out != nil {
+	// fix as they gate an implementation, and a user who decides to finish
+	// without the interrogate round or the drive records that the same way
+	// (issue #165).  A fix writes no tasks.json, so the override is pinned
+	// to the whole tree's fingerprint and any later edit makes it stale.
+	if out := implementGate(root, recipe.ID, "interrogate_clean", interrogateClean(root, recipe.ID)); out != nil {
 		return out, nil
 	}
-	if out := appProven(root, recipe.ID); out != nil {
+	if out := implementGate(root, recipe.ID, "app_proven", appProven(root, recipe.ID)); out != nil {
 		return out, nil
 	}
 
@@ -1178,10 +1181,11 @@ func overrideFooter(recipeID, gate, doc string) string {
 		recipeID, gate, docArg, selector)
 }
 
-// implementGate applies a recorded override to an implement gate's block.
-// With one in force on the code as it is now, the gate is passed and says
-// so; without one, the block names how the user's decision to finish
-// without the step is recorded (trial problem #125).
+// implementGate applies a recorded override to the block of a gate about
+// the code, at IMPLEMENT DONE or FIX DONE.  With one in force on the code
+// as it is now, the gate is passed and says so; without one, the block
+// names how the user's decision to finish without the step is recorded
+// (trial problem #125).
 func implementGate(root, recipeID, gate string, out *HookOutput) *HookOutput {
 	if out == nil || out.Decision != "block" {
 		return out

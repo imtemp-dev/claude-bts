@@ -178,6 +178,10 @@ are recorded for follow-up and do not block completion.  Its existence is
 - `interrogate_clean`: as for implementation
 - `app_proven`: as for implementation
 
+As at IMPLEMENT DONE, `interrogate_clean` and `app_proven` take a recorded
+override when the user decides to finish without the interrogate round or
+the drive; the other three do not.
+
 The hook does not check review.md for a fix: the fix skill's Step 10 review
 is a practice step.  Fix recipes implement code directly (not via
 /bts-implement), so the implementation gates on tasks, review, sync,
