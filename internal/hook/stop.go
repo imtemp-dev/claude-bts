@@ -1168,13 +1168,16 @@ func (h *stopHandler) gateBlock(root, recipeID, gate, body string) (*HookOutput,
 		h.apply(*rec)
 		return nil, false
 	}
-	if footer := overrideFooter(recipeID, gate, subject.Doc); footer != "" {
+	if footer := overrideFooter(root, recipeID, gate, subject); footer != "" {
 		body += "\n\n" + footer
 	}
 	return blockOutput(body), true
 }
 
-func overrideFooter(recipeID, gate, doc string) string {
+// overrideFooter names how to record a decision to proceed past gate,
+// which judges subject: the grant command, or, when grant would refuse on
+// the gate's state (engine.OverridePinFor), why no override helps now.
+func overrideFooter(root, recipeID, gate string, subject engine.GateSubject) string {
 	if !engine.IsOverridableGate(gate) {
 		return ""
 	}
@@ -1189,13 +1192,18 @@ func overrideFooter(recipeID, gate, doc string) string {
 				"and stats.  Do not cancel a finished recipe or move its phase by hand.",
 			recipeID, gate)
 	}
+	pin, err := engine.OverridePinFor(root, recipeID, gate, subject)
+	if err != nil {
+		return "No override granted now can get DONE through: " + err.Error()
+	}
 	selector := "--no-findings"
 	if engine.GateExcusesFindings(gate) {
 		selector = "--finding <F-...>"
 	}
-	docArg := ""
-	if doc != "" {
-		docArg = " --doc " + doc
+	docArg := " --doc " + pin.Doc
+	if pin.Doc == "" {
+		// A legacy round that names no document: grant requires --doc.
+		docArg = " --doc <doc>"
 	}
 	return fmt.Sprintf(
 		"If proceeding is the right call, record it rather than working around it:\n"+
@@ -1228,7 +1236,7 @@ func (h *stopHandler) implementGate(root, recipeID, gate string, out *HookOutput
 		h.apply(*rec)
 		return nil
 	}
-	if footer := overrideFooter(recipeID, gate, ""); footer != "" {
+	if footer := overrideFooter(root, recipeID, gate, subject); footer != "" {
 		out.Reason += "\n" + footer
 	}
 	return out
@@ -1284,8 +1292,8 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 			on = "revision " + shortRev(docHash)
 		}
 		fmt.Fprintf(os.Stderr,
-			"[bts] the %s override was granted on revision %s of %s but this round is on %s, so it no longer applies — "+
-				"re-grant it against the current text if the judgement still holds\n",
+			"[bts] the %s override was granted on revision %s of %s but the gate judges %s, so it no longer applies — "+
+				"if the judgement still holds, grant it again: grant pins it to the text the gate judges\n",
 			gate, shortRev(st.Granted), docBase, on)
 	}
 	return nil, ""

@@ -23,7 +23,7 @@ func init() {
 	// pflag shows the first back-quoted word as the value's name (#126).
 	recipeOverrideGrantCmd.Flags().String("gate", "", "The `gate` to bypass (bts recipe override list --gates lists them)")
 	recipeOverrideGrantCmd.Flags().String("reason", "", "Why proceeding past this gate is the right call")
-	recipeOverrideGrantCmd.Flags().String("doc", "", "Document the override applies to — also pins the revision it was granted on")
+	recipeOverrideGrantCmd.Flags().String("doc", "", "Document the gate reads (the default; another is refused) — the override is pinned to the revision the gate judges")
 	recipeOverrideGrantCmd.Flags().StringArray("finding", nil, "Finding ID this override excuses (repeatable). Required unless --no-findings.")
 	recipeOverrideGrantCmd.Flags().Bool("no-findings", false, "This gate is not about findings (e.g. a missing full pass)")
 	_ = recipeOverrideGrantCmd.MarkFlagRequired("gate")
@@ -61,7 +61,13 @@ An override names ONE gate, enumerates the findings it excuses, and pins a
 revision: it applies only while the gate judges that revision, since the
 judgement was about that text.  Once the gate judges another (a verify round
 on edited text, or an edit to the spec falsifier_assigned reads), the
-override is stale and the gate is enforced again.  It is refused for a gate
+override is stale and the gate is enforced again.  It names the document the
+gate reads, at the revision the gate judges (the default for --doc; another
+document is refused).  A gate about the verify round judges the text the
+round read, so grant before editing it: an override is refused once the file
+has changed since that round, or while rule 3 blocks DONE on that document
+whatever is granted, and when grant would refuse on the gate's state, the
+gate's block says why in place of naming the grant.  It is refused for a gate
 the recipe will not reach: one no completion marker of its type checks, one
 whose markers the recipe is already past, or any gate of a cancelled recipe.
 It lives in tracked state and shows up in status, doctor and stats while it
@@ -132,15 +138,26 @@ var recipeOverrideGrantCmd = &cobra.Command{
 			}
 			h, herr := state.RecipeImplHash(root, recipeID)
 			if herr != nil || h == "" {
-				return fmt.Errorf("could not fingerprint the recipe's code to pin this override (%v); "+
-					"an override that is not pinned keeps applying after the code changes", herr)
+				why := "its tasks name no file, or it is outside a git repository"
+				if herr != nil {
+					why = herr.Error()
+				}
+				return fmt.Errorf("could not fingerprint the recipe's code to pin this override (%s); "+
+					"an override that is not pinned keeps applying after the code changes", why)
 			}
 			codeHash = h
 		}
-		if engine.GateIsDocumentScoped(gate) && doc == "" {
-			return fmt.Errorf("--doc is required for %s: it is a judgement about one document's text.\n"+
-				"Without it the record matches every document at every revision and never goes stale, "+
-				"which is a permanent project-wide bypass", gate)
+		// A document gate judges one document at one revision
+		// (engine.GateSubject).  A grant on another document, or on text
+		// other than the one the gate judges, is one no gate will apply,
+		// yet status, doctor and stats would report it.
+		var pin grantPin
+		if engine.GateIsDocumentScoped(gate) {
+			p, perr := grantSubject(root, recipeID, gate, doc)
+			if perr != nil {
+				return perr
+			}
+			pin, doc = p, p.Doc
 		}
 
 		rec := &state.OverrideRecord{
@@ -166,6 +183,9 @@ var recipeOverrideGrantCmd = &cobra.Command{
 					doc, resolveDocPath(root, recipeID, doc))
 			default:
 				rec.DocHash = h
+			}
+			if err := pin.check(gate, h); err != nil {
+				return err
 			}
 			if last, lerr := state.LastVerifyEntryForDoc(root, recipeID, rec.Doc); lerr == nil && last != nil {
 				rec.Iteration = last.Iteration
@@ -209,8 +229,10 @@ var recipeOverrideGrantCmd = &cobra.Command{
 			fmt.Println("  Pinned to the code as it is now. Changing the code makes it stale.")
 		case rec.DocHash == "":
 			fmt.Println("  NOT pinned to a revision — it will keep applying after the document changes.")
+		case engine.GateReadsSpecFile(gate):
+			fmt.Println("  Pinned to the spec as it is now. Editing it makes the override stale.")
 		default:
-			fmt.Println("  Pinned to the current revision. Editing the document makes it stale.")
+			fmt.Println("  Pinned to the text the last verify round read. A verify round on edited text makes it stale.")
 		}
 		fmt.Printf("  This recipe now reports as overridden in `bts recipe status`, `bts doctor` and `bts stats`.\n")
 		return nil
@@ -479,6 +501,59 @@ func overrideWouldBeRead(r *state.RecipeState, gate string) error {
 			r.ID, r.Phase, gate, strings.Join(labels, ", "))
 	}
 	return nil
+}
+
+// grantPin is what an override of a document gate must name and carry for
+// the gate to apply it: the gate's subject (engine.GateSubject).
+type grantPin struct {
+	Doc string // the document the gate reads
+	Rev string // the revision the gate judges
+	// Named is set when the gate's subject names the document, so --doc
+	// can be left out; a legacy round that names none needs it.
+	Named bool
+}
+
+// grantSubject is the pin an override of the document gate must carry,
+// with --doc defaulting to the document the gate reads and another refused
+// (D3 in the override liveness plan).  It is refused when no override
+// granted now could get the marker past the gate (engine.OverridePin), on
+// the same answer the gate's block reads to say why in place of naming a
+// grant.
+func grantSubject(root, recipeID, gate, doc string) (grantPin, error) {
+	s, err := engine.OverridePin(root, recipeID, gate)
+	if err != nil {
+		return grantPin{}, fmt.Errorf("%s cannot be overridden now: %w", gate, err)
+	}
+	base := filepath.Base(doc)
+	switch {
+	case doc == "" && s.Doc == "":
+		return grantPin{}, fmt.Errorf("--doc is required for %s: its last verify round names no document.\n"+
+			"Without it the record matches every document at every revision and never goes stale, "+
+			"which is a permanent project-wide bypass", gate)
+	case doc == "":
+		doc = s.Doc
+	case s.Doc != "" && base != s.Doc:
+		return grantPin{}, fmt.Errorf("%s reads %s, not %s: an override of it on %s would never apply, "+
+			"yet status, doctor and stats would report it.  Grant it on %s, or leave --doc out", gate, s.Doc, base, base, s.Doc)
+	}
+	return grantPin{Doc: doc, Rev: s.Rev, Named: s.Doc != ""}, nil
+}
+
+// check refuses an override pinned to hash, the revision of the file --doc
+// names, when the gate judges another: --doc resolved to a file outside the
+// recipe's directory, the recipe's copy could not be read when the pin was
+// taken, or a legacy round that names no document read other text.  Each
+// is a record no gate reads, which #176 stopped grant from writing.
+func (p grantPin) check(gate, hash string) error {
+	if p.Rev == "" || hash == p.Rev {
+		return nil
+	}
+	advice := "Restore the text the round read, or run a full verify round on the current text and grant on its findings"
+	if p.Named {
+		advice = "Leave --doc out to grant on the text the gate judges"
+	}
+	return fmt.Errorf("%s judges a revision of %s other than the file --doc names: "+
+		"an override pinned to that text would not apply.  %s", gate, p.Doc, advice)
 }
 
 // passedSummary names each override a completion marker passed under, for

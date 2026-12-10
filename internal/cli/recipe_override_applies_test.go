@@ -111,6 +111,11 @@ func TestOverrideGrant_AcceptsAGateTheRecipeChecks(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.typ+"/"+c.gate, func(t *testing.T) {
 			root, id := overrideRecipe(t, c.typ, c.phase)
+			if c.doc == "draft.md" {
+				// A gate about the verify round judges the text a round
+				// read; with no round it has nothing to judge yet.
+				verifyRoundOn(t, root, id, "draft.md", true)
+			}
 			if err := runQuiet(t, recipeOverrideGrantCmd, grantArgs(id, c.gate, c.doc)...); err != nil {
 				t.Fatalf("a %q recipe in phase %s has %s checked ahead of it, so grant must accept it: %v", c.typ, c.phase, c.gate, err)
 			}
