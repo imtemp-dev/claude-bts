@@ -35,6 +35,17 @@ Use settings values if present, otherwise use defaults noted in each step.
    - **blueprint** (and any type other than build): `verify-log.jsonl`
      exists and its last entry has critical=0, major=0,
      minor_resolvable=0 (status "converged"; minor_deferred may be > 0).
+     The bar is met too when the stop hook passed DONE under the user's
+     recorded decision to finish with that entry's findings open (the
+     round cap, `bts-verification-protocol.md` § Convergence):
+     `bts recipe status` lists, under `Passed under:`,
+     `verification_not_passed` on that entry's document (its `doc`) at
+     DONE, and also `convergence_budget` on the same document when the
+     entry's status is "failed".  An item that ends "(not recorded
+     whether applied)" counts: DONE passed before bts recorded which
+     overrides it applied.  One that ends "(moved past without its gate)"
+     does not: the recipe was moved past DONE on the command line or by
+     reconcile, and no gate read its spec.
    - **build**: the gate is `build_review_clean`: the last full review of
      `final.md` in `verify-log.jsonl` has critical=0 and major=0 and
      `final.md` is unchanged since, or the delta reviews after it found
@@ -78,6 +89,28 @@ Use settings values if present, otherwise use defaults noted in each step.
    ```bash
    bts recipe status
    ```
+   A step the user decided to finish without (§ When the user decides to
+   finish early) counts as done when that output lists the step's gate
+   under `Overrides:` (status lists an override only while it is in force
+   on the code as it is now).  Read the rows
+   below as if such a step's record were there, and skip the step
+   wherever the steps reach it, on entry or after an earlier step ran.
+   Check `bts recipe status` again on reaching it: a step that changed
+   the code makes the override stale, status no longer lists it, and the
+   step runs.
+   - `falsifiers_able_to_fail`: Step 5.2; treat every invariant as mutated
+   - `interrogate_clean`: Step 5.4; read "interrogate.json verified" as true
+   - `app_proven`: Step 5.45; read "prove.json" as there
+   - `review_before_done`: Step 5.5; read "review.md exists" as true
+   - `sync_after_test`: Step 6; read deviation.md as there
+
+   A row that leads to a skipped step goes on to the next step in order.
+   No override covers Step 5.7 (`uncertainties_resolved`): when the review
+   is skipped this way, resolve each Known Uncertainty that lacks its line
+   before Step 6 (before Step 7 when the sync is skipped too), whichever
+   row sent you there.
+
+   Then route by phase:
    - If phase is "finalize" → fresh start, go to Step 1
    - If phase is "implement" → resume from tasks.json (Step 3)
    - If phase is "test" → smart resume based on the prove stage's records:
@@ -632,7 +665,9 @@ kinds of runtime findings even though deviation.md won't list them.
 ## Step 6: Sync
 
 Always run sync (even if deviation.md exists from a previous run — code may have
-changed since then, and sync is idempotent).
+changed since then, and sync is idempotent), except a sync the user
+decided to finish without: when `bts recipe status` lists
+`sync_after_test` under `Overrides:`, go to Step 7.
 
 After tests pass, update phase and sync:
 ```bash
@@ -653,10 +688,14 @@ Use Skill("bts-status") with arguments: {id}
 ## Completion
 
 When all steps are done:
+- A check below whose gate `bts recipe status` lists under `Overrides:`
+  is for a step the user decided to finish without: skip it, since
+  IMPLEMENT DONE passes that gate under the override, and name the step
+  in the completion summary (§ When the user decides to finish early).
 - Verify tasks.json shows all tasks as `done` or `skipped`
 - Verify no `blocked` tasks remain (all resolved or skipped)
-- Verify review.md exists (review has run)
-- Verify deviation.md exists (sync has run)
+- Verify review.md exists (review has run; `review_before_done`)
+- Verify deviation.md exists (sync has run; `sync_after_test`)
 - If final.md has a "## Known Uncertainties" section, confirm every entry
   carries a `Resolved [L4|L5]:`, `Diverged:`, or `Still-unknown:` line from Step 5.7.
 - In the completion summary, say for each invariant and each journey the
