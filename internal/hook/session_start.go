@@ -4,9 +4,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -490,6 +492,44 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 		implCmd = fmt.Sprintf("/bts-recipe-fix %s", recipe.ID)
 	}
 
+	// A step whose gate has an override in force is one IMPLEMENT DONE or
+	// FIX DONE will pass, so the hint does not send the session back to it
+	// (issue #177): a resumed session was told to run the prove stage, the
+	// review or the sync the user had decided to finish without.  The
+	// overrides are read once, and only by a branch that needs them: the
+	// Stop hook asks for this hint at the end of every turn in these
+	// phases, and reading them can fingerprint the whole tree.  The hint
+	// names the gates an override carried it past, since the skill's resume
+	// table reads only the records.
+	var overrides map[string]bool
+	read := false
+	var passedUnder []string
+	overridden := func(gate string) bool {
+		if !read {
+			overrides, read = overriddenGates(root, recipe), true
+		}
+		if overrides[gate] && !slices.Contains(passedUnder, gate) {
+			passedUnder = append(passedUnder, gate)
+		}
+		return overrides[gate]
+	}
+	interrogated := func() bool { return interrogateVerified(root, recipe.ID) || overridden("interrogate_clean") }
+	reviewed := func() bool { return exists("review.md") || overridden("review_before_done") }
+	synced := func() bool { return exists("deviation.md") || overridden("sync_after_test") }
+	// What comes after the review: a fix recipe has no sync step (its
+	// Step 11 runs /bts-status and ends with FIX DONE); an implementation
+	// syncs, unless the user decided to finish without it, which the
+	// skill's early finish ends with IMPLEMENT DONE.
+	afterReview := func() string {
+		switch {
+		case recipe.Type == "fix":
+			return "complete the fix (Step 11: /bts-status, then FIX DONE)"
+		case overridden("sync_after_test"):
+			return "update project status (Step 7), then IMPLEMENT DONE"
+		}
+		return "sync spec with implementation"
+	}
+
 	var detail string
 	switch recipe.Phase {
 	case "implement":
@@ -503,21 +543,39 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 		// skip Step 5.2 and to send an agent to drive the app as soon as
 		// `bts interrogate prepare` had written interrogate.json, before
 		// any adversary reported (trial problem #101).
+		//
+		// The drive is done when its record holds on the code as it is, or
+		// when the user decided to finish without it and the interrogate
+		// round, which comes first, is done or overridden too.  A review on
+		// record still stands for a finished drive, as it did before
+		// overrides counted; a review override does not, since it says
+		// nothing of the drive.
+		var drove, droveRead bool
+		driven := func() bool {
+			if !droveRead {
+				drove = (overridden("app_proven") && interrogated()) ||
+					(exists("prove.json") && appProven(root, recipe.ID) == nil)
+				droveRead = true
+			}
+			return drove
+		}
 		switch {
 		case !exists("test-results.json"):
 			detail = "run tests"
-		case recipe.Type == "build" && buildUnmutatedInvariants(root, recipe) > 0:
+		case recipe.Type == "build" && buildUnmutatedInvariants(root, recipe) > 0 && !overridden("falsifiers_able_to_fail"):
 			detail = "show each falsifier can fail (Step 5.2): break each introduced invariant's guard and record it with `bts falsifier mutate`"
 		case exists("prove.json") && exists("review.md"):
-			detail = "sync spec with implementation"
-		case exists("prove.json") && appProven(root, recipe.ID) == nil:
+			detail = afterReview()
+		case driven() && reviewed():
+			detail = afterReview()
+		case driven():
 			detail = "run code review"
 		case exists("prove.json"):
 			// `bts prove plan` writes prove.json before any journey is
 			// driven; neat-wolf heard "run code review" while its drive
 			// was still running (trial problem #101).
 			detail = "finish the prove stage (/bts-prove): drive each planned journey on the current code, or defer it with an owner"
-		case interrogateVerified(root, recipe.ID):
+		case interrogated():
 			detail = "drive the app (/bts-prove)"
 		case exists("interrogate.json"):
 			detail = "finish the interrogate round: read each adversary's report and record it with `bts interrogate verify`"
@@ -525,16 +583,17 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 			detail = "run the prove stage: /bts-interrogate, then /bts-prove"
 		}
 	case "review":
-		if exists("review.md") {
-			detail = "sync spec with implementation"
+		if reviewed() {
+			detail = afterReview()
 		} else {
 			detail = "run code review"
 		}
 	case "sync":
-		detail = "sync spec with implementation"
+		// The sync itself, unless the recipe has none (a fix) or the user
+		// decided to finish without it.
+		detail = afterReview()
 	case "status":
-		if exists("tasks.json") && exists("test-results.json") &&
-			exists("review.md") && exists("deviation.md") {
+		if exists("tasks.json") && exists("test-results.json") && reviewed() && synced() {
 			detail = "complete recipe"
 		} else {
 			detail = "update project status"
@@ -543,7 +602,39 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 		return ""
 	}
 
+	// In the order IMPLEMENT DONE checks them.
+	order := []string{"falsifiers_able_to_fail", "interrogate_clean", "app_proven", "review_before_done", "sync_after_test"}
+	slices.SortFunc(passedUnder, func(a, b string) int { return slices.Index(order, a) - slices.Index(order, b) })
+	switch len(passedUnder) {
+	case 0:
+	case 1:
+		detail += "; " + passedUnder[0] + " passes under the override in force on this code"
+	default:
+		detail += "; " + strings.Join(passedUnder[:len(passedUnder)-1], ", ") + " and " +
+			passedUnder[len(passedUnder)-1] + " pass under the overrides in force on this code"
+	}
 	return fmt.Sprintf("Run %s to continue (next: %s).", implCmd, detail)
+}
+
+// overriddenGates names the gates with an override in force on the
+// recipe's code as it is: the ones its IMPLEMENT DONE or FIX DONE gates
+// would apply.  It reads them through the view the reports read
+// (engine.RecipeOverrides), so a grant for a gate the recipe's type never
+// checks, or one pinned to code that has changed since, does not count.
+// It hashes nothing when the ledger is empty, and prints nothing.
+func overriddenGates(root string, recipe *state.RecipeState) map[string]bool {
+	if records, err := state.ReadOverrides(root, recipe.ID); err != nil || len(records) == 0 {
+		return nil
+	}
+	view, err := engine.RecipeOverrides(root, recipe)
+	if err != nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, rec := range view.InForce {
+		out[rec.Gate] = true
+	}
+	return out
 }
 
 // detectSource determines the session source.

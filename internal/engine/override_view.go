@@ -8,10 +8,10 @@ import (
 )
 
 // OverrideView sorts a recipe's overrides by what each one means now.
-// `bts recipe status`, `bts doctor`, `bts stats`, `bts recipe override list`
-// and the feature store's manifest read it, so they agree with the stop
-// hook about which overrides a gate would apply, and keep the ones a gate
-// did apply after the recipe has moved past it.
+// `bts recipe status`, `bts doctor`, `bts stats`, `bts recipe override list`,
+// the feature store's manifest and the hooks' next-step hint read it, so
+// they agree with the stop hook about which overrides a gate would apply,
+// and keep the ones a gate did apply after the recipe has moved past it.
 type OverrideView struct {
 	// InForce are the overrides a completion gate the recipe has still to
 	// pass would apply now: pinned to the document or code as it is
