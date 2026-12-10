@@ -41,11 +41,16 @@ finalize → implement → test → prove (able to fail, interrogate, drive the 
 Able to fail runs for build recipes only.  The prove steps run in phase
 `test`; resolving Known Uncertainties runs in phase `review`.
 
-On resume, check recipe phase and skip completed sub-steps:
+On resume, check recipe phase and skip completed sub-steps.  A sub-step
+whose gate `bts recipe status` lists under `Overrides:` counts as
+completed, wherever the steps reach it: the user decided to finish without
+it, and the gate passes under the override (bts-implement § When the user
+decides to finish early).  A stale override is not listed, so its sub-step
+runs.
 - phase=implement → resume task loop
-- phase=test → check test-results.json, skip the run if it passed on the current code; then each prove step (bts-implement Steps 5.2-5.45), skipped when its record already holds for the current code
-- phase=review → check review.md, skip if exists; then resolve Known Uncertainties (Step 5.7)
-- phase=sync → check deviation.md, skip if exists
+- phase=test → check test-results.json, skip the run if it passed on the current code; then each prove step (bts-implement Steps 5.2-5.45), skipped when its record already holds for the current code or its gate (`falsifiers_able_to_fail`, `interrogate_clean`, `app_proven`) is listed
+- phase=review → check review.md, skip if it exists or `review_before_done` is listed; then resolve Known Uncertainties (Step 5.7), which no override passes (`uncertainties_resolved`)
+- phase=sync → check deviation.md, skip if it exists or `sync_after_test` is listed
 - phase=status → run status only
 
 `bts-recipe-protocol.md § Completion` lists every gate `<bts>IMPLEMENT DONE</bts>` checks.

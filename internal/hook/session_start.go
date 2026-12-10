@@ -499,8 +499,10 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 	// overrides are read once, and only by a branch that needs them: the
 	// Stop hook asks for this hint at the end of every turn in these
 	// phases, and reading them can fingerprint the whole tree.  The hint
-	// names the gates an override carried it past, since the skill's resume
-	// table reads only the records.
+	// names the gates an override carried it past; the skill's resume
+	// table reads the same gates from `bts recipe status` (issue #185).
+	// The two still route differently around Step 5.7, an unfinished
+	// drive and a build recipe's Step 5.2.
 	var overrides map[string]bool
 	read := false
 	var passedUnder []string
