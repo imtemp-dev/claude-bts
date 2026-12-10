@@ -2,7 +2,6 @@ package state
 
 import (
 	"os"
-	"strings"
 	"testing"
 )
 
@@ -89,18 +88,17 @@ func TestRevocationCancelsAnEarlierGrant(t *testing.T) {
 	}
 }
 
-func TestOverrideSummaryNamesGatesAndFindingCounts(t *testing.T) {
+func TestSummarizeOverridesNamesGatesAndFindingCounts(t *testing.T) {
 	recs := []OverrideRecord{
 		{Gate: "replicated_clean_pass", Doc: "draft.md", Reason: "r"},
 		{Gate: "convergence_budget", Doc: "draft.md", Findings: []string{"F-1", "F-2"}, Reason: "r"},
 	}
-	root, id := overrideRoot(t)
-	got := OverrideSummary(root, id, recs)
+	got := SummarizeOverrides(recs)
 	want := "replicated_clean_pass, convergence_budget(2 findings)"
 	if got != want {
 		t.Errorf("summary = %q, want %q", got, want)
 	}
-	if OverrideSummary(root, id, nil) != "" {
+	if SummarizeOverrides(nil) != "" {
 		t.Error("no overrides must render as empty, so callers can omit the line entirely")
 	}
 }
@@ -180,9 +178,6 @@ func TestRevokeWithoutDocClearsEveryDisplayForThatGate(t *testing.T) {
 	}
 	if len(live) != 1 || live[0].Gate != "full_pass_before_final" {
 		t.Errorf("the untouched gate must survive the revocation, got %+v", live)
-	}
-	if s := OverrideSummary(t.TempDir(), "r-001", records); strings.Contains(s, "replicated_clean_pass") {
-		t.Errorf("status summary still shows the revoked gate: %q", s)
 	}
 }
 

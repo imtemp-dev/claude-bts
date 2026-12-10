@@ -443,6 +443,18 @@ var codePinnedGates = map[string]bool{
 // GatePinsCode reports whether an override of gate is pinned to the code.
 func GatePinsCode(gate string) bool { return codePinnedGates[gate] }
 
+// specFileGates are the overridable document gates whose subject is the
+// spec as it is (final.md once it exists, else draft.md) rather than the
+// text a verify round read: they judge what the spec declares.  Every
+// other document gate judges the round (GateSubject).
+var specFileGates = map[string]bool{
+	"falsifier_assigned": true,
+}
+
+// GateReadsSpecFile reports whether gate judges the spec file as it is,
+// rather than the text a verify round read.
+func GateReadsSpecFile(gate string) bool { return specFileGates[gate] }
+
 // IsOverridableGate reports whether gate accepts an override record.
 func IsOverridableGate(gate string) bool { return overridableGates[gate] }
 

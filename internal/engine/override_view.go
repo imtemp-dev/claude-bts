@@ -14,12 +14,14 @@ import (
 // and keep the ones a gate did apply after the recipe has moved past it.
 type OverrideView struct {
 	// InForce are the overrides a completion gate the recipe has still to
-	// pass would apply now: pinned to the document or code as it is
-	// (state.LiveOverrides).
+	// pass would apply now: the stop hook's answer for what the gate
+	// judges (OverrideJudge.Verdict, GateSubject).
 	InForce []state.OverrideRecord
-	// Stale were granted on a revision the document or code no longer
-	// has, so no gate applies them unless they are granted again.
-	Stale []state.OverrideRecord
+	// Stale are the rest of the grants a gate ahead reads: granted on
+	// another revision or another document than the one the gate judges,
+	// or before the gate has anything to judge, so no gate applies them
+	// unless they are granted again.  Each says why.
+	Stale []StaleOverride
 	// Inapplicable are overrides of a gate no completion marker of the
 	// recipe's type checks (GateUncheckedWhy), or of one that takes no
 	// override, whatever revision they are pinned to.  `bts recipe
@@ -39,6 +41,13 @@ type OverrideView struct {
 	// it, and in none of the lists above.  Edits and revocations after the
 	// marker do not change this (issue #174).
 	Passed []PassedOverride
+}
+
+// StaleOverride is a grant a gate ahead reads but would not apply, with
+// why (OverrideJudge.Verdict).
+type StaleOverride struct {
+	state.OverrideRecord
+	Why string
 }
 
 // PassedOverride is an override on the record of a completion marker the
@@ -96,7 +105,7 @@ func RecipeOverrides(root string, r *state.RecipeState) (OverrideView, error) {
 			inPassed[p.Index] = true
 		}
 	}
-	var open []state.OverrideRecord
+	var open []int
 	for _, i := range state.StandingOverrides(records) {
 		rec := records[i]
 		applies := IsOverridableGate(rec.Gate) && GateAppliesTo(rec.Gate, r.Type)
@@ -112,24 +121,19 @@ func RecipeOverrides(root string, r *state.RecipeState) (OverrideView, error) {
 			// The recipe is past every marker that checks the gate, and
 			// none passed under this grant.
 		default:
-			open = append(open, rec)
+			open = append(open, i)
 		}
 	}
-	if len(open) == 0 {
-		return v, nil
-	}
-	// Only the overrides a gate has still to read are hashed against the
-	// text and code as they are; for a fix recipe that is a walk of the
-	// whole tree.
-	live := map[string]bool{}
-	for _, rec := range state.LiveOverrides(open, state.CurrentDocHashes(root, r.ID, open)) {
-		live[rec.Gate+"\x00"+rec.Doc] = true
-	}
-	for _, rec := range open {
-		if live[rec.Gate+"\x00"+rec.Doc] {
-			v.InForce = append(v.InForce, rec)
+	// Only the overrides a gate has still to read are matched with what
+	// the gate judges, by the stop hook's own rule (OverrideJudge.Verdict); for a
+	// fix recipe the code's fingerprint is a walk of the whole tree, so it
+	// is taken once.
+	judge := NewOverrideJudge(root, r.ID)
+	for _, i := range open {
+		if ok, why := judge.Verdict(records, i); ok {
+			v.InForce = append(v.InForce, records[i])
 		} else {
-			v.Stale = append(v.Stale, rec)
+			v.Stale = append(v.Stale, StaleOverride{OverrideRecord: records[i], Why: why})
 		}
 	}
 	return v, nil
