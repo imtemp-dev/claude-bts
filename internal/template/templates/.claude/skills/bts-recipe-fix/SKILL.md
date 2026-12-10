@@ -382,7 +382,8 @@ the fix, as /bts-implement does:
   here and who runs it.
 
 Continue to Step 10 when no interrogate finding is open and the journey is
-driven or deferred.
+driven or deferred.  If the user decides to finish without either, see
+"When the user decides to finish early" at the end of this skill.
 
 ## Step 10: Review
 
@@ -425,3 +426,24 @@ r-1002/final.md        ← original design
 r-fix-1003/fix-spec.md ← bug fix (references r-1002)
 r-fix-1004/fix-spec.md ← another fix (references r-1002)
 ```
+
+### When the user decides to finish early
+
+The user may decide to finish the fix without the interrogate round or the
+drive.  Do not cancel the recipe, and do not move its phase with `bts
+recipe log --phase`: a cancelled fix reads as abandoned, and a hand-moved
+phase hides which steps never ran.  After the review (Step 10), whose
+fixes change the code and would make an earlier record stale, record it
+for each gate the decision leaves unmet, in the project's record
+language:
+
+```bash
+bts recipe override grant {id} --gate <gate> --no-findings --reason "<the user's decision>"
+```
+
+The gates are `interrogate_clean` and `app_proven`; each FIX DONE block
+names its gate and the command.  The override is pinned to the project's
+files as they are now (it needs a git repository), so a later edit makes
+it stale.  Then output `<bts>FIX DONE</bts>`, and say in the completion
+summary which steps were skipped and why.  The verified fix-spec.md and
+the tests on the current code cannot be overridden.

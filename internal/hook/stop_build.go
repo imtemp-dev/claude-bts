@@ -393,9 +393,10 @@ func generatedCurrent(root, recipeID string) *HookOutput {
 }
 
 // interrogateClean is gate interrogate_clean at IMPLEMENT DONE, for every
-// recipe type: adversaries tried to break the change, bts reran each
-// finding on a fresh copy, and every finding that failed again is fixed on
-// the current code or waived with the user's reason (prove stage, P3).
+// recipe type, and at FIX DONE: adversaries tried to break the change, bts
+// reran each finding on a fresh copy, and every finding that failed again
+// is fixed on the current code or waived with the user's reason (prove
+// stage, P3).
 // When the code changed beyond the rescope rule since the adversaries'
 // copies, a scoped round must attack the change first (trial problem #52).
 func interrogateClean(root, recipeID string) *HookOutput {
@@ -426,11 +427,11 @@ func interrogateClean(root, recipeID string) *HookOutput {
 	return nil
 }
 
-// appProven is gate app_proven at IMPLEMENT DONE, for every recipe type:
-// the user journeys the change touches were driven through the real app
-// on the current code and left their evidence, or were deferred with a
-// reason and an owner, or the change has no user-facing surface (prove
-// stage, P2).
+// appProven is gate app_proven at IMPLEMENT DONE, for every recipe type,
+// and at FIX DONE: the user journeys the change touches were driven
+// through the real app on the current code and left their evidence, or
+// were deferred with a reason and an owner, or the change has no
+// user-facing surface (prove stage, P2).
 func appProven(root, recipeID string) *HookOutput {
 	rec, err := state.LoadProveRecord(root, recipeID)
 	if err != nil {

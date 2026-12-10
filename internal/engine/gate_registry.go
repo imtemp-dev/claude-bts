@@ -400,6 +400,8 @@ var overridableGates = map[string]bool{
 	// finished recipe (trial problem #125).  They are about the code, so
 	// a grant is pinned to its fingerprint (codePinnedGates).  The tests,
 	// generated files and the records' own consistency stay hard.
+	// interrogate_clean and app_proven also gate FIX DONE, and take the
+	// same override there (issue #165).
 	"falsifiers_green":        true,
 	"falsifiers_able_to_fail": true,
 	"interrogate_clean":       true,

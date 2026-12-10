@@ -65,7 +65,11 @@ The implement gates (falsifiers_green, falsifiers_able_to_fail,
 interrogate_clean, app_proven, review_before_done, sync_after_test) are
 about the code, for a user who decides to finish without that step: their
 override takes no --doc, is pinned to the code as it is now, and goes
-stale when the code changes.
+stale when the code changes.  interrogate_clean and app_proven also gate
+FIX DONE, where their override works the same way.  A fix recipe writes no
+tasks.json, so its override is pinned to the files git lists in the
+project, outside .bts/, .claude/ and .verify/: it needs a git repository,
+and an edit to any of those files makes it stale.
 
   bts recipe override grant <id> --gate interrogate_clean --no-findings \
       --reason "the user decided to finish without the interrogate round"`,
