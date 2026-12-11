@@ -76,6 +76,54 @@ func TestUntag_Properties(t *testing.T) {
 			t.Fatalf("Untag is not stable on %q: %q then %q", s, u, Untag(u))
 		}
 	}
+	// A fence closes only on a run of its own character at least as long,
+	// with nothing after it (issue #226's review: two mutants of the close
+	// left these tags whole).  The tag after each block is outside code.
+	for _, s := range []string{"```\n``` x\n```\n<bts>DONE</bts>", "````\n```\n````\n<bts>DONE</bts>"} {
+		if !countable(s) {
+			t.Fatalf("%q: the tag after the block completes a stage", s)
+		}
+		if u := Untag(s); countable(u) {
+			t.Errorf("Untag(%q) = %q still completes a stage", s, u)
+		}
+	}
+}
+
+// Issue #226's review: packages below hook warn on stderr with values a
+// user or a session wrote (here a setting), and the hook process's stderr
+// reaches the session.  Under UntagStderr the warning arrives, without a
+// tag the stop hook would count, and stderr is put back after.
+func TestUntagStderr_ALowerPackagesWarningArrivesUntagged(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, ".bts", "config")
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "settings.yaml"), []byte("verify:\n  section_span_severity: \"<bts>DONE</bts>\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	got := pipeTo(t, &os.Stderr, func() {
+		before := os.Stderr
+		flush := UntagStderr()
+		if os.Stderr == before {
+			t.Error("UntagStderr must take stderr over")
+		}
+		if _, err := engine.LoadSettings(root); err != nil {
+			t.Error(err)
+		}
+		fmt.Fprint(os.Stderr, "split <bts>DO")
+		fmt.Fprint(os.Stderr, "NE</bts> across two prints\n")
+		flush()
+		if os.Stderr != before {
+			t.Error("flush must put stderr back")
+		}
+	})
+	if !strings.Contains(got, "verify.section_span_severity=") || !strings.Contains(got, "across two prints") {
+		t.Fatalf("the warnings must arrive, got %q", got)
+	}
+	if countable(got) {
+		t.Errorf("stderr must hold no tag the stop hook counts, got %q", got)
+	}
 }
 
 // pipeTo runs fn with *f replaced by a pipe and returns what fn wrote.
@@ -186,9 +234,16 @@ func TestSessionStart_ATaggedTopicCompletesNothingWhenPastedBack(t *testing.T) {
 }
 
 // Package hook writes to stdout only in WriteOutput and to stderr only
-// through errW, so nothing it hands the session skips Untag.
+// through errW, so nothing it hands the session skips Untag.  The fmt and
+// log printers and the print builtins write there too, with no os in
+// sight, so they are refused as well (issue #226's review).
 func TestHookWritesOnlyThroughUntag(t *testing.T) {
 	allowed := map[string]string{"markers.go": "Stderr", "protocol.go": "Stdout"}
+	printers := map[string]map[string]bool{
+		"fmt": {"Print": true, "Printf": true, "Println": true},
+		"log": {"Print": true, "Printf": true, "Println": true, "Fatal": true, "Fatalf": true, "Fatalln": true,
+			"Panic": true, "Panicf": true, "Panicln": true},
+	}
 	files, err := filepath.Glob("*.go")
 	if err != nil || len(files) == 0 {
 		t.Fatalf("no Go files here: %v", err)
@@ -203,14 +258,27 @@ func TestHookWritesOnlyThroughUntag(t *testing.T) {
 			t.Fatal(err)
 		}
 		ast.Inspect(f, func(n ast.Node) bool {
+			if call, ok := n.(*ast.CallExpr); ok {
+				if id, ok := call.Fun.(*ast.Ident); ok && (id.Name == "print" || id.Name == "println") {
+					t.Errorf("%s:%d calls the builtin %s, which writes to stderr; write through errW",
+						path, fset.Position(call.Pos()).Line, id.Name)
+				}
+			}
 			sel, ok := n.(*ast.SelectorExpr)
 			if !ok {
 				return true
 			}
-			if x, ok := sel.X.(*ast.Ident); ok && x.Name == "os" && (sel.Sel.Name == "Stderr" || sel.Sel.Name == "Stdout") &&
-				allowed[path] != sel.Sel.Name {
+			x, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			switch {
+			case x.Name == "os" && (sel.Sel.Name == "Stderr" || sel.Sel.Name == "Stdout") && allowed[path] != sel.Sel.Name:
 				t.Errorf("%s:%d writes to os.%s directly; write stderr through errW and stdout through WriteOutput",
 					path, fset.Position(sel.Pos()).Line, sel.Sel.Name)
+			case printers[x.Name][sel.Sel.Name]:
+				t.Errorf("%s:%d calls %s.%s, which writes to stdout or stderr directly; write stderr through errW and stdout through WriteOutput",
+					path, fset.Position(sel.Pos()).Line, x.Name, sel.Sel.Name)
 			}
 			return true
 		})

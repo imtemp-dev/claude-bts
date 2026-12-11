@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"bufio"
 	"io"
 	"os"
 	"strings"
@@ -65,28 +66,14 @@ func Untag(s string) string {
 	if firstCompletionMarker(stripCode(s)) == "" {
 		return s
 	}
-	var out strings.Builder
-	var fenceChar byte
-	fenceLen := 0
 	// The fence walk is stripCode's, so a line is changed only where the
 	// matcher reads it.
-	for _, line := range strings.SplitAfter(s, "\n") {
-		t := strings.TrimSpace(line)
-		switch {
-		case fenceLen > 0:
-			if c, n := fenceRun(t); c == fenceChar && n >= fenceLen && strings.TrimSpace(t[n:]) == "" {
-				fenceLen = 0
-			}
-		default:
-			if c, n := fenceRun(t); n >= 3 && (c == '~' || !strings.Contains(t[n:], "`")) {
-				fenceChar, fenceLen = c, n
-				break
-			}
-			line = untagLine(line)
+	return mapLines(s, func(line string, fenced bool) string {
+		if fenced {
+			return line
 		}
-		out.WriteString(line)
-	}
-	return out.String()
+		return untagLine(line)
+	})
 }
 
 // untagLine is Untag for one line outside a fence.
@@ -149,6 +136,43 @@ func (u untagWriter) Write(p []byte) (int, error) {
 // errW is where package hook writes its stderr lines.  A blocking hook
 // exits 2, and the session reads its stderr, so they go through Untag.
 func errW() io.Writer { return untagWriter{os.Stderr} }
+
+// UntagStderr routes the process's stderr through Untag, a line at a
+// time, until the returned flush is called; flush writes what is left and
+// puts stderr back, and must run before the process exits.  `bts hook`
+// calls it first: errW covers package hook, but the packages it calls
+// (engine's settings, the Multica and feature observers) warn on stderr
+// with values a user or a session wrote, and a blocking hook's stderr
+// reaches the session (issue #226's review).  A line is untagged whole,
+// so a tag split across two prints on one line is caught too.
+func UntagStderr() (flush func()) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return func() {}
+	}
+	real := os.Stderr
+	os.Stderr = w
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		br := bufio.NewReader(r)
+		for {
+			line, err := br.ReadString('\n')
+			if line != "" {
+				_, _ = io.WriteString(real, Untag(line))
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return func() {
+		os.Stderr = real
+		_ = w.Close()
+		<-done
+		_ = r.Close()
+	}
+}
 
 // markerTag is the text a session prints for an engine marker; a build
 // recipe's DONE is the same DONE.  Only Finish sends it, as the message
