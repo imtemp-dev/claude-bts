@@ -154,7 +154,11 @@ func Context(featureID, itemID, worktree string) (string, *Served, error) {
 				fmt.Fprintf(&b, "Indirect dependency: a%d (%s, recipe %s) is in %s.\n\n", a.N, a.Claim.Kind, a.Claim.RecipeID, rdir)
 				continue
 			}
-			fmt.Fprintf(&b, "#### a%d: %s, recipe %s, done via %s\n\n", a.N, a.Claim.Kind, a.Claim.RecipeID, a.Manifest.CompletedVia)
+			fmt.Fprintf(&b, "#### a%d: %s, recipe %s, done via %s", a.N, a.Claim.Kind, a.Claim.RecipeID, a.Manifest.CompletedVia)
+			if n := a.Manifest.doneNote(); n != "" {
+				b.WriteString(", " + n)
+			}
+			b.WriteString("\n\n")
 			for _, doc := range depDocs {
 				if text := read(filepath.Join(rdir, doc)); text != "" {
 					fmt.Fprintf(&b, "##### %s\n\n%s\n\n", doc, demote(demote(demote(text))))

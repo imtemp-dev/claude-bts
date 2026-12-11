@@ -293,6 +293,9 @@ func Reconcile(dir string) ([]Change, error) {
 					if a.Manifest.CompletedVia != "" {
 						text += " via " + a.Manifest.CompletedVia
 					}
+					if n := a.Manifest.doneNote(); n != "" {
+						text += ", " + n
+					}
 					text += ")"
 				}
 			}
