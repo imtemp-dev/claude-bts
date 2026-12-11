@@ -1391,6 +1391,13 @@ var settingsInsertions = []settingsInsertion{
 		Comment: "bts orca continue: ask (launch only with --yes, after the user agreed), auto (launch without --yes) or off.",
 		Since:   "v0.31.0",
 	},
+	{
+		Parent:  "run",
+		Key:     "wrap",
+		Value:   `""`,
+		Comment: "A wrapper, such as a lock the worktrees share, for bts test run, prove run and check generated: \"<wrapper> {cmd}\".",
+		Since:   "v0.47.0",
+	},
 }
 
 func runMigrateSettings(cmd *cobra.Command, args []string) error {

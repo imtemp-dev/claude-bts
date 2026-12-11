@@ -234,3 +234,17 @@ interrogate:
   rescope_files: 2               # How many code files the adversaries saw may change their code before
                                  # the change counts as large. A file count does not measure size: at 3,
                                  # three whole-file rewrites pass with no round. 1 or more.
+
+# Project commands bts runs itself
+run:
+  wrap: ""                       # A wrapper for the commands that may touch a resource the worktrees
+                                 # share (bts test run, bts prove run, bts check generated), such as a
+                                 # lock: "scripts/with-db-lock.sh sh -c {cmd}". bts quotes the command
+                                 # as one sh word, so {cmd} stands alone, never inside quotes; the
+                                 # record keeps the command as given. The wrapper owns the lock (the
+                                 # command must not take it again), touches $BTS_STARTED_FILE once it
+                                 # holds it (for --wait-timeout), releases it in a trap rather than
+                                 # exec'ing the command, and exits with the command's exit code.
+                                 # Empty: they run as given. A settings.yaml bts cannot read stops
+                                 # these commands. Not wrapped: implement.format_cmd, check build,
+                                 # and the falsifier and interrogate commands.

@@ -9,8 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
+
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 )
 
 // shellRun is the outcome of one command bts executed itself, so the
@@ -47,6 +50,25 @@ type shellOpts struct {
 	Env         []string
 	StartSignal bool
 	WaitSec     int
+	// Wrap is the project's run.wrap ("<wrapper> {cmd}", bts #83): the
+	// command runs inside it.  Empty: as given.
+	Wrap string
+}
+
+// projectRunWrap is the project's run.wrap, for the commands that may
+// touch a resource the worktrees share.  No settings file reads as none;
+// one that cannot be read or parsed is an error, unlike for
+// implement.format_cmd: running without the project's lock is the bug
+// run.wrap exists to stop, and nothing would show it.
+func projectRunWrap(root string) (string, error) {
+	cfg, err := engine.LoadSettings(root)
+	if err != nil {
+		return "", fmt.Errorf("read .bts/config/settings.yaml for run.wrap: %w; fix it, or the command would run outside the project's wrapper", err)
+	}
+	if _, err := cfg.Run.Wrapped("true"); err != nil {
+		return "", err
+	}
+	return cfg.Run.Wrap, nil
 }
 
 // harnessCapSec is the agent harness's limit on one background task
@@ -123,6 +145,14 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 	timeoutSec = runTimeout(timeoutSec)
 	if o.WaitSec > 0 {
 		o.StartSignal = true
+	}
+	if strings.TrimSpace(o.Wrap) != "" {
+		wrapped, err := engine.RunSettings{Wrap: o.Wrap}.Wrapped(cmdStr)
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(sink, "[bts] run.wrap: %s\n", wrapped)
+		cmdStr = wrapped
 	}
 	var ctx context.Context
 	var cancel context.CancelFunc
