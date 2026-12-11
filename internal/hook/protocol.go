@@ -29,7 +29,7 @@ func ReadInputFor(event string) (*HookInput, error) {
 	}
 	if dir := os.Getenv(CaptureEnv); dir != "" {
 		if cerr := captureInput(dir, event, data); cerr != nil {
-			fmt.Fprintf(os.Stderr, "[bts] warning: %s: %v\n", CaptureEnv, cerr)
+			fmt.Fprintf(errW(), "[bts] warning: %s: %v\n", CaptureEnv, cerr)
 		}
 	}
 	return parseInput(data)
@@ -63,13 +63,24 @@ func parseInput(data []byte) (*HookInput, error) {
 	return &input, nil
 }
 
-// WriteOutput writes JSON to stdout.
+// WriteOutput writes JSON to stdout.  The text the session reads goes
+// through Untag, on a copy: Handle keys the stop-block budget on the
+// reason as the handler wrote it.  It is untagged here, before Marshal,
+// which escapes '<' (issue #226).
 func WriteOutput(output *HookOutput) error {
-	if output == nil {
-		output = &HookOutput{}
+	out := HookOutput{}
+	if output != nil {
+		out = *output
+	}
+	out.Reason = Untag(out.Reason)
+	if out.HookSpecificOutput != nil {
+		hs := *out.HookSpecificOutput
+		hs.AdditionalContext = Untag(hs.AdditionalContext)
+		hs.PermissionDecisionReason = Untag(hs.PermissionDecisionReason)
+		out.HookSpecificOutput = &hs
 	}
 
-	data, err := json.Marshal(output)
+	data, err := json.Marshal(&out)
 	if err != nil {
 		return fmt.Errorf("marshal output: %w", err)
 	}
