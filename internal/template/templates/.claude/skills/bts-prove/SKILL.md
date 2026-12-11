@@ -65,8 +65,18 @@ expects**, writes its evidence under `.verify/<journey>/`, and cleans up.
 bts prove run {id} --journey <name> --cmd "<drive>" --verdict .verify/<name>/verdict.json --evidence .verify/<name>/<file>
 ```
 
-The drive has `--timeout` seconds (900 by default), waiting for a device
-or a lane included; pass a larger one for a drive that waits.  On the
+The drive has `--timeout` seconds (900 by default).  A drive that waits
+for a device or a lane (a lock other workers share) touches
+`$BTS_STARTED_FILE` as soon as it holds them, before it clears old
+evidence or launches anything
+(`[ -z "$BTS_STARTED_FILE" ] || touch "$BTS_STARTED_FILE"`, which exits 0
+outside bts), and the run passes `--wait-timeout <seconds>`, sized to the
+longest lane wait the project documents or has seen: the wait then has its own budget and
+`--timeout` counts from the touch.  A drive still waiting when that
+budget runs out is stopped and records nothing, so the journey's last
+drive stands.  Without `--wait-timeout` the wait counts toward
+`--timeout`, and a timed-out line says whether the drive had touched the
+file.  On the
 timeout its process group gets SIGTERM, and SIGKILL if any of it still
 runs 30 seconds later, so a drive that starts servers or takes locks
 cleans up in a `trap ... TERM` (an EXIT trap alone does not run under
@@ -77,6 +87,9 @@ Run each journey's `bts prove run` as its own command (a background task
 when it may wait for a lane), not one script that drives them all: the
 agent harness stops a background task after two hours, waits for a lane
 included, and a script stopped there leaves every later drive undriven.
+`--wait-timeout` does not lift that limit: keep the wait budget, the
+timeout and the 30-second grace under two hours (bts warns when they are
+not).
 When drives stopped part-way (a script stopped, a session ended), run them
 again with `--resume`: a journey whose last drive, with
 the same `--cmd`, `--evidence` and `--verdict`, passed on the code as it

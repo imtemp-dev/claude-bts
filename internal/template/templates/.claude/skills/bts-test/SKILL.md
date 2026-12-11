@@ -104,6 +104,16 @@ hand-write test-results.json — the DONE gates trust the
 machine-recorded status, and `bts doctor` flags hand-recorded files.
 Full output is also saved to `.bts/local/recipes/{id}/test-output.log`.
 
+A test command that first waits for a lock (a shared database, a
+device) touches `$BTS_STARTED_FILE` once it holds it
+(`[ -z "$BTS_STARTED_FILE" ] || touch "$BTS_STARTED_FILE"`, which exits 0
+outside bts), and the run passes `--wait-timeout <seconds>`, sized to the
+longest wait the project documents or has seen: the wait then has its own budget and
+`--timeout` (600 by default) counts from the touch.  A run still waiting
+when that budget runs out is stopped and records nothing, so the last
+recorded run stands.  Without `--wait-timeout` the wait counts toward
+`--timeout`.
+
 ### ASSESS
 If all tests pass → proceed to Step 4.
 
