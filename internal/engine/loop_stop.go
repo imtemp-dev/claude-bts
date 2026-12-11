@@ -157,17 +157,10 @@ func ReadLoopStop(root string, r *state.RecipeState) (LoopStop, bool) {
 	// failed round on another document after it, which the order's own
 	// "verify wireframe.md again" can produce, must not print a remedy
 	// that edits draft.md under the order's grants.  A lifted spec stop
-	// gives way to another document's stop that still holds.
-	var judged *state.VerifyLogEntry
-	switch {
-	case finishesOpen(r.Type):
-		judged, _ = SpecRound(root, r.ID)
-	case r.Type == "build" && !r.IsExpress():
-		// build_review_clean reads final.md's last round, and a round on
-		// another document after it does not lift that stop (issue #209's
-		// review).
-		judged, _ = FinalReviewRound(root, r.ID)
-	}
+	// gives way to another document's stop that still holds.  A build
+	// recipe's stop is final.md's last round, and a round on another
+	// document after it does not lift it (issue #209's review).
+	judged, _ := JudgedRound(root, r)
 	if judged != nil && judged.Status == "failed" {
 		if s := LoopStopAt(root, r, *judged); s.Lifted == "" || last.Status != "failed" {
 			return s, true
@@ -177,6 +170,42 @@ func ReadLoopStop(root string, r *state.RecipeState) (LoopStop, bool) {
 		return LoopStopAt(root, r, last), true
 	}
 	return LoopStop{}, false
+}
+
+// JudgedRound is the verify round the recipe's completion gate reads, or
+// nil: draft.md's own last round (SpecRound) for the types that finish
+// open, whose DONE reads verification_not_passed; final.md's last review
+// round (FinalReviewRound) for a full build recipe, whose DONE reads
+// build_review_clean; and none for an express build recipe, whose DONE
+// runs `bts verify` on final.md instead, or a fix recipe, whose FIX DONE
+// reads no round's findings.  An override of the gate is pinned to that
+// round's document and revision, and the loop's stop is read from it
+// (ReadLoopStop).
+//
+// findings is the round whose criticals and majors hold DONE: round
+// itself, except on a build recipe whose delta review after final.md's
+// last full pass found a critical or a major.  build_review_clean holds on
+// that delta until another full pass, whatever the deltas after it found
+// (state.DeltaChain.Breach), so doctor reads that round, not the last
+// (issue #203's review).
+func JudgedRound(root string, r *state.RecipeState) (round, findings *state.VerifyLogEntry) {
+	switch {
+	case finishesOpen(r.Type):
+		round, _ = SpecRound(root, r.ID)
+		return round, round
+	case r.Type == "build" && !r.IsExpress():
+		round, _ = FinalReviewRound(root, r.ID)
+		if round == nil {
+			return nil, nil
+		}
+		// A read error past the first entries still returns those.
+		entries, _ := state.ReadVerifyLog(root, r.ID)
+		if b := state.LastDeltaChain(state.VerifyEntriesForDoc(entries, "final.md")).Breach(); b != nil {
+			return round, b
+		}
+		return round, round
+	}
+	return nil, nil
 }
 
 // LoopStopAt is the stop the round e made, read against the recipe now.

@@ -1489,18 +1489,33 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 			}
 		}
 
+	// FIX DONE checks neither the review nor the sync, and a fix recipe
+	// has no sync or status phase: it is not told review.md or
+	// deviation.md is missing, but that it has no such phase (issue #203).
 	case "sync":
-		if !exists("review.md") {
+		switch {
+		case recipe.Type == "fix":
+			warn(fixHasNoPhase(newPhase))
+		case !exists("review.md"):
 			skipped(root, recipe, newPhase, "review.md", "review_before_done", "run /bts-review first")
 		}
 
 	case "status":
-		if !exists("deviation.md") {
+		switch {
+		case recipe.Type == "fix":
+			warn(fixHasNoPhase(newPhase))
+		case !exists("deviation.md"):
 			skipped(root, recipe, newPhase, "deviation.md", "sync_after_test", "run /bts-sync first")
 		}
 	}
 
 	return nil
+}
+
+// fixHasNoPhase says a fix recipe has no phase like the one it is moved
+// to: after its review, FIX DONE completes it (bts-recipe-fix Step 11).
+func fixHasNoPhase(phase string) string {
+	return fmt.Sprintf("a fix recipe has no %s phase: after its review (phase review), FIX DONE completes it", phase)
 }
 
 // skipped says that file, the record of the step gate checks, is missing

@@ -402,7 +402,7 @@ func TestRoundCapRemedy_FollowedAsPrintedReachesDone(t *testing.T) {
 			}
 			r, _ := state.LoadRecipeState(root, id)
 			view, _ := engine.RecipeOverrides(root, r)
-			for _, is := range checkVerifyLog(state.RecipeDir(root, id), id, view) {
+			for _, is := range checkVerifyLog(root, r, view) {
 				if is.level == "error" {
 					t.Errorf("doctor errs after DONE passed at the cap: %s", is.message)
 				}
@@ -849,8 +849,9 @@ func TestRoundCapRemedy_ALaterRoundOnAnotherDocumentKeepsTheStop(t *testing.T) {
 		t.Errorf("precheck:\n%s", out)
 	}
 
-	// A wireframe.md round with a major open: doctor's error on it keeps
-	// its own fix, and the stop is named beside it.
+	// A wireframe.md round with a major open, logged last: DONE judges
+	// draft.md's round, so doctor's error is that round's, with the stop's
+	// summary as its fix, and none on wireframe.md's (issue #203).
 	v = writeRecipeFile(t, root, id, "verification.md", "# V wf2\n\n<bts-findings>\n{\"critical\":0,\"major\":1,"+
 		"\"minor_resolvable\":0,\"minor_deferred\":0,\"info\":0,\"findings\":[{\"severity\":\"major\",\"title\":\"wf gap\",\"anchor\":\"wf\"}],"+
 		"\"confirmed_fixed\":[]}\n</bts-findings>\n")
@@ -860,13 +861,15 @@ func TestRoundCapRemedy_ALaterRoundOnAnotherDocumentKeepsTheStop(t *testing.T) {
 	}
 	r, _ = state.LoadRecipeState(root, id)
 	view, _ = engine.RecipeOverrides(root, r)
-	kept, warned := false, false
-	for _, is := range recipeVerifyIssues(root, r, view) {
-		kept = kept || is.fix == verifyFixHint
-		warned = warned || (strings.Contains(is.message, "stopped itself on round 3 of draft.md") && strings.Contains(is.fix, "stopped at the round cap"))
+	issues := recipeVerifyIssues(root, r, view)
+	stopFix, wireframe := false, false
+	for _, is := range issues {
+		stopFix = stopFix || (is.level == "error" && strings.Contains(is.fix, "stopped at the round cap"))
+		wireframe = wireframe || strings.Contains(is.message, "0 critical, 1 major")
 	}
-	if !kept || !warned {
-		t.Errorf("doctor on wireframe.md's open major: kept its fix %v, named draft.md's stop beside it %v", kept, warned)
+	if !stopFix || wireframe {
+		t.Errorf("doctor errs on draft.md's stopped round with the stop's summary (%v), and not on wireframe.md's major (%v): %+v",
+			stopFix, wireframe, issues)
 	}
 }
 
