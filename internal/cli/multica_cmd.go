@@ -210,7 +210,9 @@ var featurePRCmd = &cobra.Command{
 	Long: `Renames a branch Multica named (agent/…) to <prefix><ticket>-<issue key>-<slug>, pushes it,
 and opens a draft pull request against the item's base: the feature's base branch, or the
 branch of the unmerged item it is stacked on.  Run again, it pushes new commits to the same
-pull request.  It never marks a pull request ready, merges, or pushes another branch.
+pull request.  A branch rebased since (on its base, after other items merged) replaces the
+old one, leased on the head bts last pushed: it must hold a rebased copy of every commit bts
+pushed, and commits on origin that bts did not push stop it.  It never marks a pull request ready, merges, or pushes another branch.
 
 The title is the item's, after the feature's ticket in brackets when it has one.
 --closes <n> starts the body with "Closes #<n>" (the item's tracking issue), and

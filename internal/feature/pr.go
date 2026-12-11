@@ -35,8 +35,10 @@ type PRRecord struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
-// RestackRecord is one rebase of the item's branch onto the base branch
-// after the item it was stacked on merged.
+// RestackRecord is one rebase of the item's branch that bts pushed: onto
+// the base branch after the item it was stacked on merged (Restack), or a
+// rebase the worker made onto the pull request's own base (FromRef equals
+// ToRef), which feature pr pushed.
 type RestackRecord struct {
 	Schema  int    `json:"schema"`
 	FromRef string `json:"from_base"`
@@ -551,13 +553,27 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	}
 
 	if existing != nil {
-		if _, err := gitRun(root, "push", "origin", "HEAD:refs/heads/"+existing.Branch); err != nil {
-			return nil, false, fmt.Errorf("push to %s (the item's open pull request): %w", existing.Branch, err)
+		prFork := fork
+		if it := pc.f.Item(item); it != nil {
+			if f := itemFork(Attempts(pc.dir, it), existing); f != "" {
+				prFork = f
+			}
+		}
+		newFork, err := pushItem(root, existing.Branch, existing.HeadSHA, prFork, false)
+		if err != nil {
+			return nil, false, fmt.Errorf("the item's open pull request: %w", err)
 		}
 		rec := *existing
 		rec.HeadSHA, rec.UpdatedAt = head, now()
 		if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), &rec); err != nil {
 			return nil, false, err
+		}
+		// The item's commits now begin where the rebase put them; a later
+		// restack replays them from there, not from where they began.
+		if newFork != "" {
+			if err := recordRebase(pc.ad, rec.Base, prFork, newFork, head); err != nil {
+				return nil, false, err
+			}
 		}
 		return &rec, false, nil
 	}
@@ -579,11 +595,27 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			cur = want
 		}
 	}
-	if _, err := gitRun(root, "push", "-u", "origin", cur); err != nil {
+	// A push whose pull request did not open is recorded without a URL, so
+	// a rebase before the next try is leased on what bts pushed.
+	lease := ""
+	var pushed PRRecord
+	if state.ReadJSON(filepath.Join(pc.ad, PRFile), &pushed) == nil && pushed.URL == "" && pushed.Branch == cur {
+		lease = pushed.HeadSHA
+	}
+	newFork, err := pushItem(root, cur, lease, fork, true)
+	if err != nil {
 		return nil, false, err
 	}
 
 	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now()}
+	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
+		return nil, false, err
+	}
+	if newFork != "" {
+		if err := recordRebase(pc.ad, base, fork, newFork, head); err != nil {
+			return nil, false, err
+		}
+	}
 	if open == nil {
 		open = openPROn(root, cur)
 	}
@@ -615,6 +647,154 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		return nil, false, err
 	}
 	return rec, created, nil
+}
+
+// pushItem pushes HEAD to origin's branch dest, the item's pull request
+// branch.  A fast-forward pushes plainly, as before.  When origin refuses
+// it because the worker rewrote the branch (rebased it on its base after
+// other items merged), it pushes again leased on lease, the head bts last
+// pushed there, so commits on origin that bts did not push stop it (bts
+// #169).  It forces only a rebase, made in this worktree: the worktree must
+// have held lease, and every commit of the item's (lease's, above fork)
+// that HEAD lacks must have a rebased copy in HEAD (same author, author
+// time and subject).  A stale worktree, a reset or a squash cannot drop
+// commits from the pull request.  newFork is where the item's commits
+// begin after a forced rebase that moved them, else "".
+func pushItem(root, dest, lease, fork string, upstream bool) (newFork string, err error) {
+	args := []string{"push"}
+	if upstream {
+		args = append(args, "-u")
+	}
+	ref := "HEAD:refs/heads/" + dest
+	_, err = gitRunC(root, append(args, "origin", ref)...)
+	if err == nil {
+		return "", nil
+	}
+	if !strings.Contains(err.Error(), "[rejected]") {
+		return "", fmt.Errorf("push to %s: %w", dest, err)
+	}
+	_, _ = gitRun(root, "fetch", "origin", dest)
+	if lease == "" {
+		return "", fmt.Errorf("push to %s refused: origin's branch has commits this branch lacks (git log HEAD..origin/%s), and bts has no record of pushing there from this attempt; bring them into this branch, then run bts feature pr again: %w", dest, dest, err)
+	}
+	if !inReflog(root, lease) {
+		return "", fmt.Errorf("push to %s refused: this worktree never held %s, the head bts last pushed there (another worktree pushed it); bring this branch up to date with origin/%s, then run bts feature pr again", dest, short(lease), dest)
+	}
+	lost, newFork, lerr := rebaseOf(root, lease, fork)
+	if lerr != nil {
+		return "", fmt.Errorf("push to %s refused: %w", dest, lerr)
+	}
+	if len(lost) > 0 {
+		return "", fmt.Errorf("push to %s refused: this branch is not a rebase of %s, the head bts last pushed there; it lacks %s.  A rebase keeps each commit's author, time and subject; a squash, a reword or a dropped commit does not.  Bring them back (git reflog shows %s), or ask whoever coordinates the item; after the item this one is stacked on merged, use bts feature restack instead",
+			dest, short(lease), strings.Join(lost, ", "), short(lease))
+	}
+	if _, err := gitRunC(root, append(args, "--force-with-lease="+dest+":"+lease, "origin", ref)...); err != nil {
+		if strings.Contains(err.Error(), "stale info") {
+			return "", fmt.Errorf("push to %s refused: origin's branch is no longer %s, the head bts last pushed, so it has commits bts did not push (git log %s..origin/%s); bring them into this branch, then run bts feature pr again: %w", dest, short(lease), short(lease), dest, err)
+		}
+		return "", fmt.Errorf("push to %s: %w", dest, err)
+	}
+	return newFork, nil
+}
+
+// gitRunC is gitRun with git's messages in English, since pushItem reads
+// them.
+func gitRunC(dir string, args ...string) (string, error) {
+	cmd := gitCmd(dir, args...)
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "LANGUAGE=C")
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %s", strings.Join(args[:min(2, len(args))], " "), strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimSpace(string(out)), nil
+}
+
+// inReflog reports whether this worktree's HEAD ever pointed at sha.
+func inReflog(root, sha string) bool {
+	out, err := gitRun(root, "rev-list", "-g", "HEAD")
+	if err != nil {
+		return false
+	}
+	for _, l := range strings.Split(out, "\n") {
+		if l == sha {
+			return true
+		}
+	}
+	return false
+}
+
+// rebaseOf compares HEAD with old, the head bts last pushed.  lost lists,
+// as "<sha> <subject>", the item's commits of old (those above fork, when
+// fork is in old) that HEAD neither contains nor holds a rebased copy of:
+// one with the same author, author time and subject, which a rebase keeps,
+// conflicts or not.  Merge commits are left out.  newFork is the parent of
+// the oldest copy when HEAD shares none of the item's commits with old,
+// else "": the fork has not moved.
+func rebaseOf(root, old, fork string) (lost []string, newFork string, err error) {
+	const format = "--format=%H%x00%ae%x00%at%x00%s"
+	missingArgs := []string{"log", "--no-merges", "--topo-order", format, old, "^HEAD"}
+	if fork != "" && gitCmd(root, "merge-base", "--is-ancestor", fork, old).Run() == nil {
+		missingArgs = append(missingArgs, "^"+fork)
+	}
+	missing, err := gitRun(root, missingArgs...)
+	if err != nil {
+		return nil, "", fmt.Errorf("cannot compare this branch with %s, the head bts last pushed: %w", short(old), err)
+	}
+	added, err := gitRun(root, "log", "--no-merges", "--topo-order", format, "HEAD", "^"+old)
+	if err != nil {
+		return nil, "", err
+	}
+	// copies[key] are HEAD's new commits with that fingerprint, as indexes
+	// into addedSHA, newest first.
+	copies := map[string][]int{}
+	var addedSHA []string
+	for _, l := range strings.Split(added, "\n") {
+		if f := strings.SplitN(l, "\x00", 2); len(f) == 2 {
+			copies[f[1]] = append(copies[f[1]], len(addedSHA))
+			addedSHA = append(addedSHA, f[0])
+		}
+	}
+	oldest, n := -1, 0
+	for _, l := range strings.Split(missing, "\n") {
+		f := strings.SplitN(l, "\x00", 2)
+		if len(f) != 2 {
+			continue
+		}
+		if c := copies[f[1]]; len(c) > 0 {
+			oldest = max(oldest, c[len(c)-1])
+			copies[f[1]] = c[:len(c)-1]
+			continue
+		}
+		if n++; n <= 5 {
+			lost = append(lost, short(f[0])+" "+f[1][strings.LastIndex(f[1], "\x00")+1:])
+		}
+	}
+	if n > 5 {
+		lost = append(lost, fmt.Sprintf("and %d more", n-5))
+	}
+	if len(lost) > 0 || oldest < 0 {
+		return lost, "", nil
+	}
+	// Item commits HEAD still shares with old (an amend of the last one)
+	// keep the fork where it was.
+	if mb, _ := gitRun(root, "merge-base", old, "HEAD"); fork != "" && mb != "" && mb != fork &&
+		gitCmd(root, "merge-base", "--is-ancestor", fork, mb).Run() == nil {
+		return nil, "", nil
+	}
+	newFork, _ = gitRun(root, "rev-parse", addedSHA[oldest]+"^")
+	return nil, newFork, nil
+}
+
+// recordRebase records a rebase of the item's branch that bts pushed to
+// its pull request, as a restack onto the same base: the item's commits
+// now begin at newFork, which a later restack replays from (itemFork).
+func recordRebase(ad, base, oldFork, newFork, head string) error {
+	var list []RestackRecord
+	_ = state.ReadJSON(filepath.Join(ad, RestackFile), &list)
+	list = append(list, RestackRecord{Schema: Schema, FromRef: base, ToRef: base, OldFork: oldFork, NewFork: newFork, HeadSHA: head, At: now()})
+	return state.WriteJSON(filepath.Join(ad, RestackFile), list)
 }
 
 // openPR is an open pull request whose head is a given branch.
