@@ -142,7 +142,9 @@ bts interrogate pin {id} --finding F-00N --cmd "<the regression test alone>" --r
 bts runs the test on the current code (it must pass) and in a copy with the
 patch applied (it must fail and print its id), then marks the finding
 `fixed`; later rechecks rerun the pinned test.  This is a fix, not a waiver:
-it needs no agreement, but the test must really pin the fix.
+it needs no agreement, but the test must really pin the fix.  Pin a
+`fixed` finding the same way when its command can no longer run (a later
+refactor removed what it drove): the pinned test replaces it.
 
 A finding may stay unfixed only if the user agrees. Ask with
 `AskUserQuestion`, then record the user's reason:

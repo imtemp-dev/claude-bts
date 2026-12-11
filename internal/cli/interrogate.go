@@ -200,7 +200,7 @@ var interrogateWaiveCmd = &cobra.Command{
 
 var interrogatePinCmd = &cobra.Command{
 	Use:          "pin <recipe-id>",
-	Short:        "Close a reproduced finding whose fix refuses it another way: a regression test passes now and fails with the fix reverted",
+	Short:        "Close a finding by a regression test that passes now and fails with the fix reverted: one whose fix refuses it another way, or a fixed one whose repro can no longer run",
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -258,9 +258,13 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if f == nil {
 		return nil, fmt.Errorf("no finding %s in %s's interrogate run", o.Finding, recipeID)
 	}
-	if f.Status != state.InterrogateReproduced {
-		return nil, fmt.Errorf("%s is %s; only a reproduced finding can be pinned", f.ID, f.Status)
+	// A fixed finding can be pinned too: its repro may no longer run (a
+	// refactor removed what it drove), and the regression test then
+	// replaces it in later rechecks (bts #109).
+	if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
+		return nil, fmt.Errorf("%s is %s; only a reproduced or fixed finding can be pinned", f.ID, f.Status)
 	}
+	status := f.Status
 	patch, err := os.ReadFile(o.RevertFile)
 	if err != nil {
 		// Diff text in place of the path would otherwise fail as a file
@@ -323,7 +327,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 				f = cand
 			}
 		}
-		if f == nil || f.Status != state.InterrogateReproduced {
+		if f == nil || f.Status != status {
 			return fmt.Errorf("%s changed while its pin ran; nothing was recorded", findingID)
 		}
 		f.Status, f.Recheck = state.InterrogateFixed, cr

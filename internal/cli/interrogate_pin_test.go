@@ -176,3 +176,57 @@ func TestInterrogatePin_RevertTakesAFilePath(t *testing.T) {
 		t.Fatalf("a refused pin must change nothing: %+v", r.Findings[0])
 	}
 }
+
+// bts #109 (swingwork f-002 i5): a fixed finding's repro drove a screen
+// mode a later refactor removed, so the recheck could not run it, and pin
+// refused it as not reproduced.  A fixed finding can be pinned too: the
+// regression test, shown to fail with the fix reverted, replaces the repro
+// in later rechecks.
+func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "zero.sh"), []byte(reproScript), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/zero.sh", "repro_files": []string{"repro/zero.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	if r, _ := executeInterrogateRecheck(root, id, 30, io.Discard); r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("F-001 is fixed: %s", r.Findings[0].Status)
+	}
+
+	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err != nil {
+		t.Fatalf("a fixed finding can be pinned: %v", err)
+	}
+	if f.Status != state.InterrogateFixed || f.Pin == nil || f.Pin.Command != pinTest {
+		t.Fatalf("the finding stays fixed, pinned by the regression test: %+v", f)
+	}
+	// The repro is gone; the recheck runs the pinned test instead.
+	err = state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Command = "sh repro/gone.sh"
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, err := executeInterrogateRecheck(root, id, 30, io.Discard); err != nil || r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("the recheck runs the pinned test: %+v %v", r.Findings[0], err)
+	}
+
+	// A dropped or waived finding is still refused.
+	err = state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Status, r.Findings[0].Pin = state.InterrogateDropped, nil
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard); err == nil || !strings.Contains(err.Error(), "only a reproduced or fixed finding") {
+		t.Errorf("a dropped finding cannot be pinned: %v", err)
+	}
+}
