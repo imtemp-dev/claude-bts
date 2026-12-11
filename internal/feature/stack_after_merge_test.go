@@ -46,8 +46,11 @@ func TestDispatchOrca_RestacksAnItemWithNoPRAndRestartsItOnTheBase(t *testing.T)
 	if len(fo.starts) != 3 || flag(fo.starts[2], "--base-branch") != "main" {
 		t.Fatalf("i2's restart must start on main: %q", fo.starts)
 	}
-	if b := f.Orca.Items[i2]; b.Base != "main" || b.BaseItem != "" {
-		t.Fatalf("i2's restart is no longer stacked: %+v", b.ItemBranch)
+	// bts #214 item 3: the record stays stacked, as under Multica: if Orca
+	// gave the restart the old worktree, restack still runs there and
+	// feature pr still checks for the merged item's old commits.
+	if b := f.Orca.Items[i2]; b.BaseItem != i1 || b.Base != "b1" {
+		t.Fatalf("i2's restart keeps its stacked record: %+v", b.ItemBranch)
 	}
 }
 

@@ -30,6 +30,10 @@ type MulticaItem struct {
 	At    string `json:"at"`
 	ItemBranch
 	Setup []string `json:"setup_pending,omitempty"` // sub-issue setup steps still to do, in order
+	// BriefBase is the base branch a dispatch moved the issue's brief to
+	// after the item it was stacked on merged, before any worker began
+	// it (bts #214); "" when the brief is the one the item started with.
+	BriefBase string `json:"brief_base,omitempty"`
 }
 
 // MergeRecord is a merged pull request.
@@ -499,6 +503,23 @@ func Dispatch(dir string) ([]Action, error) {
 					what += " (stacked on " + baseItem + ")"
 				}
 				actions = append(actions, Action{Item: p.ID, Issue: child.Identifier, What: what})
+			case isReady[p.ID] && child.Status == "todo" && is.Attempts == 0 && mi.BaseItem != "" &&
+				mi.BriefBase != f.BaseBranch && reachedBase(f, mi.BaseItem):
+				// Stacked and set to todo, and the item under it reached
+				// the base branch before any worker began it: its first
+				// checkout starts there.  The record stays stacked, so a
+				// run that began on the old brief can still restack, and
+				// feature pr still checks (bts #214).
+				if n, err := multica.ActiveRuns(ctx, child.ID); err != nil || n > 0 {
+					continue
+				}
+				if err := multica.UpdateDescription(ctx, child.ID, workerBrief(f, p, st[p.ID], f.BaseBranch, "")); err != nil {
+					return fail(err)
+				}
+				mi.BriefBase = f.BaseBranch
+				changed = true
+				actions = append(actions, Action{Item: p.ID, Issue: child.Identifier,
+					What: fmt.Sprintf("brief moved to %s: %s merged before a worker began it", f.BaseBranch, mi.BaseItem)})
 			case isReady[p.ID] && is.State == StateClaimable:
 				if n, err := multica.ActiveRuns(ctx, child.ID); err == nil && n == 0 {
 					// The item it was stacked on reached the base branch:
