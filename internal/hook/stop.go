@@ -741,9 +741,12 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 	}
 
 	if testResults.Status != "pass" {
+		if testResults.TimedOut {
+			return blockOutput(fmt.Sprintf("Tests not passing: %s.", testResults.NotPassing())), nil
+		}
 		return blockOutput(fmt.Sprintf(
-			"Tests not passing: %d failed out of %d. Run %s to fix and re-test.",
-			testResults.Failed, testResults.Total, implCmd,
+			"Tests not passing: %s. Run %s to fix and re-test.",
+			testResults.NotPassing(), implCmd,
 		)), nil
 	}
 	if out := testsCoverCurrentCode(root, recipe.ID, testResults); out != nil {
@@ -969,10 +972,10 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 	}
 
 	if testResults.Status != "pass" {
-		return blockOutput(fmt.Sprintf(
-			"Tests not passing: %d failed out of %d. Fix and re-test.",
-			testResults.Failed, testResults.Total,
-		)), nil
+		if testResults.TimedOut {
+			return blockOutput(fmt.Sprintf("Tests not passing: %s.", testResults.NotPassing())), nil
+		}
+		return blockOutput(fmt.Sprintf("Tests not passing: %s. Fix and re-test.", testResults.NotPassing())), nil
 	}
 	if out := testsCoverCurrentCode(root, recipe.ID, testResults); out != nil {
 		return out, nil

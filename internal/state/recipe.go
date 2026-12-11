@@ -272,6 +272,18 @@ func LoadTaskState(root, recipeID string) (*TaskState, error) {
 	return &ts, nil
 }
 
+// NotPassing says why tests that did not pass did not, as every reader of
+// test-results.json reports it: a run the timeout stopped says nothing
+// about the tests, so it names the timeout and a larger --timeout, not a
+// code fix (bts #230); otherwise the failure counts.
+func (tr *TestResults) NotPassing() string {
+	if tr.TimedOut {
+		return "the test run " + TimedOutText + " before the tests finished, so it says nothing about them: " +
+			"run `bts test run` again with a larger --timeout"
+	}
+	return fmt.Sprintf("%d failed out of %d", tr.Failed, tr.Total)
+}
+
 // LoadTestResults reads test-results.json from a recipe directory.
 func LoadTestResults(root, recipeID string) (*TestResults, error) {
 	path := filepath.Join(RecipeDir(root, recipeID), "test-results.json")
