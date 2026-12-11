@@ -102,14 +102,29 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 
 	// A confirmation goes through `recipe confirm`, and the go-ahead to
 	// write code is the user's.
-	for _, key := range []string{"spec-confirm", "scope-confirm-2", "intent-confirm"} {
+	for key, want := range map[string]string{
+		"spec-confirm":          "confirm " + id + " spec --by manager",
+		"scope-confirm-2":       "confirm " + id + " scope --by manager",
+		"spec-confirm-again":    "confirm " + id + " spec --by manager",
+		"scope-confirm-revised": "confirm " + id + " scope --by manager",
+		"intent-confirm":        "confirm " + id + " intent --by feature",
+	} {
 		hold(key)
-		if err := resolveBy(t, id, key, "--by", "manager", "--answer", "fits"); err == nil || !strings.Contains(err.Error(), "bts recipe confirm") {
-			t.Errorf("%s --by manager points at recipe confirm: %v", key, err)
+		if err := resolveBy(t, id, key, "--by", "manager", "--answer", "fits"); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s --by manager points at `bts recipe %s`: %v", key, want, err)
 		}
 		if st, _ := decisionAnswer(t, a, id, key); st != state.DecisionOpen {
 			t.Errorf("%s stays open", key)
 		}
+	}
+	// The manager's words are trimmed, and a prefix already there is not
+	// written twice.
+	hold("cache-key")
+	if err := resolveBy(t, id, "cache-key", "--by", "manager", "--answer", "  Resolved by the feature manager within feature "+fid+", confirmation 1: the path  "); err != nil {
+		t.Fatal(err)
+	}
+	if _, ans := decisionAnswer(t, a, id, "cache-key"); ans != "Resolved by the feature manager within feature "+fid+", confirmation 1: the path" {
+		t.Errorf("one prefix, trimmed: %q", ans)
 	}
 	hold("code-edit-go")
 	if err := resolveBy(t, id, "code-edit-go", "--by", "manager", "--answer", "go"); err == nil || !strings.Contains(err.Error(), "user") {
@@ -130,7 +145,14 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 	if _, err := state.HoldDecision(a, plain, &state.DecisionEvent{Key: "k", Question: "q?"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := resolveBy(t, plain, "k", "--by", "manager", "--answer", "x"); err == nil || !strings.Contains(err.Error(), "feature") {
-		t.Errorf("--by manager on an unbound recipe must fail: %v", err)
+	for _, key := range []string{"k", "spec-confirm"} {
+		if key != "k" {
+			if _, err := state.HoldDecision(a, plain, &state.DecisionEvent{Key: key, Question: "Confirm?"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := resolveBy(t, plain, key, "--by", "manager", "--answer", "x"); err == nil || !strings.Contains(err.Error(), "bound to no feature") {
+			t.Errorf("%s: --by manager on an unbound recipe says why first: %v", key, err)
+		}
 	}
 }
