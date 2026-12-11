@@ -52,6 +52,15 @@ func TestCheckCarriedGreen_ATimeoutIsReportedAsOne(t *testing.T) {
 	if !strings.Contains(got, "INV-003 failed on the skeleton") || strings.Contains(got, "INV-002, INV-003 failed") {
 		t.Errorf("only the test that failed reads as failed: %q", got)
 	}
+	if !strings.Contains(got, "so it did not pass") {
+		t.Errorf("one test that timed out is \"it\": %q", got)
+	}
+
+	ev.Falsifiers["INV-004"] = &state.Falsifier{Command: "t4", Green: &state.CommandRun{Command: "t4", ExitCode: 137, TimedOut: true, CodeHash: "h1"}}
+	got = CheckCarriedGreen(ev, []string{"INV-002", "INV-003", "INV-004"}, "h1", "r-1")
+	if !strings.Contains(got, "INV-002, INV-004 timed out on the skeleton (killed while still running), so they did not pass") {
+		t.Errorf("two tests that timed out are \"they\": %q", got)
+	}
 }
 
 func TestCheckFalsifiersRed(t *testing.T) {
@@ -122,6 +131,19 @@ func TestCheckFalsifiersGreen_ATimeoutIsReportedAsOne(t *testing.T) {
 	if !strings.HasSuffix(got, "Run `bts falsifier check r-1`, with a larger --timeout if it needs one.") {
 		t.Errorf("the rerun must offer a larger --timeout: %q", got)
 	}
+
+	// One timed out, among the other kinds, and a retired falsifier whose
+	// last run timed out: a retired one is not checked, whatever its run.
+	ev.Falsifiers["INV-003"].Green = run(0, "h1")
+	ev.Falsifiers["INV-004"] = &state.Falsifier{Command: "t4", Green: &state.CommandRun{Command: "t4", ExitCode: 137, TimedOut: true, CodeHash: "h2"},
+		Retired: &state.Retirement{Reason: "the invariant was dropped"}}
+	got = CheckFalsifiersGreen(ev, append(invs, "INV-004"), "h2", "r-1")
+	if want := "Falsifiers are not all green on the current code: INV-002 not passing; " +
+		"INV-001 timed out (killed while still running), so it did not pass; the code changed after INV-003 last passed. " +
+		"Run `bts falsifier check r-1`, with a larger --timeout if it needs one. Retired, so not checked: INV-004."; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	delete(ev.Falsifiers, "INV-004")
 
 	// With no timeout the message reads as before.
 	ev.Falsifiers["INV-001"].Green = run(0, "h2")
