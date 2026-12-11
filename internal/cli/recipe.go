@@ -1489,13 +1489,15 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 			}
 		}
 
+	// FIX DONE checks neither the review nor the sync, and a fix recipe
+	// has no sync step: it is not told they are missing (issue #203).
 	case "sync":
-		if !exists("review.md") {
+		if !exists("review.md") && recipe.Type != "fix" {
 			skipped(root, recipe, newPhase, "review.md", "review_before_done", "run /bts-review first")
 		}
 
 	case "status":
-		if !exists("deviation.md") {
+		if !exists("deviation.md") && recipe.Type != "fix" {
 			skipped(root, recipe, newPhase, "deviation.md", "sync_after_test", "run /bts-sync first")
 		}
 	}

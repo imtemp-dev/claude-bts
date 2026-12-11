@@ -98,7 +98,7 @@ func TestBuildReview_TheCappedRoundsReadersAgreeEndToEnd(t *testing.T) {
 	if r.Phase != "finalize" {
 		t.Fatalf("DONE moves the recipe to finalize, got %s", r.Phase)
 	}
-	got := issuesNaming(checkVerifyLog(state.RecipeDir(root, id), id, overrideView(t, root, r)), "unresolved")
+	got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved")
 	if len(got["error"]) != 0 || len(got["info"]) != 1 || !strings.Contains(got["info"][0], "build_review_clean is overridden") {
 		t.Errorf("past DONE under the grant the open majors are excused, got %v", got)
 	}

@@ -321,21 +321,20 @@ func passDoneUnderGrants(t *testing.T, root, id string) {
 // major unresolved" in every phase after it, though DONE had passed.
 func TestOverrideAwareReaders_TheVerifyLogAfterDonePassedUnderAnOverride(t *testing.T) {
 	root, id := specRecipeAtDone(t)
-	dir := state.RecipeDir(root, id)
 	// A design recipe: a blueprint's DONE also wants a sync-check, which
 	// takes no override.
 	before := &state.RecipeState{ID: id, Type: "design", Phase: "verify"}
 	if err := state.SaveRecipeState(root, before); err != nil {
 		t.Fatal(err)
 	}
-	if got := issuesNaming(checkVerifyLog(dir, id, overrideView(t, root, before)), "unresolved"); len(got["error"]) != 1 {
+	if got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, before)), "unresolved"); len(got["error"]) != 1 {
 		t.Fatalf("before DONE, with no override, the open majors are an error, got %v", got)
 	}
 
 	passDoneUnderGrants(t, root, id)
 	for _, phase := range []string{"finalize", "implement", "complete"} {
 		r := &state.RecipeState{ID: id, Type: "design", Phase: phase}
-		got := issuesNaming(checkVerifyLog(dir, id, overrideView(t, root, r)), "unresolved")
+		got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved")
 		if len(got["error"])+len(got["warning"]) > 0 {
 			t.Errorf("phase %s: DONE passed under an override of verification_not_passed, yet doctor reports %v", phase, got)
 		}
@@ -346,12 +345,25 @@ func TestOverrideAwareReaders_TheVerifyLogAfterDonePassedUnderAnOverride(t *test
 	}
 }
 
-// A round DONE did not pass under stays an error: the document edited and
-// verified again, or another document verified, after DONE.
+// A round DONE did not pass under stays an error: draft.md edited and
+// verified again after DONE.  Another document's round after DONE is not
+// one DONE judges, so doctor does not err on it (issue #203); draft.md's
+// round, passed under the grant, stays a note.
 func TestOverrideAwareReaders_ALaterRoundIsNotExcused(t *testing.T) {
+	root, id := specRecipeAtDone(t)
+	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: "design", Phase: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	passDoneUnderGrants(t, root, id)
+	writeDoc(t, root, id, "wireframe.md", "# Wireframe\n")
+	verifyRoundOn(t, root, id, "wireframe.md", true)
+	r := &state.RecipeState{ID: id, Type: "design", Phase: "finalize"}
+	if got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved"); len(got["error"]) != 0 || len(got["info"]) != 1 {
+		t.Errorf("another document's round is not DONE's: draft.md's excused round stays a note, got %v", got)
+	}
+
 	for _, c := range []struct{ name, doc, body string }{
 		{"draft.md edited and verified again", "draft.md", "# Draft, edited after DONE\n"},
-		{"another document", "wireframe.md", "# Wireframe\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, id := specRecipeAtDone(t)
@@ -362,7 +374,7 @@ func TestOverrideAwareReaders_ALaterRoundIsNotExcused(t *testing.T) {
 			writeDoc(t, root, id, c.doc, c.body)
 			verifyRoundOn(t, root, id, c.doc, true)
 			r := &state.RecipeState{ID: id, Type: "design", Phase: "finalize"}
-			got := issuesNaming(checkVerifyLog(state.RecipeDir(root, id), id, overrideView(t, root, r)), "unresolved")
+			got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved")
 			if len(got["error"]) != 1 || len(got["info"]) != 0 {
 				t.Errorf("DONE passed under a grant on another round, so this one stays an error, got %v", got)
 			}
@@ -386,7 +398,7 @@ func TestOverrideAwareReaders_TheVerifyLogUnderAnOverrideInForce(t *testing.T) {
 	if len(v.InForce) != 1 {
 		t.Fatalf("the grant must be in force, got %+v", v)
 	}
-	if got := issuesNaming(checkVerifyLog(state.RecipeDir(root, id), id, v), "unresolved"); len(got["error"]) != 1 {
+	if got := issuesNaming(checkVerifyLog(root, id, v), "unresolved"); len(got["error"]) != 1 {
 		t.Errorf("before DONE, the open majors stay an error, got %v", got)
 	}
 }

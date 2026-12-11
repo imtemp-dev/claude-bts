@@ -323,7 +323,7 @@ func TestDoneGate_DoctorKeepsTheErrorAfterAForcedMove(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := issuesNaming(checkVerifyLog(state.RecipeDir(root, id), id, view), "unresolved")
+	got := issuesNaming(checkVerifyLog(root, id, view), "unresolved")
 	if len(got["error"]) != 1 || len(got["info"]) != 0 {
 		t.Errorf("a forced move past DONE must leave doctor's error, got %v", got)
 	}
@@ -451,7 +451,7 @@ func TestDoneGate_DONEThroughTheGateAfterAForcedMoveIsTheRecord(t *testing.T) {
 	if p, ok := view.PassedUnder("verification_not_passed"); !ok || p.Forced || !p.Recorded {
 		t.Errorf("the grant must read as passed under DONE's gate, got %+v (found %v)", p, ok)
 	}
-	got := issuesNaming(checkVerifyLog(state.RecipeDir(root, id), id, view), "unresolved")
+	got := issuesNaming(checkVerifyLog(root, id, view), "unresolved")
 	if len(got["error"]) != 0 || len(got["info"]) != 1 {
 		t.Errorf("DONE passed through its gate: doctor must note the open majors, got %v", got)
 	}
