@@ -327,14 +327,14 @@ func TestOverrideAwareReaders_TheVerifyLogAfterDonePassedUnderAnOverride(t *test
 	if err := state.SaveRecipeState(root, before); err != nil {
 		t.Fatal(err)
 	}
-	if got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, before)), "unresolved"); len(got["error"]) != 1 {
+	if got := issuesNaming(checkVerifyLog(root, before, overrideView(t, root, before)), "unresolved"); len(got["error"]) != 1 {
 		t.Fatalf("before DONE, with no override, the open majors are an error, got %v", got)
 	}
 
 	passDoneUnderGrants(t, root, id)
 	for _, phase := range []string{"finalize", "implement", "complete"} {
 		r := &state.RecipeState{ID: id, Type: "design", Phase: phase}
-		got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved")
+		got := issuesNaming(checkVerifyLog(root, r, overrideView(t, root, r)), "unresolved")
 		if len(got["error"])+len(got["warning"]) > 0 {
 			t.Errorf("phase %s: DONE passed under an override of verification_not_passed, yet doctor reports %v", phase, got)
 		}
@@ -358,7 +358,7 @@ func TestOverrideAwareReaders_ALaterRoundIsNotExcused(t *testing.T) {
 	writeDoc(t, root, id, "wireframe.md", "# Wireframe\n")
 	verifyRoundOn(t, root, id, "wireframe.md", true)
 	r := &state.RecipeState{ID: id, Type: "design", Phase: "finalize"}
-	if got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved"); len(got["error"]) != 0 || len(got["info"]) != 1 {
+	if got := issuesNaming(checkVerifyLog(root, r, overrideView(t, root, r)), "unresolved"); len(got["error"]) != 0 || len(got["info"]) != 1 {
 		t.Errorf("another document's round is not DONE's: draft.md's excused round stays a note, got %v", got)
 	}
 
@@ -374,7 +374,7 @@ func TestOverrideAwareReaders_ALaterRoundIsNotExcused(t *testing.T) {
 			writeDoc(t, root, id, c.doc, c.body)
 			verifyRoundOn(t, root, id, c.doc, true)
 			r := &state.RecipeState{ID: id, Type: "design", Phase: "finalize"}
-			got := issuesNaming(checkVerifyLog(root, id, overrideView(t, root, r)), "unresolved")
+			got := issuesNaming(checkVerifyLog(root, r, overrideView(t, root, r)), "unresolved")
 			if len(got["error"]) != 1 || len(got["info"]) != 0 {
 				t.Errorf("DONE passed under a grant on another round, so this one stays an error, got %v", got)
 			}
@@ -398,7 +398,7 @@ func TestOverrideAwareReaders_TheVerifyLogUnderAnOverrideInForce(t *testing.T) {
 	if len(v.InForce) != 1 {
 		t.Fatalf("the grant must be in force, got %+v", v)
 	}
-	if got := issuesNaming(checkVerifyLog(root, id, v), "unresolved"); len(got["error"]) != 1 {
+	if got := issuesNaming(checkVerifyLog(root, r, v), "unresolved"); len(got["error"]) != 1 {
 		t.Errorf("before DONE, the open majors stay an error, got %v", got)
 	}
 }

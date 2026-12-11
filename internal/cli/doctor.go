@@ -344,8 +344,9 @@ func checkDocuments(recipeDir string, recipe *state.RecipeState, view engine.Ove
 		if pw >= 6 {
 			issues = append(issues, checkTestFile(recipeDir)...)
 		}
-		// No review.md or deviation.md: FIX DONE checks neither, and a
-		// fix recipe has no sync step (issue #203).
+		// No review.md or deviation.md: FIX DONE checks neither (the
+		// fix skill's Step 10 reviews, but its marker does not read the
+		// review), and a fix recipe has no sync step (issue #203).
 
 	case "debug":
 		if pw >= 2 && !exists("perspectives.md") {
@@ -497,12 +498,15 @@ const verifyFixHint = "Fix issues and re-run /bts-verify"
 // loop's remedy as the fix: a loop that stopped itself is not fixed by
 // another round (bts #29, engine.LoopStop).
 func recipeVerifyIssues(root string, recipe *state.RecipeState, view engine.OverrideView) []doctorIssue {
-	issues := checkVerifyLog(root, recipe.ID, view)
+	issues := checkVerifyLog(root, recipe, view)
 	if stop, ok := engine.ReadLoopStop(root, recipe); ok && stop.Lifted == "" {
 		// checkVerifyLog's error is about the round the gate judges: its
-		// fix is the stop's summary only when that round is the stop's.
+		// fix is the stop's summary only when the stop is that round's.  A
+		// build recipe's error can be on an earlier delta round of
+		// final.md than the stop's, and the gate's block at the stop is
+		// still the stop's order.
 		same := false
-		if judged := judgedRound(root, recipe.ID); judged != nil {
+		if judged, _ := engine.JudgedRound(root, recipe); judged != nil {
 			same = judged.Doc == stop.Round.Doc && judged.Iteration == stop.Round.Iteration
 		}
 		named := false
@@ -512,10 +516,10 @@ func recipeVerifyIssues(root string, recipe *state.RecipeState, view engine.Over
 				named = true
 			}
 		}
-		// The check above reads the log's last round, and only its
-		// criticals and majors: a loop stopped with minors open, or on
-		// draft.md's round with another document's round logged after
-		// it, still holds DONE.
+		// The check above reads only the judged round's criticals and
+		// majors: a loop stopped with minors open, or on another
+		// document's round than the one the gate judges, is named on its
+		// own.
 		if !named {
 			issues = append(issues, doctorIssue{"warning", "flow",
 				fmt.Sprintf("verify-log: the verify loop stopped itself on round %d of %s",
@@ -535,15 +539,19 @@ func lastVerifyDoc(e state.VerifyLogEntry) string {
 	return e.Doc
 }
 
-// checkVerifyLog checks the verify log against the changelog, and its last
-// round for open criticals and majors.  Those are a note, not an error,
-// once <bts>DONE</bts> passed under an override of verification_not_passed,
-// or a build recipe's build_review_clean, granted on that round's document
-// and revision (doneExcused): the
-// round-cap exit of #29 left doctor erring in every phase after DONE (the
-// override liveness plan's PR-B, beside #186).
-func checkVerifyLog(root, recipeID string, view engine.OverrideView) []doctorIssue {
+// checkVerifyLog checks the verify log against the changelog, and the
+// round the recipe's completion gate judges (engine.JudgedRound) for open
+// criticals and majors.  Doctor read the log's last line, so a
+// wireframe.md round with majors logged last erred for good though DONE
+// judges draft.md's (issue #203).  The open findings are a note, not an
+// error, once <bts>DONE</bts> passed under an override of
+// verification_not_passed, or a build recipe's build_review_clean, granted
+// on the judged round's document and revision (doneExcused): the round-cap
+// exit of #29 left doctor erring in every phase after DONE (the override
+// liveness plan's PR-B, beside #186).
+func checkVerifyLog(root string, recipe *state.RecipeState, view engine.OverrideView) []doctorIssue {
 	var issues []doctorIssue
+	recipeID := recipe.ID
 	recipeDir := state.RecipeDir(root, recipeID)
 	logPath := filepath.Join(recipeDir, "verify-log.jsonl")
 	changelogPath := filepath.Join(recipeDir, "changelog.jsonl")
@@ -557,11 +565,13 @@ func checkVerifyLog(root, recipeID string, view engine.OverrideView) []doctorIss
 			fmt.Sprintf("bts recipe log %s --iteration 1 --critical 0 --major 0", recipeID)})
 	}
 
-	// Check the round the completion gate judges for unresolved issues
-	if last := judgedRound(root, recipeID); last != nil {
-		if last.Critical > 0 || last.Major > 0 {
-			open := fmt.Sprintf("verify-log: %d critical, %d major unresolved", last.Critical, last.Major)
-			if gate, how := doneExcused(view, last); how != "" {
+	// Check the round the completion gate judges for unresolved issues.
+	// An override is pinned to the judged round, not to an earlier delta
+	// whose findings hold a build recipe's DONE.
+	if judged, findings := engine.JudgedRound(root, recipe); findings != nil {
+		if findings.Critical > 0 || findings.Major > 0 {
+			open := fmt.Sprintf("verify-log: %d critical, %d major unresolved", findings.Critical, findings.Major)
+			if gate, how := doneExcused(view, judged); how != "" {
 				issues = append(issues, doctorIssue{"info", "flow",
 					open + ", but " + gate + " is overridden (" + how + ")", ""})
 			} else {
@@ -571,35 +581,6 @@ func checkVerifyLog(root, recipeID string, view engine.OverrideView) []doctorIss
 	}
 
 	return issues
-}
-
-// judgedRound is the verify round the recipe's completion gate reads for
-// its findings, or nil: draft.md's own last round (engine.SpecRound) for
-// the spec types, final.md's last review for a build recipe
-// (engine.FinalReviewRound), and none for an express build recipe, whose
-// DONE runs `bts verify` on final.md instead, or a fix recipe, whose FIX
-// DONE reads no round's findings.  Doctor read the
-// log's last line, so a wireframe.md round with majors logged last erred
-// for good though DONE judges draft.md's (issue #203).
-func judgedRound(root, recipeID string) *state.VerifyLogEntry {
-	r, err := state.LoadRecipeState(root, recipeID)
-	if err != nil || r == nil {
-		r = &state.RecipeState{ID: recipeID}
-	}
-	switch {
-	case r.Type == "fix":
-		return nil
-	case r.Type == "build" && r.IsExpress():
-		// build_verify_clean runs `bts verify` on final.md as it is now
-		// and reads no round's findings.
-		return nil
-	case r.Type == "build":
-		// build_review_clean's round, as engine.ReadLoopStop reads it.
-		e, _ := engine.FinalReviewRound(root, recipeID)
-		return e
-	}
-	e, _ := engine.SpecRound(root, recipeID)
-	return e
 }
 
 // doneExcused says how the recipe passed <bts>DONE</bts> under an override
@@ -845,8 +826,10 @@ func checkFlowCompliance(recipeDir string, recipe *state.RecipeState, view engin
 
 	// Check: test without review.  A review skipped under an override of
 	// its gate logs no review action, and checkDocuments notes the override
-	// beside the missing review.md (issue #186).
-	if pw >= 8 && containsAction(actions, "test") && !containsAction(actions, "review") &&
+	// beside the missing review.md (issue #186).  A fix recipe is not
+	// told: FIX DONE does not check its review, and checkDocuments is
+	// silent on its review.md too (issue #203).
+	if pw >= 8 && recipe.Type != "fix" && containsAction(actions, "test") && !containsAction(actions, "review") &&
 		view.StandsIn("review_before_done") == "" {
 		issues = append(issues, doctorIssue{"warning", "flow",
 			"test without review",

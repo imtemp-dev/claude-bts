@@ -402,7 +402,7 @@ func TestRoundCapRemedy_FollowedAsPrintedReachesDone(t *testing.T) {
 			}
 			r, _ := state.LoadRecipeState(root, id)
 			view, _ := engine.RecipeOverrides(root, r)
-			for _, is := range checkVerifyLog(root, id, view) {
+			for _, is := range checkVerifyLog(root, r, view) {
 				if is.level == "error" {
 					t.Errorf("doctor errs after DONE passed at the cap: %s", is.message)
 				}
