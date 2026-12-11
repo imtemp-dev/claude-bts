@@ -53,6 +53,8 @@ func init() {
 		c.Flags().String("type", "", "Recipe type: "+strings.Join(feature.ItemTypes, ", "))
 		c.Flags().Bool("express", false, "Express mode (build only)")
 		c.Flags().StringSlice("depends-on", nil, "Items this one needs done first (comma-separated); <feature>/<item> names another feature's item, which must merge into the base branch first.  On edit the list replaces both kinds")
+		c.Flags().String("notes", "", "The item's own plan, which its worker reads in bts feature context; a confirmation covers it.  On edit \"\" clears it")
+		c.Flags().Int("issue", 0, "The GitHub issue the item's pull request closes: bts feature pr adds \"Closes #<n>\".  It needs no new confirmation; on edit 0 clears it")
 	}
 	for _, c := range []*cobra.Command{featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd} {
 		c.Flags().String("answer", "", "The user's words")
@@ -272,6 +274,9 @@ worker, and each worker that reported before its answer reached it.  With
 			line := fmt.Sprintf("  %s%-4s stage %d  %-10s %-9s %s", mark, it.ID, it.Stage, it.State, it.Type, it.Title)
 			if len(it.DependsOn) > 0 {
 				line += "  ← " + strings.Join(it.DependsOn, ",")
+			}
+			if it.Issue > 0 {
+				line += fmt.Sprintf("  #%d", it.Issue)
 			}
 			fmt.Println(line)
 			for _, a := range it.After {
@@ -541,6 +546,14 @@ func itemSpec(cmd *cobra.Command) feature.ItemSpec {
 	if cmd.Flags().Changed("depends-on") {
 		v, _ := cmd.Flags().GetStringSlice("depends-on")
 		s.DependsOn = &v
+	}
+	if cmd.Flags().Changed("notes") {
+		v, _ := cmd.Flags().GetString("notes")
+		s.Notes = &v
+	}
+	if cmd.Flags().Changed("issue") {
+		v, _ := cmd.Flags().GetInt("issue")
+		s.Issue = &v
 	}
 	return s
 }

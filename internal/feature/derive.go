@@ -194,6 +194,8 @@ type ItemStatus struct {
 	DoneAttempt *AttemptRef `json:"done_attempt,omitempty"`
 	Removed     bool        `json:"removed_pending_confirmation,omitempty"`
 	Merged      bool        `json:"merged,omitempty"`
+	Issue       int         `json:"issue,omitempty"` // the GitHub issue its pull request closes (bts #136)
+	Notes       string      `json:"notes,omitempty"` // the working plan's notes (bts #136)
 	// PR is the item's pull request: the newest attempt that opened one,
 	// which need not be the latest attempt.  Status read the latest
 	// attempt's only, so a fix-forward not pushed yet, or an a2 still open
@@ -338,6 +340,7 @@ func Derive(dir string, f *Feature) (*Status, error) {
 		is := &ItemStatus{
 			ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn,
 			Stage: st[it.ID], InConfirmed: inConfirmed[it.ID], Removed: removed[it.ID],
+			Issue: it.Issue, Notes: it.Notes,
 		}
 		for _, ref := range it.After {
 			why := s.afterWhy[ref]

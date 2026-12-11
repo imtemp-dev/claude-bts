@@ -18,8 +18,9 @@ import (
 // build writes.  A build refuses to write a file whose schema is newer: its
 // structs would drop the fields it does not know (a rollback to an older
 // release must not erase a fork point).  2 added feature.json's multica link,
-// 3 its orca link, 4 an item's after (another feature's items it waits for).
-const Schema = 4
+// 3 its orca link, 4 an item's after (another feature's items it waits for),
+// 5 an item's notes and issue (bts #136).
+const Schema = 5
 
 // File names inside a feature directory.
 const (
@@ -77,6 +78,13 @@ type Item struct {
 	// After lists another feature's items, as <feature id>/<item>, that
 	// must merge into the base branch before this item starts (bts #158).
 	After []string `json:"after,omitempty"`
+	// Notes is the item's own plan, which the worker reads in its context;
+	// a confirmation covers it (bts #136).
+	Notes string `json:"notes,omitempty"`
+	// Issue is the GitHub issue the item's pull request closes.  It is a
+	// link, not part of the plan, so it changes with no new confirmation
+	// and feature pr reads it when it opens the pull request (bts #136).
+	Issue int `json:"issue,omitempty"`
 }
 
 // Decision is a choice made with the user's words beside it.
@@ -120,13 +128,14 @@ type PlanItem struct {
 	Express   bool     `json:"express,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
 	After     []string `json:"after,omitempty"` // another feature's items; omitted when none, so older plans keep their hash
+	Notes     string   `json:"notes,omitempty"` // the item's own plan; omitted when none, so older plans keep their hash
 }
 
 // Plan returns the items as a confirmation covers them.
 func (f *Feature) Plan() []PlanItem {
 	plan := make([]PlanItem, 0, len(f.Items))
 	for _, it := range f.Items {
-		plan = append(plan, PlanItem{ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn, After: it.After})
+		plan = append(plan, PlanItem{ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn, After: it.After, Notes: it.Notes})
 	}
 	return plan
 }

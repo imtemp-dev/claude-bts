@@ -618,6 +618,20 @@ func prTitle(ticket, title string) string {
 	return fmt.Sprintf("[%s] %s", ticket, title)
 }
 
+// withItemIssue is closes with the item's issue first, once (bts #136).
+func withItemIssue(it *Item, closes []int) []int {
+	if it == nil || it.Issue <= 0 {
+		return closes
+	}
+	out := []int{it.Issue}
+	for _, n := range closes {
+		if n != it.Issue {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // withOptions is body with o's closing references before it and o's text
 // after it.
 func withOptions(body string, o PROptions) string {
@@ -654,6 +668,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if pc.r.Phase != terminalPhase(pc.r.Type) {
 		return nil, false, fmt.Errorf("%s is in phase %s: the pull request opens once the recipe completes", pc.r.ID, pc.r.Phase)
 	}
+	o.Closes = withItemIssue(pc.f.Item(item), o.Closes)
 	base := pc.baseFor()
 	cur := branch(root)
 	protectedNames := []string{base, pc.f.BaseBranch, "main", "master"}
