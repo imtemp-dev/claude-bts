@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
@@ -136,6 +137,31 @@ func TestFalsifierRun_ATimeoutIsReportedAsOne(t *testing.T) {
 	}
 	if ev, _ := state.LoadBuildEvidence(root, id); ev.Falsifiers["INV-002"] != nil {
 		t.Fatal("a refused carried test must not be recorded")
+	}
+}
+
+// A falsifier `falsifier check` ran until the timeout killed it is
+// recorded as its green run, and gate falsifiers_green names the timeout
+// instead of reading it as a test that is not passing (bts #191).
+func TestFalsifiersGreen_ATimeoutFromTheCheckIsReportedAsOne(t *testing.T) {
+	root, id := newBuildFixture(t)
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-001": {Command: "sleep 5"},
+	}}
+	if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeFalsifierCheck(root, id, false, 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := state.LoadBuildEvidence(root, id)
+	if err != nil || ev.Falsifiers["INV-001"].Green == nil || !ev.Falsifiers["INV-001"].Green.TimedOut {
+		t.Fatalf("the timed-out run is recorded as the green run, as before: %+v, %v", ev, err)
+	}
+	hash, _ := engine.CodeHash(root, id)
+	got := engine.CheckFalsifiersGreen(ev, []string{"INV-001"}, hash, id)
+	if !strings.Contains(got, "INV-001 timed out (killed while still running), so it did not pass") || strings.Contains(got, "not passing") {
+		t.Errorf("the gate must name the timeout: %q", got)
 	}
 }
 

@@ -76,6 +76,14 @@ func CheckFalsifiersRed(ev *state.BuildEvidence, invariants []string, currentHas
 
 // retiredNote names the invariants a gate skipped as retired, so that a
 // retirement never goes unseen in a gate's message (bts #28).
+// itOrThey is the pronoun for a list of invariant ids.
+func itOrThey(ids []string) string {
+	if len(ids) == 1 {
+		return "it"
+	}
+	return "they"
+}
+
 func retiredNote(ids []string) string {
 	if len(ids) == 0 {
 		return ""
@@ -138,7 +146,7 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 		parts = append(parts, fmt.Sprintf("%s failed on the skeleton, so the skeleton broke what the change must keep: restore the existing behaviour, then run `bts falsifier check %s --red`", strings.Join(failing, ", "), recipeID))
 	}
 	if len(timedOut) > 0 {
-		parts = append(parts, fmt.Sprintf("%s timed out on the skeleton (killed while still running), so it did not pass: rerun `bts falsifier check %s --red`, with a larger --timeout if it needs one", strings.Join(timedOut, ", "), recipeID))
+		parts = append(parts, fmt.Sprintf("%s timed out on the skeleton (killed while still running), so %s did not pass: rerun `bts falsifier check %s --red`, with a larger --timeout if it needs one", strings.Join(timedOut, ", "), itOrThey(timedOut), recipeID))
 	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the skeleton changed after %s last passed: run `bts falsifier check %s --red`", strings.Join(stale, ", "), recipeID))
@@ -151,9 +159,11 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 
 // CheckFalsifiersGreen is gate falsifiers_green: every invariant's
 // falsifier passed on the code as it is now. Carried invariants are
-// included: the change must leave them passing (trial problem #41).
+// included: the change must leave them passing (trial problem #41).  A
+// run the timeout killed is named as one, not as a test that is not
+// passing: it never finished (bts #191).
 func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var missing, failing, stale, noTest, retired []string
+	var missing, failing, timedOut, stale, noTest, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
@@ -165,6 +175,8 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 			// A test removed or renamed after it was recorded leaves a
 			// command that selects nothing and exits 0 (bts #28).
 			noTest = append(noTest, id)
+		case f.Green != nil && f.Green.TimedOut:
+			timedOut = append(timedOut, id)
 		case f.Green == nil || !f.Green.Passed():
 			failing = append(failing, id)
 		case currentHash != "" && f.Green.CodeHash != currentHash:
@@ -182,13 +194,18 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 	if len(failing) > 0 {
 		parts = append(parts, fmt.Sprintf("%s not passing", strings.Join(failing, ", ")))
 	}
+	rerun := fmt.Sprintf("Run `bts falsifier check %s`", recipeID)
+	if len(timedOut) > 0 {
+		parts = append(parts, fmt.Sprintf("%s timed out (killed while still running), so %s did not pass", strings.Join(timedOut, ", "), itOrThey(timedOut)))
+		rerun += ", with a larger --timeout if it needs one"
+	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after %s last passed", strings.Join(stale, ", ")))
 	}
 	if len(parts) == 0 {
 		return ""
 	}
-	return fmt.Sprintf("Falsifiers are not all green on the current code: %s. Run `bts falsifier check %s`.", strings.Join(parts, "; "), recipeID) + retiredNote(retired)
+	return fmt.Sprintf("Falsifiers are not all green on the current code: %s. %s.", strings.Join(parts, "; "), rerun) + retiredNote(retired)
 }
 
 // CheckFalsifiersAbleToFail is gate falsifiers_able_to_fail: every

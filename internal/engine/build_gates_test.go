@@ -52,6 +52,15 @@ func TestCheckCarriedGreen_ATimeoutIsReportedAsOne(t *testing.T) {
 	if !strings.Contains(got, "INV-003 failed on the skeleton") || strings.Contains(got, "INV-002, INV-003 failed") {
 		t.Errorf("only the test that failed reads as failed: %q", got)
 	}
+	if !strings.Contains(got, "so it did not pass") {
+		t.Errorf("one test that timed out is \"it\": %q", got)
+	}
+
+	ev.Falsifiers["INV-004"] = &state.Falsifier{Command: "t4", Green: &state.CommandRun{Command: "t4", ExitCode: 137, TimedOut: true, CodeHash: "h1"}}
+	got = CheckCarriedGreen(ev, []string{"INV-002", "INV-003", "INV-004"}, "h1", "r-1")
+	if !strings.Contains(got, "INV-002, INV-004 timed out on the skeleton (killed while still running), so they did not pass") {
+		t.Errorf("two tests that timed out are \"they\": %q", got)
+	}
 }
 
 func TestCheckFalsifiersRed(t *testing.T) {
@@ -95,6 +104,57 @@ func TestCheckFalsifiersGreen(t *testing.T) {
 	ev.Falsifiers["INV-002"].Green = run(0, "h2")
 	if got := CheckFalsifiersGreen(ev, invs, "h2", "r-1"); got != "" {
 		t.Fatalf("all green on the current code must pass, got %q", got)
+	}
+}
+
+// A falsifier the timeout killed did not fail on the code; it never
+// finished, so the gate names the timeout instead of reading it as a test
+// that is not passing (bts #191).  It still does not count as green, also
+// when its run is on older code.
+func TestCheckFalsifiersGreen_ATimeoutIsReportedAsOne(t *testing.T) {
+	invs := []string{"INV-001", "INV-002", "INV-003"}
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-001": {Command: "t1", Green: &state.CommandRun{Command: "t1", ExitCode: 137, TimedOut: true, CodeHash: "h2"}},
+		"INV-002": {Command: "t2", Green: run(1, "h2")},
+		"INV-003": {Command: "t3", Green: &state.CommandRun{Command: "t3", ExitCode: 137, TimedOut: true, CodeHash: "h1"}},
+	}}
+	got := CheckFalsifiersGreen(ev, invs, "h2", "r-1")
+	if !strings.Contains(got, "INV-001, INV-003 timed out (killed while still running), so they did not pass") {
+		t.Errorf("a timeout must read as one: %q", got)
+	}
+	if !strings.Contains(got, "INV-002 not passing") || strings.Contains(got, "INV-001, INV-002") || strings.Contains(got, "INV-001 not passing") {
+		t.Errorf("only the falsifier that failed reads as not passing: %q", got)
+	}
+	if strings.Contains(got, "changed after INV-003") {
+		t.Errorf("a timed-out run on older code is a timeout first: %q", got)
+	}
+	if !strings.HasSuffix(got, "Run `bts falsifier check r-1`, with a larger --timeout if it needs one.") {
+		t.Errorf("the rerun must offer a larger --timeout: %q", got)
+	}
+
+	// One timed out, among the other kinds, and a retired falsifier whose
+	// last run timed out: a retired one is not checked, whatever its run.
+	ev.Falsifiers["INV-003"].Green = run(0, "h1")
+	ev.Falsifiers["INV-004"] = &state.Falsifier{Command: "t4", Green: &state.CommandRun{Command: "t4", ExitCode: 137, TimedOut: true, CodeHash: "h2"},
+		Retired: &state.Retirement{Reason: "the invariant was dropped"}}
+	got = CheckFalsifiersGreen(ev, append(invs, "INV-004"), "h2", "r-1")
+	if want := "Falsifiers are not all green on the current code: INV-002 not passing; " +
+		"INV-001 timed out (killed while still running), so it did not pass; the code changed after INV-003 last passed. " +
+		"Run `bts falsifier check r-1`, with a larger --timeout if it needs one. Retired, so not checked: INV-004."; got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	delete(ev.Falsifiers, "INV-004")
+
+	// With no timeout the message reads as before.
+	ev.Falsifiers["INV-001"].Green = run(0, "h2")
+	ev.Falsifiers["INV-003"].Green = run(0, "h2")
+	got = CheckFalsifiersGreen(ev, invs, "h2", "r-1")
+	if got != "Falsifiers are not all green on the current code: INV-002 not passing. Run `bts falsifier check r-1`." {
+		t.Errorf("without a timeout the message must not change: %q", got)
+	}
+	ev.Falsifiers["INV-002"].Green = run(0, "h2")
+	if got := CheckFalsifiersGreen(ev, invs, "h2", "r-1"); got != "" {
+		t.Errorf("all green must pass: %q", got)
 	}
 }
 
