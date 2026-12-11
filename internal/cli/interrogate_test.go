@@ -102,7 +102,7 @@ func TestInterrogateVerify_KeepsOnlyWhatFailsAgainOnAFreshCopy(t *testing.T) {
 		}
 	}
 	hash, _ := engine.CodeHash(root, id)
-	if reason := engine.CheckInterrogateClean(verified, hash, id); !strings.Contains(reason, "F-001 reproduced and not fixed") {
+	if reason := engine.CheckInterrogateClean(root, verified, hash, id); !strings.Contains(reason, "F-001 reproduced and not fixed") {
 		t.Fatalf("an open reproduced finding must hold the gate, got %q", reason)
 	}
 	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err == nil {
@@ -143,15 +143,17 @@ func TestInterrogateRecheckAndWaive(t *testing.T) {
 	}
 	hash, _ := engine.CodeHash(root, id)
 	final, _ := state.LoadInterrogateRun(root, id)
-	if reason := engine.CheckInterrogateClean(final, hash, id); reason != "" {
+	if reason := engine.CheckInterrogateClean(root, final, hash, id); reason != "" {
 		t.Fatalf("fixed and waived findings meet the gate: %s", reason)
 	}
 
-	// A later code change makes the fix's recheck stale.
+	// A later code change makes the fix's recheck stale, a comment line
+	// too: the recheck's command ran on the file as it was (bts #162's
+	// review), and the gate names the file.
 	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode+"\n# later edit\n"), 0644)
 	newHash, _ := engine.CodeHash(root, id)
-	if reason := engine.CheckInterrogateClean(final, newHash, id); !strings.Contains(reason, "the code changed after F-001 was rechecked") {
-		t.Fatalf("a recheck on older code must be stale, got %q", reason)
+	if reason := engine.CheckInterrogateClean(root, final, newHash, id); !strings.Contains(reason, "changed after F-001 was rechecked (src/relay.py)") {
+		t.Fatalf("a recheck on older code must be stale, naming the file, got %q", reason)
 	}
 
 	errs, err := engine.ValidateRecipeDir(state.RecipeDir(root, id))
@@ -166,10 +168,10 @@ func TestInterrogateRecheckAndWaive(t *testing.T) {
 }
 
 func TestCheckInterrogateClean_NoRunOrUnverified(t *testing.T) {
-	if reason := engine.CheckInterrogateClean(nil, "", "r-1"); !strings.Contains(reason, "No interrogate run") {
+	if reason := engine.CheckInterrogateClean("", nil, "", "r-1"); !strings.Contains(reason, "No interrogate run") {
 		t.Fatalf("got %q", reason)
 	}
-	if reason := engine.CheckInterrogateClean(&state.InterrogateRun{PreparedAt: "x"}, "", "r-1"); !strings.Contains(reason, "not verified") {
+	if reason := engine.CheckInterrogateClean("", &state.InterrogateRun{PreparedAt: "x"}, "", "r-1"); !strings.Contains(reason, "not verified") {
 		t.Fatalf("got %q", reason)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -27,6 +28,36 @@ func CodeHash(root, recipeID string) (string, error) {
 		return h, err
 	}
 	return state.TreeHash(root)
+}
+
+// CodeSnapshot is CodeHash with the files behind it, from one read so the
+// two cannot disagree: the hash is state.ImplHashOf(files).  files is nil
+// when the hash is over the whole tree (no task or wireframe file), or ""
+// outside git.
+func CodeSnapshot(root, recipeID string) (hash string, files map[string]string, err error) {
+	files, err = state.ImplFiles(root, codeTasks(root, recipeID))
+	if err != nil {
+		return "", nil, err
+	}
+	if len(files) > 0 {
+		return state.ImplHashOf(files), files, nil
+	}
+	h, err := state.TreeHash(root)
+	return h, nil, err
+}
+
+// FilesChangedSince names the files of recorded whose content hash under
+// root differs now, sorted: what a run recorded with recorded saw that is
+// no longer on disk.  A file listed since is not read.
+func FilesChangedSince(root string, recorded map[string]string) []string {
+	var out []string
+	for rel, h := range recorded {
+		if now, err := state.FileHashAt(root, rel); err != nil || now != h {
+			out = append(out, rel)
+		}
+	}
+	sort.Strings(out)
+	return out
 }
 
 // GeneratorCodeHash is the code fingerprint the generated check records and

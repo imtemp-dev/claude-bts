@@ -162,7 +162,7 @@ var interrogateVerifyCmd = &cobra.Command{
 		}
 		printInterrogateFindings(run)
 		hash, _ := engine.CodeHash(root, args[0])
-		if reason := engine.CheckInterrogateClean(run, hash, args[0]); reason != "" {
+		if reason := engine.CheckInterrogateClean(root, run, hash, args[0]); reason != "" {
 			fmt.Printf("[bts] %s\n", reason)
 		} else if v, ok, derr := engine.InterrogateRescope(root, args[0], run); derr == nil && ok {
 			switch {
@@ -288,6 +288,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if err != nil {
 		return nil, err
 	}
+	pinFiles := snapshotOf(root, recipeID, cr)
 	if cr.TimedOut {
 		return nil, fmt.Errorf("%s: the regression test %s on the current code after %ds, so it shows nothing yet; pin it again with a larger --timeout if it needs one",
 			f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
@@ -338,6 +339,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 		}
 		f.Status, f.Recheck = state.InterrogateFixed, cr
 		f.Pin = &state.InterrogatePin{Command: o.Command, Expect: o.Expect, Revert: m}
+		cur.KeepCodeFiles(cr.CodeHash, pinFiles)
 		return nil
 	})
 	if err != nil {
@@ -585,7 +587,8 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	var found []*state.InterrogateFinding
 	var suspects []suspectRun
 	verifyTimedOut := 0
-	var seen *seenCode // read on the first finding that passes now
+	var seen *seenCode                      // read on the first finding that passes now
+	snaps := map[string]map[string]string{} // the files behind each rerun's fingerprint
 	for i, rep := range reports {
 		adv := seats[i]
 		for _, r := range rep.Findings {
@@ -605,10 +608,11 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 				continue
 			}
 			fmt.Fprintf(sink, "\n[bts] %s (%s): %s\n", f.ID, adv.Name, f.Command)
-			cr, out, err := rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
+			cr, out, files, err := rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
 			if err != nil {
 				return nil, fmt.Errorf("%s: %w", f.ID, err)
 			}
+			snaps[cr.CodeHash] = files
 			f.Verify = cr
 			switch {
 			case cr.TimedOut:
@@ -657,6 +661,9 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 		}
 		cur.Findings = append(cur.Findings, found...)
 		cur.VerifiedAt = time.Now().UTC().Format(time.RFC3339)
+		for h, files := range snaps {
+			cur.KeepCodeFiles(h, files)
+		}
 		run = cur
 		return nil
 	})
@@ -830,7 +837,8 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	// Timed out at verify and stopped before the assertion now: dropped.
 	stoppedDrops := map[string]string{}
-	var timedOutStopped []string // timed out at verify, stopped now on changed code
+	var timedOutStopped []string            // timed out at verify, stopped now on changed code
+	snaps := map[string]map[string]string{} // the files behind each rerun's fingerprint
 	for _, f := range run.Findings {
 		if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
 			continue
@@ -846,11 +854,16 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 			if err == nil {
 				printRunLine(sink, root, f.ID, cr.ExitCode, cr.TimedOut,
 					filepath.Join(state.LocalPath(root), "recipes", recipeID, "interrogate-pin-"+f.ID+".log"))
+				snaps[cr.CodeHash] = snapshotOf(root, recipeID, cr)
 			}
 			expect = f.Pin.Expect
 		} else {
 			fmt.Fprintf(sink, "\n[bts] recheck %s: %s\n", f.ID, f.Command)
-			cr, out, err = rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
+			var files map[string]string
+			cr, out, files, err = rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
+			if err == nil {
+				snaps[cr.CodeHash] = files
+			}
 			if err == nil && !cr.Passed() && !cr.TimedOut {
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
 					suspects = append(suspects, suspectRun{id: f.ID, why: why})
@@ -873,7 +886,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		// finding keeps its status and its last recheck (bts #34).  A
 		// missing dependency in a copy is told apart by the control run.
 		if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect); why != "" && !suspect {
-			if neverRan(f) && cr.CodeHash != "" && cr.CodeHash == f.Verify.CodeHash {
+			if neverRan(f) && onCodeOf(root, run, f.Verify, cr) {
 				// Its verify rerun timed out, so this is its first run to
 				// an end, on the code verify ran: verify's rule applies,
 				// and a run that stops before its assertion drops it (bts
@@ -946,6 +959,9 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 				f.Status = state.InterrogateReproduced
 				open++
 			}
+		}
+		for h, files := range snaps {
+			cur.KeepCodeFiles(h, files)
 		}
 		run = cur
 		return nil
@@ -1082,19 +1098,48 @@ func storeReproFiles(root, recipeID string, f *state.InterrogateFinding, advCopy
 
 // rerunFinding runs a finding's command in a fresh copy of the current
 // project with its stored repro files, after the setup, and records the run
-// with the code hash of the project on disk.  It returns the run's output
-// too, for MissingDependency.
-func rerunFinding(root, recipeID string, f *state.InterrogateFinding, setup string, timeoutSec int, sink io.Writer) (*state.CommandRun, []byte, error) {
+// with the code fingerprint of the project the copy was taken from.  It
+// returns the run's output too, for MissingDependency, and the files behind
+// the fingerprint (engine.CodeSnapshot) for the run's record.  The
+// fingerprint is read before the copy: read after the run, it named code
+// the command never ran on when the project changed meanwhile, and a fix
+// taken back during a recheck read as fixed (bts #162's review).
+func rerunFinding(root, recipeID string, f *state.InterrogateFinding, setup string, timeoutSec int, sink io.Writer) (*state.CommandRun, []byte, map[string]string, error) {
+	hash, files, _ := engine.CodeSnapshot(root, recipeID)
 	sr, logPath, err := rerunInCopy(root, recipeID, f, setup, timeoutSec, nil, "interrogate-"+f.ID+".log")
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	printRunLine(sink, root, f.ID, sr.ExitCode, sr.TimedOut, logPath)
-	hash, _ := engine.CodeHash(root, recipeID)
 	return &state.CommandRun{
 		Command: f.Command, ExitCode: sr.ExitCode, TimedOut: sr.TimedOut,
 		CodeHash: hash, Setup: setup, RunAt: time.Now().UTC().Format(time.RFC3339),
-	}, sr.Output, nil
+	}, sr.Output, files, nil
+}
+
+// snapshotOf is the files behind cr's fingerprint, read now, for a run made
+// in the project itself: nil when the code changed while it ran or since,
+// so the fingerprint rule judges it.
+func snapshotOf(root, recipeID string, cr *state.CommandRun) map[string]string {
+	if cr == nil || cr.CodeHashAtStart != "" {
+		return nil
+	}
+	h, files, err := engine.CodeSnapshot(root, recipeID)
+	if err != nil || h != cr.CodeHash {
+		return nil
+	}
+	return files
+}
+
+// onCodeOf says whether rc ran on the code base ran on: the same
+// fingerprint, or the files base recorded unchanged since, which a task
+// list that names one more file leaves alone (bts #162).
+func onCodeOf(root string, run *state.InterrogateRun, base, rc *state.CommandRun) bool {
+	if rc == nil || base == nil || rc.CodeHash == "" || base.CodeHash == "" {
+		return false
+	}
+	stale, _ := engine.RecheckStale(root, run, base, rc.CodeHash)
+	return !stale
 }
 
 // rerunInCopy runs a finding's command in a fresh copy of the current
@@ -1210,7 +1255,7 @@ func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pi
 		expect = f.Pin.Expect
 	} else {
 		fmt.Fprintf(sink, "[bts] %s is fixed: its command must no longer run to be pinned: %s\n", f.ID, f.Command)
-		cr, out, err = rerunFinding(root, recipeID, f, copySetup(root, recipeID, o.Setup), o.TimeoutSec, sink)
+		cr, out, _, err = rerunFinding(root, recipeID, f, copySetup(root, recipeID, o.Setup), o.TimeoutSec, sink)
 	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", f.ID, err)

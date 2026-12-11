@@ -3,6 +3,7 @@ package engine
 import (
 	"fmt"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -189,11 +190,41 @@ func IsTestPath(p string) bool {
 	return false
 }
 
-// CheckInterrogateClean is gate interrogate_clean: an interrogate run was
-// prepared and verified, and every finding that failed again on a fresh
-// copy is fixed on the current code or waived with a reason. It returns
-// "" when the gate is met.
-func CheckInterrogateClean(run *state.InterrogateRun, currentHash, recipeID string) string {
+// RecheckStale says whether a recorded run of a finding's command no
+// longer describes the code, and which of the files it covered changed.
+// With no fingerprint now (outside git, no task file) nothing is stale;
+// with none recorded, or another fingerprint than now, it is, unless the
+// run recorded the files behind its fingerprint (run.CodeFiles) and root
+// is given: then only a change to one of those files makes it stale.
+func RecheckStale(root string, run *state.InterrogateRun, rc *state.CommandRun, currentHash string) (bool, []string) {
+	switch {
+	case currentHash == "":
+		return false, nil
+	case rc == nil:
+		return true, nil
+	case rc.CodeHash == currentHash:
+		return false, nil
+	}
+	files := run.CodeFiles[rc.CodeHash]
+	if root == "" || len(files) == 0 {
+		return true, nil
+	}
+	changed := FilesChangedSince(root, files)
+	return len(changed) > 0, changed
+}
+
+// CheckInterrogateClean is gate interrogate_clean on the project at root:
+// an interrogate run was prepared and verified, and every finding that
+// failed again on a fresh copy is fixed on the current code or waived with
+// a reason. It returns "" when the gate is met.
+//
+// A fixed finding's recheck whose run recorded the files behind its
+// fingerprint (state.InterrogateRun.CodeFiles) is stale only when one of
+// those files changed, and the message names them: a task list that names
+// one more file moves the fingerprint, and read alone it said "the code
+// changed" with nothing changed (bts #162).  A recheck with no such
+// record, or root "" (no project to read), keeps the fingerprint rule.
+func CheckInterrogateClean(root string, run *state.InterrogateRun, currentHash, recipeID string) string {
 	if run == nil {
 		return fmt.Sprintf("No interrogate run. Adversaries must try to break the change before it is done: "+
 			"run /bts-interrogate %s (bts interrogate prepare, the adversaries, then bts interrogate verify).", recipeID)
@@ -202,22 +233,41 @@ func CheckInterrogateClean(run *state.InterrogateRun, currentHash, recipeID stri
 		return fmt.Sprintf("The interrogate run was prepared but not verified. Run `bts interrogate verify %s` once every adversary has written its report.", recipeID)
 	}
 	var open, stale []string
+	changed := map[string]bool{}
 	for _, f := range run.Findings {
 		switch f.Status {
 		case state.InterrogateReproduced:
 			open = append(open, f.ID)
 		case state.InterrogateFixed:
-			if currentHash != "" && (f.Recheck == nil || f.Recheck.CodeHash != currentHash) {
+			if isStale, files := RecheckStale(root, run, f.Recheck, currentHash); isStale {
 				stale = append(stale, f.ID)
+				for _, c := range files {
+					changed[c] = true
+				}
 			}
 		}
+	}
+	which := ""
+	if len(changed) > 0 {
+		names := make([]string, 0, len(changed))
+		for c := range changed {
+			names = append(names, c)
+		}
+		sort.Strings(names)
+		which = " (" + strings.Join(names, ", ") + ")"
+	}
+	if len(open) == 0 && len(stale) > 0 {
+		// Nothing is open: the fixes stand until a recheck says otherwise,
+		// so the step is the recheck alone, not a fix.
+		return fmt.Sprintf("The code changed after %s was rechecked%s, so the recheck no longer describes it; nothing is open to fix. "+
+			"Run `bts interrogate verify %s --recheck`.", strings.Join(stale, ", "), which, recipeID)
 	}
 	var parts []string
 	if len(open) > 0 {
 		parts = append(parts, fmt.Sprintf("%s reproduced and not fixed", strings.Join(open, ", ")))
 	}
 	if len(stale) > 0 {
-		parts = append(parts, fmt.Sprintf("the code changed after %s was rechecked", strings.Join(stale, ", ")))
+		parts = append(parts, fmt.Sprintf("the code changed after %s was rechecked%s", strings.Join(stale, ", "), which))
 	}
 	if len(parts) == 0 {
 		return ""

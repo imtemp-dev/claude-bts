@@ -40,6 +40,42 @@ type InterrogateRun struct {
 	// reworked after it was never attacked again). Nil on a run written
 	// before the field existed, which never asks for a rescope.
 	Seen *CodeSeen `json:"seen,omitempty"`
+	// CodeFiles is, for each code fingerprint a finding's verify or
+	// recheck run recorded, the files behind it with their content hashes
+	// (ImplFiles), so interrogate_clean judges a recheck by the files it
+	// covered: a file the task list names later moves the fingerprint but
+	// was never part of what the recheck ran on (bts #162).  None for a
+	// fingerprint over the whole tree, which keeps the fingerprint rule,
+	// and none on a run written before the field existed.
+	CodeFiles map[string]map[string]string `json:"code_files,omitempty"`
+}
+
+// KeepCodeFiles records files as what fingerprint hash covered, and drops
+// the files of every fingerprint no finding's verify or recheck names any
+// more, so the record holds one entry per fingerprint in use.
+func (r *InterrogateRun) KeepCodeFiles(hash string, files map[string]string) {
+	if hash != "" && len(files) > 0 {
+		if r.CodeFiles == nil {
+			r.CodeFiles = map[string]map[string]string{}
+		}
+		r.CodeFiles[hash] = files
+	}
+	named := map[string]bool{hash: true}
+	for _, f := range r.Findings {
+		for _, cr := range []*CommandRun{f.Verify, f.Recheck} {
+			if cr != nil {
+				named[cr.CodeHash] = true
+			}
+		}
+	}
+	for h := range r.CodeFiles {
+		if !named[h] {
+			delete(r.CodeFiles, h)
+		}
+	}
+	if len(r.CodeFiles) == 0 {
+		r.CodeFiles = nil
+	}
 }
 
 // CurrentRound is the round the run's latest seats belong to.

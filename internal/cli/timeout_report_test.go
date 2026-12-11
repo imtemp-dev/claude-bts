@@ -184,7 +184,7 @@ func TestInterrogateVerify_ATimeoutKeepsTheFindingOpen(t *testing.T) {
 		t.Error("the changelog must name the timed-out finding")
 	}
 	hash, _ := engine.CodeHash(root, id)
-	if r := engine.CheckInterrogateClean(v, hash, id); r == "" {
+	if r := engine.CheckInterrogateClean(root, v, hash, id); r == "" {
 		t.Fatal("interrogate_clean must stay blocked on a finding that timed out")
 	}
 
@@ -197,7 +197,7 @@ func TestInterrogateVerify_ATimeoutKeepsTheFindingOpen(t *testing.T) {
 	if f := rc.Findings[0]; f.Status != state.InterrogateFixed {
 		t.Fatalf("a finding that timed out and then passes is fixed: %+v", f)
 	}
-	if r := engine.CheckInterrogateClean(rc, hash, id); r != "" {
+	if r := engine.CheckInterrogateClean(root, rc, hash, id); r != "" {
 		t.Fatalf("the gate is met once the finding is settled: %s", r)
 	}
 }
@@ -249,7 +249,7 @@ func TestInterrogateRecheck_AFixedHangIsFixedNotDropped(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(buggyCode), 0644)
 	hash, _ := engine.CodeHash(root, id)
 	r, _ := state.LoadInterrogateRun(root, id)
-	if reason := engine.CheckInterrogateClean(r, hash, id); reason == "" {
+	if reason := engine.CheckInterrogateClean(root, r, hash, id); reason == "" {
 		t.Fatal("with the fix undone the gate must not be met")
 	}
 }
@@ -297,7 +297,7 @@ func TestInterrogateRecheck_AStopOnChangedCodeKeepsItOpen(t *testing.T) {
 		t.Errorf("the error says why no rerun settles it and the way on: %v", err)
 	}
 	hash, _ := engine.CodeHash(root, id)
-	if r := engine.CheckInterrogateClean(rc, hash, id); r == "" {
+	if r := engine.CheckInterrogateClean(root, rc, hash, id); r == "" {
 		t.Fatal("the gate must stay blocked")
 	}
 }

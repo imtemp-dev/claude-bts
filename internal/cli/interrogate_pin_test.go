@@ -73,6 +73,9 @@ func TestInterrogatePin_ClosesAFindingFixedAnotherWay(t *testing.T) {
 		t.Fatal("a refused pin must store no patch")
 	}
 
+	// A comment after the last recheck gives the pin a fingerprint no
+	// earlier run recorded files for.
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode+"# refused by returning False\n"), 0644)
 	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: patch(revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
@@ -82,8 +85,17 @@ func TestInterrogatePin_ClosesAFindingFixedAnotherWay(t *testing.T) {
 	}
 	hash, _ := engine.CodeHash(root, id)
 	r, _ := state.LoadInterrogateRun(root, id)
-	if reason := engine.CheckInterrogateClean(r, hash, id); reason != "" {
+	if reason := engine.CheckInterrogateClean(root, r, hash, id); reason != "" {
 		t.Fatalf("a pinned finding meets the gate: %s", reason)
+	}
+	// The pin's run, made in the project itself, recorded its files too: a
+	// task list that names one more unchanged file keeps it (bts #162).
+	if err := os.WriteFile(filepath.Join(root, "src", "util.py"), []byte("def util():\n    pass\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	listTasks(t, root, id, "src/relay.py", "src/util.py")
+	if reason := interrogateGate(t, root, id); reason != "" {
+		t.Errorf("a task list that names one more unchanged file keeps the pin's recheck: %s", reason)
 	}
 
 	// The recheck reruns the pinned test, not the repro: the finding stays

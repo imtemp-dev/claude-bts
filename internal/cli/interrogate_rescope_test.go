@@ -77,7 +77,7 @@ func TestInterrogateRescope_AttacksTheChangeInANewRound(t *testing.T) {
 		t.Fatalf("the seat's copy holds the changed code: %v", err)
 	}
 	hash, _ := engine.CodeHash(root, id)
-	if reason := engine.CheckInterrogateClean(rescoped, hash, id); !strings.Contains(reason, "not verified") {
+	if reason := engine.CheckInterrogateClean(root, rescoped, hash, id); !strings.Contains(reason, "not verified") {
 		t.Fatalf("the new round holds the gate until verified, got %q", reason)
 	}
 
@@ -96,7 +96,7 @@ func TestInterrogateRescope_AttacksTheChangeInANewRound(t *testing.T) {
 	if err != nil || !ok || engine.CheckInterrogateRescope(change, verified, 2, id) != (engine.RescopeVerdict{}) {
 		t.Fatalf("after the scoped round the change counts as attacked, got %+v %v %v", change, ok, err)
 	}
-	if reason := engine.CheckInterrogateClean(verified, hash, id); reason != "" {
+	if reason := engine.CheckInterrogateClean(root, verified, hash, id); reason != "" {
 		t.Fatalf("a waived and a dropped finding meet the gate: %s", reason)
 	}
 }

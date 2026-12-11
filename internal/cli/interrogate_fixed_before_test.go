@@ -67,7 +67,7 @@ func TestInterrogateVerify_AFindingFixedBeforeVerifyIsFixedNotDropped(t *testing
 		t.Fatalf("F-002 passes on both codes: still dropped, got %s", f2.Status)
 	}
 	hash, _ := engine.CodeHash(root, id)
-	if reason := engine.CheckInterrogateClean(verified, hash, id); reason != "" {
+	if reason := engine.CheckInterrogateClean(root, verified, hash, id); reason != "" {
 		t.Fatalf("a finding fixed before verify meets the gate without another run: %s", reason)
 	}
 
