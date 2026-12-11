@@ -117,8 +117,8 @@ one's.`,
 			}
 			fmt.Printf("  Blocked:      %d decision(s) awaiting you — %s\n",
 				len(open), strings.Join(keys, ", "))
-			fmt.Printf("                (answer with `bts recipe decision resolve %s <key> --answer \"...\"`; `decision list` shows the questions)\n",
-				recipe.ID)
+			fmt.Printf("                (answer with `bts recipe decision resolve %s <key>%s --answer \"...\"`; `decision list` shows the questions)\n",
+				recipe.ID, byHint(root, recipe.ID, ""))
 		}
 		fmt.Printf("  Iteration:    %d\n", recipe.Iteration)
 		if recipe.DraftVersion > 0 {
@@ -1627,7 +1627,7 @@ func checkCodeEditGo(root string, recipe *state.RecipeState, newPhase string) er
 	if status == state.DecisionResolved {
 		return nil
 	}
-	resolve := fmt.Sprintf("  bts recipe decision resolve %s %s --answer \"<the user's words>\"", recipe.ID, codeEditGoKey)
+	resolve := fmt.Sprintf("  bts recipe decision resolve %s %s%s --answer \"<the user's words>\"", recipe.ID, codeEditGoKey, byHint(root, recipe.ID, codeEditGoKey))
 	how := "Ask the user, then record the question and their answer:\n" +
 		fmt.Sprintf("  bts recipe decision hold %s --key %s --question \"Start writing product code for %s?\"\n", recipe.ID, codeEditGoKey, recipe.ID) +
 		resolve

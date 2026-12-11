@@ -11,7 +11,7 @@ multica repo checkout <repository URL> --ref <base branch>     # from the issue 
 bts init --multica                                             # bts inside the worktree, linked to this directory
 cd <repository directory>
 bts recipe create --feature <feature> --item <item>            # claims the item; prints the recipe id
-bts feature context <feature> <item>                           # the confirmed intent, contracts and earlier items' results
+bts feature context <feature> <item>                           # the confirmed intent, contracts, this item's notes and issue, and earlier items' results
 ```
 
 If `recipe create` refuses, report its message in one comment, set the issue to `blocked`, mention the manager, and stop.  If this run resumes earlier work (`bts recipe status` shows the recipe), skip the steps already done.
@@ -51,7 +51,7 @@ The recipe asks for three confirmations that normally come from the user.
 Run the recipe's own skill: `/bts-recipe-build`, `/bts-recipe-blueprint`, `/bts-recipe-fix` or `/bts-recipe-debug`, by the item's type.  The recipe already exists, so the skill resumes it from `bts recipe status`.  Follow it, with these differences:
 
 - Where the recipe's skill says to end your turn with a completion marker (`<bts>DONE</bts>`, `<bts>IMPLEMENT DONE</bts>`, `<bts>FIX DONE</bts>`), run `bts recipe finish <recipe>` instead.  It runs the gate the Stop hook would run on that marker, now, and a real stop would end this run.  If it refuses, do what its reason says and run it again; when it passes, go on (after the spec's DONE, to the implementation).
-- You cannot use AskUserQuestion.  A question only the user can answer becomes a decision (`bts recipe decision hold …`), one comment with the question and numbered options, the issue set to `blocked`, a mention of the manager, and the end of your turn.  The manager answers what the confirmed intent and contracts already answer.
+- You cannot use AskUserQuestion.  A question only the user can answer becomes a decision (`bts recipe decision hold …`), one comment with the question and numbered options, the issue set to `blocked`, a mention of the manager, and the end of your turn.  The manager answers what the confirmed intent and contracts already answer, as "Decided within confirmation N: …"; record its words with `bts recipe decision resolve <recipe> <key> --by manager --answer "<the manager's words>"`.  The user's answer, written by the user or relayed as "The user's answer: …", is recorded with `--by user`.  An answer with neither: ask the manager whose it is, and record nothing until it says.
 - Discovery and scoping take the item from the context document; do not re-ask what the feature settled.
 - An express item's recipe is express from the start (`bts recipe status` shows `Mode: express`); follow the build skill's Express mode section.  A mode question bts holds (`express-mode`, `full-mode`) goes to the manager like any other.
 - Run everything in the foreground: no background task, no background subagent (`run_in_background: true`), no sleep loop; whatever runs in the background is lost when this run ends.  The subagents the recipe's skills spawn (the interrogate adversaries, the reviewers) are spawned in the foreground, with `run_in_background: false`, and you wait for each.

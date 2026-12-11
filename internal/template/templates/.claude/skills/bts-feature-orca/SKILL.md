@@ -56,8 +56,12 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    workers or one that ran `bts feature attach`.
 2. `bts feature status <feature>`: the feature is confirmed.  If it has no
    confirmed plan, settle it with the user first: `bts feature create`,
-   `bts feature item add`, `intent.md` and `contracts.md` written.  An item
-   that builds on another feature's item names it as
+   `bts feature item add`, `intent.md` and `contracts.md` written.  An
+   item's `--notes "<plan>"` is its own plan, which its worker reads and
+   the user's confirmation covers (a later change waits for the next one):
+   show each item's notes with the plan.  Its `--issue <n>` is the GitHub
+   issue its pull request closes, and needs no confirmation.
+   An item that builds on another feature's item names it as
    `--depends-on <feature>/<item>` (for example `f-002/i3`): dispatch holds
    it until that item has merged into the base branch, reading its pull
    request itself, so never dispatch the other feature from this session.
@@ -132,8 +136,11 @@ shows.
   `Spec confirmed ...`): the worker records those words.  Otherwise put the
   point to the user here, and reply with their decision in their words.
 - **Any other question.**  Answer it only when the confirmed intent and
-  contracts answer it, citing them.  Otherwise ask the user here and reply
-  with their words.
+  contracts answer it: reply `Decided within confirmation <n>: <the
+  answer, citing them>`, which the worker records as yours.  Otherwise ask
+  the user here and reply `The user's answer: <their words>`, which it
+  records as theirs.  The worker asks again on an answer with neither
+  mark.
 - **Asking the user.**  When you end or pause your turn to ask the user,
   Orca tells the worker you stopped without answering.  That is expected:
   its brief has it wait on a confirmation or a decision, without reporting.

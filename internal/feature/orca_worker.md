@@ -24,7 +24,7 @@ MSG
 
 ```bash
 bts recipe create --feature {{.Feature}} --item {{.Item}}      # claims the item; prints the recipe id
-bts feature context {{.Feature}} {{.Item}}                     # the confirmed intent, contracts and earlier items' results
+bts feature context {{.Feature}} {{.Item}}                     # the confirmed intent, contracts, this item's notes and issue, and earlier items' results
 ```
 
 - If `.claude/skills/bts-recipe-build/SKILL.md` is missing in this worktree, the repository keeps bts out of git: run `bts init --exclude` first.
@@ -44,7 +44,7 @@ The recipe asks for three confirmations that normally come from the user.
 
 The coordinator's answer comes from `run:<id>` as `Re: Question`.  Orca sends a notice under the same subject when the coordinator ends or pauses its turn before replying, which it does to ask the user: its text says your coordinator stopped without answering, or that no one coordinates the Run, and to decide it yourself.  That notice is not the answer, and the answer still comes after it.
 
-- Never decide a confirmation or a decision on that notice: a scope or spec is confirmed in the coordinator's words, and a decision in the user's.  End your turn; Orca wakes you when the answer arrives.
+- Never decide a confirmation or a decision on that notice: a scope or spec is confirmed in the coordinator's words, and a decision in the user's or, marked "Decided within confirmation N: ...", the coordinator's.  End your turn; Orca wakes you when the answer arrives.
 - Never report `worker_done` while a confirmation or a decision waits on its answer: a worker that has reported does not get it.
 - Any other question you decide yourself only where the recipe leaves it to you, and say what you chose in your report.
 
@@ -54,7 +54,7 @@ Run the recipe's own skill, `/bts-recipe-{{.Type}}`{{if .Express}} (the recipe i
 
 - Where the skill says to end your turn with a completion marker (`<bts>DONE</bts>`, `<bts>IMPLEMENT DONE</bts>`, `<bts>FIX DONE</bts>`), run `bts recipe finish <recipe>` instead: it runs the same gate without ending your turn.  If it refuses, do what its reason says and run it again; when it passes, go on.
 - The recipe's own subagents are part of this task: architect runners, verify and audit forks, interrogate adversaries, reviewers.  Spawn them as the skill says, in the foreground, without asking for leave.
-- A question only the user can answer becomes a decision (`bts recipe decision hold ...`); ask the coordinator with its key and options, end your turn, and record the answer with `bts recipe decision resolve ...`.
+- A question only the user can answer becomes a decision (`bts recipe decision hold ...`); ask the coordinator with its key and options and end your turn.  Record the answer, written to `$f` as § Messages shows, by whose it is: one that reads "Decided within confirmation N: ..." is the coordinator's, `bts recipe decision resolve <recipe> <key> --by manager --answer "$(cat "$f")"`; one that reads "The user's answer: ..." is the user's words, `--by user`.  An answer with neither mark: ask the coordinator whose it is, and record nothing until it says.
 - Commit the item's work on this worktree's branch as the recipe goes.  Never `git push` and never `gh pr`: the item's only push and pull request go through `bts feature pr`.
 
 ## Finish
