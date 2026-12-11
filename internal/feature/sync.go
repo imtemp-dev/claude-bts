@@ -133,14 +133,18 @@ func frozen(old *Manifest, r *state.RecipeState) bool {
 	return old != nil && old.Outcome != "" && old.Phase == r.Phase
 }
 
-// Superseded says why a feature-bound recipe taken up again after it was
-// cancelled can no longer report to its attempt: the cancel made the item
-// claimable, and a later attempt has claimed it since.  Its sync would
-// reopen the cancelled attempt beside the later one, two attempts at work
-// on one item (bts #218).  "" when the recipe is not bound to a feature,
-// is still cancelled, its attempt was not cancelled, or no later attempt
-// claimed the item.  A caller that moves a recipe out of cancelled can
-// refuse the move with it, up front.
+// Superseded says why a feature-bound recipe whose attempt ended
+// (cancelled, or done) can no longer report to it: the item's attempts
+// went on without it.  A cancel makes the item claimable and a done
+// attempt can be followed by a fix-forward, so a later attempt may hold
+// the item; reopening the ended one beside it puts two attempts at work on
+// one item, in two worktrees (bts #218).  Derive and a claim read only the
+// newest attempt, so even a later attempt that ended (released, cancelled)
+// leaves the old one out.  "" when the recipe is not bound to a feature,
+// its attempt has not ended, or no later attempt is in the store.  It
+// does not read the recipe's phase, so a caller that moves a recipe out
+// of cancelled or complete can refuse the move with it up front, before
+// the move is saved.
 func Superseded(root, recipeID string) string {
 	r, err := state.LoadRecipeState(root, recipeID)
 	if err != nil || r == nil || r.Feature == "" || r.FeatureDir == "" {
@@ -157,28 +161,42 @@ func Superseded(root, recipeID string) string {
 	return supersededText(ad, &m, r)
 }
 
+// SupersededError is Sync's refusal to reopen an ended attempt that later
+// attempts followed (Superseded).  A retry cannot clear it: the recipe
+// has to be cancelled, or its work carried into the item's newest attempt.
+type SupersededError struct{ Text string }
+
+func (e *SupersededError) Error() string { return e.Text }
+
 // supersededText is Superseded for the attempt at ad with its snapshot's
 // manifest old.
 func supersededText(ad string, old *Manifest, r *state.RecipeState) string {
-	if old == nil || old.Outcome != "cancelled" || r.Phase == "cancelled" {
+	if old == nil || old.Outcome == "" {
 		return ""
 	}
-	later := laterAttempt(ad, r.FeatureAttempt)
-	if later == 0 {
+	newest := newestLaterAttempt(ad, r.FeatureAttempt)
+	if newest == 0 {
 		return ""
 	}
-	return fmt.Sprintf("attempt a%d of item %s was cancelled, and a%d has claimed the item since, so this recipe's work no longer reaches the feature: cancel it again (bts recipe cancel %s), or carry its work into a%d's recipe",
-		r.FeatureAttempt, r.FeatureItem, later, r.ID, later)
+	ended := "was cancelled"
+	if old.Outcome == "done" {
+		ended = "finished"
+	}
+	return fmt.Sprintf("attempt a%d of item %s %s, and the item's attempts went on without it (the newest is a%d), so this recipe's work no longer reaches the feature: cancel it (bts recipe log %s --phase cancelled), and carry its work into the attempt that holds the item, or into a new claim when none does",
+		r.FeatureAttempt, r.FeatureItem, ended, newest, r.ID)
 }
 
-// laterAttempt is the first attempt of the same item after attempt n,
-// whose directory is ad, that claimed the item, or 0 when none did.
-func laterAttempt(ad string, n int) int {
-	entries, err := os.ReadDir(filepath.Dir(ad))
+// newestLaterAttempt is the newest attempt of the same item after attempt
+// n, whose directory is ad: one that claimed the item, or is being
+// claimed right now (no claim.json yet, made within claimGrace, which
+// Attempts counts as holding the item).  0 when there is none.
+func newestLaterAttempt(ad string, n int) int {
+	items := filepath.Dir(ad)
+	entries, err := os.ReadDir(items)
 	if err != nil {
 		return 0
 	}
-	first := 0
+	newest := 0
 	for _, e := range entries {
 		var k int
 		if !e.IsDir() || len(e.Name()) < 2 || e.Name()[0] != 'a' {
@@ -187,14 +205,17 @@ func laterAttempt(ad string, n int) int {
 		if _, err := fmt.Sscanf(e.Name(), "a%d", &k); err != nil || k <= n || fmt.Sprintf("a%d", k) != e.Name() {
 			continue
 		}
-		if !fileExists(filepath.Join(filepath.Dir(ad), e.Name(), ClaimFile)) {
-			continue
+		dir := filepath.Join(items, e.Name())
+		if !fileExists(filepath.Join(dir, ClaimFile)) {
+			if fi, err := os.Stat(dir); err != nil || time.Since(fi.ModTime()) >= claimGrace {
+				continue
+			}
 		}
-		if first == 0 || k < first {
-			first = k
+		if k > newest {
+			newest = k
 		}
 	}
-	return first
+	return newest
 }
 
 // staleAge is how old a .staging-* or .prev-* directory must be before a
@@ -264,7 +285,7 @@ func Sync(root, recipeID string) error {
 		return nil
 	}
 	if why := supersededText(ad, old, r); why != "" {
-		return errors.New(why)
+		return &SupersededError{Text: why}
 	}
 
 	stage := filepath.Join(ad, fmt.Sprintf(".staging-%d-%d", os.Getpid(), time.Now().UnixNano()))
@@ -374,25 +395,37 @@ func Behind(root string, r *state.RecipeState) bool {
 }
 
 // SyncPending syncs every feature-bound recipe in the worktree whose
-// snapshot is behind.  It returns the recipes it synced and the first error.
+// snapshot is behind.  It returns the recipes it synced and the first
+// error, preferring one a retry can clear over a recipe's refusal to
+// reopen its ended attempt (SupersededError), which would otherwise hide
+// it on every run.
 func SyncPending(root string) ([]string, error) {
 	recipes, err := state.ListRecipes(root)
 	if err != nil {
 		return nil, err
 	}
 	var synced []string
-	var first error
+	var first, superseded error
 	for _, r := range recipes {
 		if !Behind(root, r) {
 			continue
 		}
 		if err := Sync(root, r.ID); err != nil {
-			if first == nil {
+			var se *SupersededError
+			switch {
+			case errors.As(err, &se):
+				if superseded == nil {
+					superseded = fmt.Errorf("%s: %w", r.ID, err)
+				}
+			case first == nil:
 				first = fmt.Errorf("%s: %w", r.ID, err)
 			}
 			continue
 		}
 		synced = append(synced, r.ID)
+	}
+	if first == nil {
+		first = superseded
 	}
 	return synced, first
 }
@@ -405,6 +438,11 @@ func OnPhaseChange(root, recipeID, from, to string) {
 		return
 	}
 	if err := Sync(root, recipeID); err != nil {
+		var se *SupersededError
+		if errors.As(err, &se) {
+			fmt.Fprintf(os.Stderr, "[bts] warning: feature store not updated for %s (%s → %s): %v\n", recipeID, from, to, err)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "[bts] warning: feature store not updated for %s (%s → %s): %v; the next turn end or session start retries it, or run bts feature harvest\n", recipeID, from, to, err)
 	}
 }

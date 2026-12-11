@@ -229,6 +229,17 @@ func loadPRContext(root, featureID, item string) (*prContext, error) {
 	if err := state.ReadJSON(filepath.Join(ad, ClaimFile), &c); err != nil {
 		return nil, err
 	}
+	// An ended attempt taken up again after later attempts followed it
+	// opens and restacks nothing: its sync is refused, and its pull request
+	// would stand in for the item's (bts #218).  A done attempt still in
+	// the phase it finished in is the record its fix-forward builds on.
+	var m Manifest
+	if snap := currentSnapshot(ad); snap != "" && state.ReadJSON(filepath.Join(snap, ManifestFile), &m) == nil &&
+		(m.Outcome == "cancelled" || m.Phase != r.Phase) {
+		if why := supersededText(ad, &m, r); why != "" {
+			return nil, errors.New(why)
+		}
+	}
 	pc := &prContext{root: root, r: r, dir: dir, f: f, ad: ad, claim: &c}
 	if snap, err := ReadConfirmed(dir, f); err == nil && snap != nil {
 		for _, p := range snap.Plan {

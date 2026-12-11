@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"strings"
 	"testing"
 
@@ -26,41 +27,98 @@ func movePhase(t *testing.T, root, id, to string) {
 	}
 }
 
+// revivalFixture: item i1's a1 in worktree wa, cancelled, and a2 claimed
+// in worktree wb.
+func revivalFixture(t *testing.T) (fid, item, wa, a1, wb, a2 string) {
+	t.Helper()
+	_, main, fid, _, items, _ := prSetup(t)
+	wa = worktree(t, main, "agent/bts-worker/aaa", "master")
+	a1, err := createFeatureRecipe(wa, fid, items[0], "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	movePhase(t, wa, a1, "cancelled")
+	wb = worktree(t, main, "agent/bts-worker/bbb", "master")
+	a2, err = createFeatureRecipe(wb, fid, items[0], "", "")
+	if err != nil {
+		t.Fatalf("the cancel made the item claimable: %v", err)
+	}
+	return fid, items[0], wa, a1, wb, a2
+}
+
 // bts #218 item 4: a feature-bound recipe cancelled (its item claimable
 // again), a second attempt claimed the item, and the first recipe was then
 // taken up again.  Its sync reopened the cancelled attempt, so the item had
 // two attempts at work, in two worktrees.  The cancelled attempt now stays
-// cancelled, and the sync says why and what to do.
+// cancelled, the sync says why and what to do, and Superseded says it
+// before the move, for a caller that refuses it up front.
 func TestFeature_ARevivedAttemptAfterALaterClaimStaysCancelled(t *testing.T) {
+	fid, item, wa, a1, _, _ := revivalFixture(t)
+	if why := feature.Superseded(wa, a1); !strings.Contains(why, "the newest is a2") {
+		t.Fatalf("Superseded must answer before the move, got %q", why)
+	}
+
+	movePhase(t, wa, a1, "implement") // taken up again
+	err := feature.Sync(wa, a1)
+	var se *feature.SupersededError
+	if !errors.As(err, &se) || !strings.Contains(err.Error(), "bts recipe log "+a1+" --phase cancelled") {
+		t.Fatalf("the sync must refuse to reopen a1 and say what to do, got %v", err)
+	}
+	is := itemState(t, fid, item)
+	if is.State != feature.StateActive || is.Latest == nil || is.Latest.N != 2 {
+		t.Fatalf("a2 holds the item, got %s, latest %+v", is.State, is.Latest)
+	}
+	dir, _ := feature.Find(fid)
+	f, _ := feature.Load(dir)
+	atts := feature.Attempts(dir, f.Item(item))
+	if len(atts) != 2 || atts[0].Manifest == nil || atts[0].Manifest.Outcome != "cancelled" {
+		t.Fatalf("a1 stays cancelled in the store, got %+v", atts[0].Manifest)
+	}
+}
+
+// The revived a1, completed, cannot open the item's pull request: it would
+// stand in for the item's.
+func TestFeature_ARevivedAttemptOpensNoPullRequest(t *testing.T) {
+	_, item, wa, a1, _, _ := revivalFixture(t)
+	movePhase(t, wa, a1, "implement")
+	commitFile(t, wa, "late.txt", "late\n")
+	complete(t, wa, a1)
+	if _, _, err := feature.OpenDraftPR(wa, mustFeature(t, wa, a1), item); err == nil || !strings.Contains(err.Error(), "the newest is a2") {
+		t.Fatalf("feature pr from the superseded a1 must be refused, got %v", err)
+	}
+}
+
+// A later attempt that ended (released, cancelled) still leaves the
+// revived one out: Derive and a claim read only the newest attempt, so a1
+// reopened under it would not hold the item and a third could claim it.
+func TestFeature_ARevivedAttemptUnderAnEndedLaterOneStaysCancelled(t *testing.T) {
+	_, _, wa, a1, wb, a2 := revivalFixture(t)
+	movePhase(t, wb, a2, "cancelled")
+	movePhase(t, wa, a1, "implement")
+	if err := feature.Sync(wa, a1); err == nil || !strings.Contains(err.Error(), "or into a new claim when none does") {
+		t.Fatalf("the sync must refuse, got %v", err)
+	}
+}
+
+// A done attempt that a fix-forward followed is not reopened either.
+func TestFeature_ADoneAttemptMovedBackAfterAFixForwardStaysDone(t *testing.T) {
 	_, main, fid, _, items, _ := prSetup(t)
 	wa := worktree(t, main, "agent/bts-worker/aaa", "master")
 	a1, err := createFeatureRecipe(wa, fid, items[0], "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	movePhase(t, wa, a1, "cancelled")
+	complete(t, wa, a1)
 	wb := worktree(t, main, "agent/bts-worker/bbb", "master")
-	if _, err := createFeatureRecipe(wb, fid, items[0], "", ""); err != nil {
-		t.Fatalf("the cancel made the item claimable: %v", err)
+	if _, err := createFeatureRecipe(wb, fid, items[0], "fix", ""); err != nil {
+		t.Fatalf("a fix-forward claims a done item: %v", err)
 	}
-
-	movePhase(t, wa, a1, "implement") // taken up again
-	err = feature.Sync(wa, a1)
-	if err == nil || !strings.Contains(err.Error(), "a2") || !strings.Contains(err.Error(), "bts recipe cancel "+a1) {
-		t.Fatalf("the sync must refuse to reopen a1 and say what to do, got %v", err)
+	movePhase(t, wa, a1, "implement")
+	if err := feature.Sync(wa, a1); err == nil || !strings.Contains(err.Error(), "finished") {
+		t.Fatalf("the sync must refuse to reopen the done a1, got %v", err)
 	}
-	if why := feature.Superseded(wa, a1); why == "" {
-		t.Errorf("Superseded must say a1 was superseded, for a caller that refuses the move up front")
-	}
-	is := itemState(t, fid, items[0])
-	if is.State != feature.StateActive || is.Latest == nil || is.Latest.N != 2 {
-		t.Fatalf("a2 holds the item, got %s, latest %+v", is.State, is.Latest)
-	}
-	dir, _ := feature.Find(fid)
-	f, _ := feature.Load(dir)
-	atts := feature.Attempts(dir, f.Item(items[0]))
-	if len(atts) != 2 || atts[0].Manifest == nil || atts[0].Manifest.Outcome != "cancelled" {
-		t.Fatalf("a1 stays cancelled in the store, got %+v", atts[0].Manifest)
+	if is := itemState(t, fid, items[0]); is.State != feature.StateDone || is.DoneAttempt == nil || is.DoneAttempt.N != 1 {
+		t.Fatalf("a1 stays the done attempt, got %s, done %+v", is.State, is.DoneAttempt)
 	}
 }
 
@@ -74,14 +132,24 @@ func TestFeature_ARevivedAttemptWithNoLaterClaimReopens(t *testing.T) {
 		t.Fatal(err)
 	}
 	movePhase(t, wa, a1, "cancelled")
+	if why := feature.Superseded(wa, a1); why != "" {
+		t.Errorf("nothing superseded a1, got %q", why)
+	}
 	movePhase(t, wa, a1, "implement")
 	if err := feature.Sync(wa, a1); err != nil {
 		t.Fatal(err)
 	}
-	if why := feature.Superseded(wa, a1); why != "" {
-		t.Errorf("nothing superseded a1, got %q", why)
-	}
 	if is := itemState(t, fid, items[0]); is.State != feature.StateActive || is.Latest == nil || is.Latest.N != 1 {
 		t.Fatalf("a1 holds the item again, got %s, latest %+v", is.State, is.Latest)
 	}
+}
+
+// mustFeature is the feature id recipe id is bound to.
+func mustFeature(t *testing.T, root, id string) string {
+	t.Helper()
+	r, err := state.LoadRecipeState(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r.Feature
 }
