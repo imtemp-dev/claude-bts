@@ -341,3 +341,43 @@ func TestWaiting_IsSeenForAMinute(t *testing.T) {
 		t.Error("a cleared wait is still seen")
 	}
 }
+
+// A round the user sent from a local page that no session has taken is
+// listed with its kind and when it was sent, so `bts review status` can
+// show it (bts #208).  A round already imported is not listed again, even
+// when a crash left the page's copy marked submitted.
+func TestPendingRounds_ListsWhatNoSessionTook(t *testing.T) {
+	_, sub := localPage(t)
+	_ = PutDoc(sub, "notes", "n-1", map[string]interface{}{"label": "Purpose", "text": "CONFIRM", "kind": "confirm", "status": "submitted", "round": 1})
+	_ = PutDoc(sub, "rounds", "r-1", map[string]interface{}{"round": 1, "ids": []string{"n-1"}, "count": 1, "status": "submitted", "kind": "confirm", "submitted": "2026-12-10T23:15:37Z"})
+	_ = PutDoc(sub, "rounds", "r-2", map[string]interface{}{"round": 2, "status": "picked", "kind": "review"})
+	got, err := PendingRounds(sub)
+	if err != nil || len(got) != 1 {
+		t.Fatalf("pending rounds %+v, %v", got, err)
+	}
+	if p := got[0]; p.Round != 1 || p.Kind != "confirm" || p.Submitted != "2026-12-10T23:15:37Z" || p.Count != 1 {
+		t.Errorf("pending round %+v", p)
+	}
+	if _, err := Import(sub, "", 1); err != nil {
+		t.Fatal(err)
+	}
+	// The crash between recording the round and marking it picked.
+	_ = MergeDoc(sub, "rounds", "r-1", map[string]interface{}{"status": "submitted"})
+	if got, _ := SubmittedRounds(sub); len(got) != 1 {
+		t.Fatalf("the page still holds round 1 as submitted: %v", got)
+	}
+	if got, _ := PendingRounds(sub); len(got) != 0 {
+		t.Errorf("a round already imported is not pending: %+v", got)
+	}
+
+	// A page started afresh (a review moved from claude.ai) numbers its
+	// rounds from 1 again: a round 1 sent there is not the one recorded.
+	_ = PutDoc(sub, "rounds", "r-1", map[string]interface{}{"round": 1, "count": 2, "status": "submitted", "submitted": "2026-12-11T08:00:00Z"})
+	got, _ = PendingRounds(sub)
+	if len(got) != 1 || got[0].Submitted != "2026-12-11T08:00:00Z" {
+		t.Fatalf("a new round 1 is pending though an older round 1 is recorded: %+v", got)
+	}
+	if got[0].Kind != KindReview {
+		t.Errorf("a round with no kind is a review round, as Import reads it: %q", got[0].Kind)
+	}
+}

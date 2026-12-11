@@ -124,7 +124,9 @@ differences:
   `run_in_background` and end the turn.  It returns when the user sends a
   round, which wakes you, or after 100 minutes with "no round yet", when you
   run it again.  The page shows whether a session is waiting; a round sent
-  while none waits is kept until one checks.
+  while none waits is kept until one checks, and the page tells the user
+  so, before and after they send.  `bts review status {id}` lists such a
+  round as not taken.
 - **Round** steps 1 and 2 are one command: `bts review import {id}` reads
   the page's data and marks the rounds it takes picked.  No ArtifactData.
 - **Round** steps 3 and 4: `bts review dispose ... --reply "<one or two
@@ -289,5 +291,6 @@ and everything above applies with these differences:
   comment thread is a receipt: resolve it, never reply in it.
 - Report what you change as what it is: the page, its data, the recipe's
   documents.
-- `bts review status {id}` shows the page, the versions, the rounds and
-  what is still open.
+- `bts review status {id}` shows the page, the versions, the rounds (a
+  local page's rounds the user sent that no session has taken among them)
+  and what is still open.

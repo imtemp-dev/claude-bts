@@ -306,6 +306,47 @@ func SubmittedRounds(sub Subject) ([]int, error) {
 	return out, nil
 }
 
+// PendingRound is a round the user sent from a local page that no session
+// has taken.
+type PendingRound struct {
+	Round     int
+	Kind      string // review, confirm or apply
+	Submitted string // when the page sent it, RFC 3339
+	Count     int    // notes or proposals in it
+}
+
+// PendingRounds lists the page's rounds the user sent that no session has
+// taken, by round number (bts #208).
+// The page's status alone decides it, as for SubmittedRounds, except that
+// a round already recorded is left out: Import records a round before it
+// marks the page's copy picked, so a crash between the two leaves it
+// submitted on the page.  A record counts only when it is of the same
+// send: a page started afresh numbers its rounds from 1 again.
+func PendingRounds(sub Subject) ([]PendingRound, error) {
+	rounds, err := ReadCollection(sub, "rounds")
+	if err != nil {
+		return nil, err
+	}
+	var out []PendingRound
+	for _, d := range rounds {
+		n := num(d, "round")
+		if str(d, "status") != "submitted" || n <= 0 {
+			continue
+		}
+		submitted := str(d, "submitted")
+		if rec, err := LoadRound(sub, n); err == nil && rec.Submitted == submitted {
+			continue
+		}
+		kind := str(d, "kind")
+		if kind == "" {
+			kind = KindReview // as Import reads it
+		}
+		out = append(out, PendingRound{Round: n, Kind: kind, Submitted: submitted, Count: num(d, "count")})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Round < out[j].Round })
+	return out, nil
+}
+
 // IsLocal says whether the subject's page is one bts serves itself.
 func IsLocal(sub Subject) bool {
 	s, err := Load(sub)
