@@ -9,12 +9,6 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
-// InterrogateRescopeFiles is how many of the files the adversaries saw
-// may change before the change counts as large (trial problem #52). A
-// fix for a reproduced finding, or a review fix, touches one or two code
-// files; a rework touches more.
-const InterrogateRescopeFiles = 2
-
 // SeeCode records the recipe's code as an interrogate round's adversaries
 // copy it: the files CodeHash covers, or the git tree when the recipe
 // names none (a fix recipe). nil outside a git repository for the latter.
@@ -64,27 +58,29 @@ type RescopeVerdict struct {
 // (trial problem #52): when the code changed beyond the rule since the
 // current round's copies were made, a scoped round must attack the change
 // before the gate passes. The rule: a code file the adversaries did not
-// see (a new one), or more than InterrogateRescopeFiles changed code
+// see (a new one), or more than interrogate.rescope_files changed code
 // files. A smaller change keeps the cheap path, the tests, falsifiers and
 // drives rerun on the current code.
 //
-// budget is interrogate.max_rescope_rounds: once the run has held that
+// interrogate.max_rescope_rounds is the budget: once the run has held that
 // many scoped rounds, a large change no longer requires another (trial
 // problem #140: every fix round touched the same three files, so each
 // forced the next and the recipe did not converge).  The tests, falsifiers
 // and drives still rerun on the current code, and the Notice says that the
-// budget, not a round, let the change through.
-func CheckInterrogateRescope(change state.CodeChange, run *state.InterrogateRun, budget int, recipeID string) RescopeVerdict {
-	if len(change.Added) == 0 && len(change.Changed) <= InterrogateRescopeFiles {
+// budget, not a round, let the change through.  s is taken as LoadSettings
+// gives it: a field of 0 or less reads as no budget and as no file allowed.
+func CheckInterrogateRescope(change state.CodeChange, run *state.InterrogateRun, s InterrogateSettings, recipeID string) RescopeVerdict {
+	limit, budget := s.RescopeFiles, s.MaxRescopeRounds
+	if len(change.Added) == 0 && len(change.Changed) <= limit {
 		return RescopeVerdict{}
 	}
 	var parts []string
 	if len(change.Added) > 0 {
 		parts = append(parts, fmt.Sprintf("new code file(s) the adversaries never saw: %s", strings.Join(change.Added, ", ")))
 	}
-	if len(change.Changed) > InterrogateRescopeFiles {
+	if len(change.Changed) > limit {
 		parts = append(parts, fmt.Sprintf("%d changed code files (more than %d): %s",
-			len(change.Changed), InterrogateRescopeFiles, strings.Join(change.Changed, ", ")))
+			len(change.Changed), limit, strings.Join(change.Changed, ", ")))
 	}
 	what := strings.Join(parts, "; ") + notCounted(change)
 	round := 1
@@ -125,11 +121,11 @@ func InterrogateRescope(root, recipeID string, run *state.InterrogateRun) (Resco
 	if err != nil || !ok {
 		return RescopeVerdict{}, ok, err
 	}
-	budget := DefaultSettings().Interrogate.MaxRescopeRounds
+	s := DefaultSettings().Interrogate
 	if st, serr := LoadSettings(root); serr == nil {
-		budget = st.Interrogate.MaxRescopeRounds
+		s = st.Interrogate
 	}
-	return CheckInterrogateRescope(change, run, budget, recipeID), true, nil
+	return CheckInterrogateRescope(change, run, s, recipeID), true, nil
 }
 
 // rescopeCounted keeps the paths that count toward a rescope.

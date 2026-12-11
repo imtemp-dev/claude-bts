@@ -178,8 +178,8 @@ either holds, counting code files only (tests and documentation files
 such as `.md` do not count):
 
 - a code file the adversaries did not see exists now (a new file), or
-- more than two of the code files they saw changed their code (a
-  deleted one counts).
+- more than `interrogate.rescope_files` (2 by default) of the code
+  files they saw changed their code (a deleted one counts).
 
 A file whose only change is to comments, docstrings or blank lines does
 not count, and neither does what a rebase or merge brought in from

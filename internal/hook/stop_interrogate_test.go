@@ -51,8 +51,9 @@ func removeFile(p string) error { return os.Remove(p) }
 
 // Trial problem #52: a clean interrogate run used to never go stale. The
 // run now records the code its adversaries copied; at IMPLEMENT DONE a
-// change past the rule (a new code file, or more than two changed code
-// files) needs a scoped round, and a small one keeps the cheap path.
+// change past the rule (a new code file, or more than
+// interrogate.rescope_files changed code files, 2 by default) needs a
+// scoped round, and a small one keeps the cheap path.
 func TestImplementDone_ALargeChangeAfterInterrogateNeedsARescope(t *testing.T) {
 	root, id := setupImplementRoot(t)
 	dir := state.RecipeDir(root, id)
@@ -135,5 +136,22 @@ func TestImplementDone_ALargeChangeAfterInterrogateNeedsARescope(t *testing.T) {
 	put("src/e.go", "new\n")
 	if out := done(); out.Decision != "block" || !strings.Contains(out.Reason, "src/e.go") {
 		t.Fatalf("a new code file must ask for a scoped interrogate, got %q %q", out.Decision, out.Reason)
+	}
+
+	// Trial problem #140: interrogate.rescope_files sets how many changed
+	// code files keep the cheap path.  At 3, the three above pass and a
+	// fourth needs a scoped round.
+	writeTasks(files)
+	if err := removeFile(filepath.Join(root, "src/e.go")); err != nil {
+		t.Fatal(err)
+	}
+	put(".bts/config/settings.yaml", "interrogate:\n  rescope_files: 3\n")
+	put("src/c.go", "v2 src/c.go\n")
+	if out := done(); out.Decision == "block" {
+		t.Fatalf("at rescope_files 3, three changed code files keep the cheap path: %s", out.Reason)
+	}
+	put("src/d.go", "v2 src/d.go\n")
+	if out := done(); out.Decision != "block" || !strings.Contains(out.Reason, "4 changed code files (more than 3)") {
+		t.Fatalf("at rescope_files 3, a fourth changed code file must ask for a scoped interrogate, got %q %q", out.Decision, out.Reason)
 	}
 }

@@ -185,6 +185,7 @@ var settingsKeysRead = map[string]bool{
 	"review.surface":                            true, // bts review page
 	"orca.launch":                               true, // bts orca continue
 	"interrogate.max_rescope_rounds":            true, // engine.InterrogateRescope
+	"interrogate.rescope_files":                 true, // engine.InterrogateRescope
 }
 
 // missingSettingsKeys returns, as "parent.key" in table order, the keys

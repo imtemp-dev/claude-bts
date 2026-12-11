@@ -101,7 +101,7 @@ func TestInterrogateDrift_CommentsDoNotCount(t *testing.T) {
 	if got := c.Hunks["reports/validate.py"]; !reflect.DeepEqual(got, []state.LineRange{{Start: 7, End: 7}}) {
 		t.Errorf("validate.py hunks = %v, want line 7", got)
 	}
-	if v := CheckInterrogateRescope(c, &state.InterrogateRun{Round: 1}, 2, "r-1"); v != (RescopeVerdict{}) {
+	if v := CheckInterrogateRescope(c, &state.InterrogateRun{Round: 1}, DefaultSettings().Interrogate, "r-1"); v != (RescopeVerdict{}) {
 		t.Errorf("one code file changed keeps the cheap path, got %+v", v)
 	}
 }
@@ -240,7 +240,8 @@ func TestInterrogateDrift_WhatCannotBeSeparatedCounts(t *testing.T) {
 // grew after it) whose only change since the round is a comment is not a
 // new code file; compared with the commit the round recorded, it is
 // comments only.  One unchanged since is no change, one whose code changed
-// is still new to the adversaries, and one that did not exist then is new.
+// is a changed file with its hunks against that commit (the adversaries'
+// copies held it, issue #140), and one that did not exist then is new.
 func TestInterrogateDrift_AFileTheRoundDidNotListIsComparedWithItsBase(t *testing.T) {
 	root := driftRepo(t)
 	driftWrite(t, root, "a.py", "def a():\n    return 1\n")
@@ -257,18 +258,29 @@ func TestInterrogateDrift_AFileTheRoundDidNotListIsComparedWithItsBase(t *testin
 	driftWrite(t, root, "code.py", "def code():\n    return 4\n")
 	driftWrite(t, root, "new.py", "def new():\n    return 5\n")
 	c := refined(t, root, seen, []string{"a.py", "eval.py", "same.py", "code.py", "new.py"})
-	if want := []string{"code.py", "new.py"}; !reflect.DeepEqual(c.Added, want) {
+	if want := []string{"new.py"}; !reflect.DeepEqual(c.Added, want) {
 		t.Errorf("added = %v, want %v", c.Added, want)
+	}
+	if want := []string{"code.py"}; !reflect.DeepEqual(c.Changed, want) {
+		t.Errorf("changed = %v, want %v", c.Changed, want)
+	}
+	if want := []state.LineRange{{Start: 2, End: 2}}; !reflect.DeepEqual(c.Hunks["code.py"], want) || len(c.Hunks) != 1 {
+		t.Errorf("hunks = %v, want code.py's against the base commit, %v", c.Hunks, want)
 	}
 	if want := []string{"eval.py"}; !reflect.DeepEqual(c.CommentOnly, want) {
 		t.Errorf("comment only = %v, want %v", c.CommentOnly, want)
 	}
-	if len(c.Changed) != 0 || len(c.Upstream) != 0 {
+	if len(c.Upstream) != 0 {
 		t.Errorf("nothing else counts, got %+v", c)
+	}
+	// One changed file the adversaries' copies held needs no scoped round
+	// at the default limit; before #140 it counted as new and forced one.
+	if v := CheckInterrogateRescope(state.CodeChange{Changed: []string{"code.py"}}, &state.InterrogateRun{Round: 1}, DefaultSettings().Interrogate, "r-1"); v != (RescopeVerdict{}) {
+		t.Errorf("a one-line fix to a file listed later needs no scoped round, got %+v", v)
 	}
 
 	c = refined(t, root, seen, []string{"a.py", "eval.py", "same.py"})
-	if v := CheckInterrogateRescope(c, &state.InterrogateRun{Round: 1}, 2, "r-1"); v != (RescopeVerdict{}) {
+	if v := CheckInterrogateRescope(c, &state.InterrogateRun{Round: 1}, DefaultSettings().Interrogate, "r-1"); v != (RescopeVerdict{}) {
 		t.Errorf("a comment-only change in a file the round did not list needs no scoped round, got %+v", v)
 	}
 }

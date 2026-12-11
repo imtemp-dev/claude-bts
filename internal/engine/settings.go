@@ -66,8 +66,16 @@ func (o OrcaSettings) LaunchPolicy() string {
 // recipe the fourth and fifth scoped rounds still reproduced 12 real
 // defects, while the rounds a comment edit or a rebase forced no longer
 // count.
+//
+// `rescope_files` is how many of the files the adversaries saw may change
+// before the change counts as large (trial problem #52): a fix for a
+// reproduced finding, or a review fix, touches one or two code files; a
+// rework touches more.  1 or more; 0 and negatives read as the default, 2
+// (issue #140).  A file count does not measure size: raising it lets that
+// many whole-file rewrites through with no round.
 type InterrogateSettings struct {
 	MaxRescopeRounds int `yaml:"max_rescope_rounds"`
+	RescopeFiles     int `yaml:"rescope_files"`
 }
 
 // ReviewSettings: `surface` is "local" (the default: a review page with
@@ -262,7 +270,7 @@ func DefaultSettings() *Settings {
 			SectionSpanSeverity: SeverityMajor,
 		},
 		Review:      ReviewSettings{Surface: ReviewSurfaceLocal},
-		Interrogate: InterrogateSettings{MaxRescopeRounds: 4},
+		Interrogate: InterrogateSettings{MaxRescopeRounds: 4, RescopeFiles: 2},
 		Orca:        OrcaSettings{Launch: OrcaLaunchAsk},
 	}
 }
@@ -318,6 +326,9 @@ func LoadSettings(root string) (*Settings, error) {
 	}
 	if s.Interrogate.MaxRescopeRounds <= 0 {
 		s.Interrogate.MaxRescopeRounds = def.Interrogate.MaxRescopeRounds
+	}
+	if s.Interrogate.RescopeFiles <= 0 {
+		s.Interrogate.RescopeFiles = def.Interrogate.RescopeFiles
 	}
 	switch strings.ToLower(strings.TrimSpace(s.Review.Surface)) {
 	case ReviewSurfaceAsk:
