@@ -235,6 +235,10 @@ func Sync(root, recipeID string) error {
 	case "cancelled":
 		m.Outcome = "cancelled"
 	}
+	// The terminal marker's via says nothing of DONE, which the recipe
+	// may have been moved past on the command line before its later
+	// marker passed through its gate (bts #218).
+	m.MovedPastDone = engine.DoneMovedPast(root, r)
 	if view, err := engine.RecipeOverrides(root, r); err == nil {
 		m.ActiveOverrides = len(view.InForce)
 		m.PassedOverrides = len(view.Passed)

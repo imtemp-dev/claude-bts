@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/multica"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
@@ -272,7 +273,7 @@ func prBody(pc *prContext, issueKey string) string {
 	} else if text := firstParagraph(filepath.Join(rdir, "fix-spec.md")); text != "" {
 		b.WriteString(text + "\n\n")
 	}
-	if checks := recordedChecks(pc.root, pc.r.ID); len(checks) > 0 {
+	if checks := recordedChecks(pc.root, pc.r); len(checks) > 0 {
 		b.WriteString("Checks bts recorded:\n\n" + strings.Join(checks, "\n") + "\n\n")
 	}
 	if cited := citedRecords(b.String(), rdir); len(cited) > 0 {
@@ -323,7 +324,8 @@ func sectionTable(path, word string) string {
 
 // recordedChecks summarises what bts recorded about the recipe's tests,
 // its interrogate run and its deviation report, one line each.
-func recordedChecks(root, recipeID string) []string {
+func recordedChecks(root string, r *state.RecipeState) []string {
+	recipeID := r.ID
 	var out []string
 	if tr, err := state.LoadTestResults(root, recipeID); err == nil && tr != nil && strings.TrimSpace(tr.Command) != "" {
 		line := fmt.Sprintf("- Tests: `%s`, %s", tr.Command, tr.Status)
@@ -362,10 +364,54 @@ func recordedChecks(root, recipeID string) []string {
 		}
 		out = append(out, line)
 	}
-	if dev, ok := deviationCounts(filepath.Join(state.RecipeDir(root, recipeID), "deviation.md")); ok {
+	devPath := filepath.Join(state.RecipeDir(root, recipeID), "deviation.md")
+	if dev, ok := deviationCounts(devPath); ok {
 		out = append(out, fmt.Sprintf("- Deviation report: %s, %d not implemented", plural(dev["Deviations"], "deviation"), dev["Not Implemented"]))
+	} else if !fileExists(devPath) {
+		if why := noDeviationReport(root, r); why != "" {
+			out = append(out, "- Deviation report: none; "+why)
+		}
 	}
 	return out
+}
+
+// syncGate is the completion gate that checks the sync step's record,
+// deviation.md.
+const syncGate = "sync_after_test"
+
+// noDeviationReport says why a recipe past the sync step's gate has no
+// deviation.md: an override stood in for the step, the recipe was moved
+// past the gate's marker on the command line, or the report is gone
+// after the gate passed.  "" when the recipe has not passed that gate, so
+// the step has not come up (bts #202).  Other people read it in the pull
+// request, so it names no override reason (the operator's words may hold
+// a local path, a mention or a closing keyword) and no local path.
+func noDeviationReport(root string, r *state.RecipeState) string {
+	if !engine.GatePassed(syncGate, r) {
+		return ""
+	}
+	label := "IMPLEMENT DONE"
+	if markers := engine.GateMarkersFor(syncGate, r.Type); len(markers) > 0 {
+		label = engine.MarkerLabel(markers[0])
+	}
+	view, err := engine.RecipeOverrides(root, r)
+	if err != nil {
+		return "the recipe's override ledger could not be read"
+	}
+	if how := view.StandsIn(syncGate); how != "" {
+		return "an override of the sync step is on the record (" + how + ")"
+	}
+	switch lastPhaseVia(root, r.ID, "complete") {
+	case state.PhaseViaCLI:
+		why := "the recipe was moved past " + label + " on the command line, without its gate, so the sync step did not run"
+		if p, ok := view.PassedUnder(syncGate); ok && p.Forced {
+			why += "; an override of the sync step had been granted before"
+		}
+		return why
+	case state.PhaseViaGate:
+		return label + " passed through its gate, but the recipe's deviation.md is gone"
+	}
+	return "how the recipe passed " + label + " was not recorded"
 }
 
 // deviationCounts reads the "- Name: N" lines of deviation.md's Summary.

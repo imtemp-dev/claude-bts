@@ -45,8 +45,9 @@ type Manifest struct {
 	Phase           string `json:"phase"`
 	Type            string `json:"type"`
 	Mode            string `json:"mode,omitempty"`
-	Outcome         string `json:"outcome,omitempty"`       // "done", "cancelled", or "" while open
-	CompletedVia    string `json:"completed_via,omitempty"` // "gate", "forced", "unknown"
+	Outcome         string `json:"outcome,omitempty"`         // "done", "cancelled", or "" while open
+	CompletedVia    string `json:"completed_via,omitempty"`   // "gate", "forced", "unknown": how the change into the terminal phase was made
+	MovedPastDone   string `json:"moved_past_done,omitempty"` // how the recipe moved past DONE without its gate (engine.DoneMovedPast); "" when DONE's gate passed it, for a type with no DONE, a cancelled recipe, a changelog that does not say, and a snapshot frozen before the field existed
 	ActiveOverrides int    `json:"active_overrides,omitempty"`
 	PassedOverrides int    `json:"passed_overrides,omitempty"` // overrides on the record of a completion marker the recipe is past: recorded by the hook, or for an older or forced completion the grants that stood then (engine.OverrideView.Passed)
 	Branch          string `json:"branch,omitempty"`
@@ -56,6 +57,17 @@ type Manifest struct {
 	ContentHash     string `json:"content_hash"`
 	SyncedAt        string `json:"synced_at"`
 	CompletedAt     string `json:"completed_at,omitempty"` // when the attempt ended; its snapshot is frozen from then
+}
+
+// doneNote says how the attempt moved past DONE without its gate, for a
+// status line, or "" when it did not, or when CompletedVia already says
+// so: a recipe whose terminal phase is finalize was forced past DONE by
+// the change CompletedVia reads (bts #218).
+func (m *Manifest) doneNote() string {
+	if m == nil || m.MovedPastDone == "" || m.CompletedVia == "forced" && m.Phase == "finalize" {
+		return ""
+	}
+	return "moved past DONE without its gate (" + m.MovedPastDone + ")"
 }
 
 // Attempt is one try at an item, as the store records it.
@@ -219,6 +231,9 @@ type AttemptRef struct {
 	PRURL        string `json:"pr_url,omitempty"`
 	PRBranch     string `json:"pr_branch,omitempty"`
 	PRBase       string `json:"pr_base,omitempty"`
+	// MovedPastDone is the manifest's: how the attempt's recipe moved
+	// past DONE without its gate.
+	MovedPastDone string `json:"moved_past_done,omitempty"`
 }
 
 func ref(a *Attempt) *AttemptRef {
@@ -231,6 +246,7 @@ func ref(a *Attempt) *AttemptRef {
 	}
 	if a.Manifest != nil {
 		r.Phase, r.Outcome, r.CompletedVia, r.HeadSHA, r.SyncedAt = a.Manifest.Phase, a.Manifest.Outcome, a.Manifest.CompletedVia, a.Manifest.HeadSHA, a.Manifest.SyncedAt
+		r.MovedPastDone = a.Manifest.MovedPastDone
 	}
 	if p := readPR(a.Dir); p != nil {
 		r.PRURL, r.PRBranch, r.PRBase = p.URL, p.Branch, p.Base
@@ -362,6 +378,11 @@ func Derive(dir string, f *Feature) (*Status, error) {
 		}
 		if is.done != nil && is.done.Manifest.CompletedVia != "gate" {
 			is.Note = strings.TrimSpace(is.Note + " completed via " + is.done.Manifest.CompletedVia)
+		}
+		if is.done != nil {
+			if n := is.done.Manifest.doneNote(); n != "" {
+				is.Note = strings.TrimSpace(is.Note + " " + n)
+			}
 		}
 		if is.Removed {
 			is.Note = strings.TrimSpace(is.Note + " removed from the plan; the removal awaits the user's confirmation")
