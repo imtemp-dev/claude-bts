@@ -573,6 +573,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	}
 	var found []*state.InterrogateFinding
 	var suspects []suspectRun
+	verifyTimedOut := 0
 	var seen *seenCode // read on the first finding that passes now
 	for i, rep := range reports {
 		adv := seats[i]
@@ -600,7 +601,11 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 			f.Verify = cr
 			switch {
 			case cr.TimedOut:
+				// Dropped with no verdict, as documented; the summary and the
+				// changelog name it (bts #224).
 				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy"
+				fmt.Fprintf(sink, "[bts]   %s %s after %ds: dropped with no verdict\n", f.ID, state.TimedOutText, runTimeout(timeoutSec))
+				verifyTimedOut++
 			case cr.ExitCode == 0:
 				f.Status, f.DropReason = state.InterrogateDropped, "passed on a fresh copy of the current code"
 				if seen == nil {
@@ -622,10 +627,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 		}
 	}
 	if len(suspects) > 0 {
-		if passed, control, ok := controlCopyRun(root, recipeID, setup, timeoutSec); !passed {
-			if !ok {
-				control = ""
-			}
+		if control := controlCopyRun(root, recipeID, setup, timeoutSec); !control.passed {
 			return nil, couldNotRunError(recipeID, setup, control, suspects, false)
 		}
 		fmt.Fprintf(sink, "\n[bts] the recipe's own tests pass in a fresh copy, so what %s found missing is the finding's own\n", suspectIDs(suspects))
@@ -652,6 +654,9 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	summary := fmt.Sprintf("verified: %d reproduced, %d dropped", reproduced, dropped)
 	if n := fixedBeforeVerify(found); n > 0 {
 		summary = fmt.Sprintf("verified: %d reproduced, %d fixed before verify, %d dropped", reproduced, n, dropped)
+	}
+	if verifyTimedOut > 0 {
+		summary += fmt.Sprintf(" (%d timed out)", verifyTimedOut)
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
@@ -759,7 +764,11 @@ func rerunOnSeen(root, recipeID string, f *state.InterrogateFinding, cr *state.C
 		return err
 	}
 	printRunLine(sink, root, f.ID, sr.ExitCode, sr.TimedOut, logPath)
-	if sr.ExitCode == 0 || sr.TimedOut {
+	if sr.TimedOut {
+		f.DropReason += fmt.Sprintf("; its rerun on the code the adversaries saw %s after %ds, so it shows nothing there", state.TimedOutText, runTimeout(timeoutSec))
+		return nil
+	}
+	if sr.ExitCode == 0 {
 		return nil
 	}
 	if why := engine.CouldNotRun(sr.Output, sr.ExitCode, sr.TimedOut, f.Expect); why != "" {
@@ -856,10 +865,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	var notRun error
 	if len(suspects) > 0 {
-		if passed, control, ok := controlCopyRun(root, recipeID, setup, timeoutSec); !passed {
-			if !ok {
-				control = ""
-			}
+		if control := controlCopyRun(root, recipeID, setup, timeoutSec); !control.passed {
 			for _, s := range suspects {
 				delete(reruns, s.id)
 			}

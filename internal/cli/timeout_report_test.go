@@ -148,8 +148,31 @@ func TestControlCopyRun_ATimeoutIsNoDiagnosis(t *testing.T) {
 	if err := state.SaveTestResults(root, id, &state.TestResults{RecipeID: id, Status: "pass", Command: "sleep 5", RecordedBy: "bts"}); err != nil {
 		t.Fatal(err)
 	}
-	passed, detail, ok := controlCopyRun(root, id, "", 1)
-	if passed || !ok || !strings.Contains(detail, "timed out (killed while still running) in such a copy after 1s") || strings.Contains(detail, "fail in such a copy too") {
-		t.Errorf("a control run the timeout stopped must read as timed out: %v %q %v", passed, detail, ok)
+	c := controlCopyRun(root, id, "", 1)
+	if c.passed || !c.timedOut || !strings.Contains(c.detail, "timed out (killed while still running) in such a copy after 1s") || strings.Contains(c.detail, "fail in such a copy too") {
+		t.Errorf("a control run the timeout stopped must read as timed out: %+v", c)
+	}
+	err := couldNotRunError(id, "make env", c, []suspectRun{{id: "F-001", why: "no module named x"}}, false)
+	if !strings.Contains(err.Error(), "larger --timeout") || strings.Contains(err.Error(), "fix the setup") {
+		t.Errorf("a control run the timeout stopped blames no setup: %v", err)
+	}
+}
+
+// A verify rerun the timeout stopped is dropped, as documented, but the
+// summary and the changelog say it timed out.
+func TestInterrogateVerify_ATimeoutIsNamed(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	writeReport(t, root, id, run.Adversaries[0], []map[string]any{{"title": "it hangs", "command": "sleep 5"}})
+	writeReport(t, root, id, run.Adversaries[1], []map[string]any{})
+	var out strings.Builder
+	v, err := executeInterrogateVerify(root, id, 1, &out)
+	if err != nil || v.Findings[0].Status != state.InterrogateDropped {
+		t.Fatalf("a timed-out verify rerun is dropped: %v %+v", err, v)
+	}
+	if !strings.Contains(out.String(), "F-001 timed out (killed while still running) after 1s: dropped with no verdict") {
+		t.Errorf("verify must say the rerun timed out:\n%s", out.String())
+	}
+	if !changelogHas(t, root, id, "0 reproduced, 1 dropped (1 timed out)") {
+		t.Error("the changelog must name the timed-out drop")
 	}
 }

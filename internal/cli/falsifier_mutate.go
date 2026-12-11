@@ -121,7 +121,7 @@ var falsifierMutateCmd = &cobra.Command{
 			if err != nil {
 				return err
 			}
-			if bad > 0 {
+			if bad > 0 || timedOut > 0 {
 				os.Exit(1)
 			}
 			return nil
@@ -178,8 +178,8 @@ var (
 		"make the test assert the invariant's outcome, rerun `bts falsifier check`, then mutate again")
 	errMutationUnmatched = errors.New("the run failed, but the --expect text was not in its output; it may have failed at import or in another test. " +
 		"Break only the guard, or name the test that should fail with --expect")
-	errMutationTimedOut = errors.New("the run " + state.TimedOutText + ", so it shows nothing yet; a broken guard must make the falsifier fail, not hang, " +
-		"so rerun it with a larger --timeout only if it was still on its way to the assertion")
+	errMutationTimedOut = errors.New("the run " + state.TimedOutText + ", so it shows nothing yet. A broken guard must make the falsifier fail, not hang; " +
+		"if the run was still on its way to the assertion, rerun it with a larger --timeout")
 	// errMutationInterrupted: an interrupt stopped the run in the copy;
 	// its teardown ran and nothing was recorded for it (bts #78).
 	errMutationInterrupted = errors.New("interrupted: the run in the copy was stopped, its teardown ran, and nothing was recorded for it")
@@ -786,7 +786,7 @@ func runMutationTeardown(dir string, s mutationSpec, unmutated map[string][]byte
 	case err != nil:
 		return fail("it could not start: " + err.Error())
 	case run.TimedOut:
-		return fail(fmt.Sprintf("it timed out after %ds", s.TimeoutSec))
+		return fail(fmt.Sprintf("it timed out after %ds", runTimeout(s.TimeoutSec)))
 	case run.ExitCode != 0:
 		return fail(fmt.Sprintf("exit=%d: %s", run.ExitCode, lastLines(run.Output, 3)))
 	}
