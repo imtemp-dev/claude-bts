@@ -328,13 +328,17 @@ func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName st
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this run records none)\n", herr)
 	}
 	warnIfRunMovedFingerprint(before, hash)
-	return &state.CommandRun{
+	cr := &state.CommandRun{
 		Command:  cmdStr,
 		ExitCode: run.ExitCode,
 		TimedOut: run.TimedOut,
 		CodeHash: hash,
 		RunAt:    time.Now().UTC().Format(time.RFC3339),
-	}, run.Output, nil
+	}
+	if before != "" && hash != "" && before != hash {
+		cr.CodeHashAtStart = before
+	}
+	return cr, run.Output, nil
 }
 
 // formatBeforeRecord runs implement.format_cmd, when the project sets one,
