@@ -37,7 +37,7 @@ domain-model and architect run in blueprint and build recipes.  A build recipe r
 |--------|-------------|--------|
 | build | scoping → research → domain → architect → wireframe → skeleton → falsify → one review → finalize → implement → test → prove → review → sync → complete | build spec (final.md) + skeleton + falsifiers + code |
 | blueprint | discovery → scoping → research → domain → architect → wireframe → adaptive loop → finalize → implement → test → prove → review → sync → complete | Level 3 spec + code |
-| design | research → adaptive loop → finalize | Level 2 design doc |
+| design | research → adaptive loop → finalize (→ implement → test → prove → review → sync → complete, via /bts-implement when the design is to be built here) | Level 2 design doc (+ code) |
 | analyze | research → adaptive loop → finalize | Level 1 analysis doc |
 | fix | diagnose → fix-spec → reproduce → expert review → verify → confirm → implement → test → prove → review → complete | fix-spec.md + code |
 | debug | perspectives → cross-reference → hypothesis → draft → verify → finalize → implement → test → prove → review → sync → complete (via /bts-implement) | debug spec + code |
@@ -127,7 +127,9 @@ marker has; the owning skill says how to meet each one.  The IDs are the
 gate registry's, and `bts recipe override list --gates` shows the ones a
 recorded override can pass.  `bts recipe override grant` refuses one for a
 gate no marker of the recipe's type lists, or whose markers the recipe is
-already past: its completion gates would never read it.
+already past: its completion gates would never read it.  A marker the
+recipe's type does not complete with, and DONE once the recipe is past
+finalize, are refused with nothing checked or completed.
 
 ### Spec Completion
 `<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,
@@ -160,7 +162,7 @@ Then, in this order:
 - `build_verify_clean`: express recipes, in place of `build_review_clean`; `bts verify` of final.md as it is now finds no critical or major
 
 ### Implementation Completion
-`<bts>IMPLEMENT DONE</bts>` on a blueprint, build or debug recipe:
+`<bts>IMPLEMENT DONE</bts>` on a blueprint, build, design or debug recipe:
 - `spec_before_code`: tasks.json exists, and every task is `done` or `skipped` (none `blocked` or `pending`)
 - `test_after_implement`: test-results.json shows status=pass
 - `tests_cover_current_code`: those tests ran on the code as it is now

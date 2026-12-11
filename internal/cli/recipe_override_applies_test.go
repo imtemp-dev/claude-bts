@@ -78,7 +78,7 @@ func TestOverrideGrant_RefusesAGateTheRecipeNeverChecks(t *testing.T) {
 		{"", "test", "falsifiers_green", ""},
 		{"debug", "draft", "falsifier_assigned", "final.md"},
 		{"design", "draft", "falsifier_assigned", "final.md"},
-		{"design", "draft", "review_before_done", ""},
+		{"analyze", "draft", "review_before_done", ""},
 		{"analyze", "draft", "app_proven", ""},
 		{"build", "skeleton", "verification_not_passed", "final.md"},
 	}

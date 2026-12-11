@@ -545,16 +545,16 @@ func OverridableGates() []HardGate {
 }
 
 // recipeMarkers are the completion markers each recipe type reaches, as
-// bts-recipe-protocol.md's lifecycle table and § Completion state them.
-// The stop hook picks a handler by the marker's text, not by the recipe's
-// type (a session that prints another type's marker still reaches that
-// marker's gates, issue #180), so the code has no per-type answer to hold
-// this map to: it is the protocol's, held to the rule by
-// TestRecipeProtocol_CompletionNamesEachMarkersTypes.
+// bts-recipe-protocol.md's lifecycle table and § Completion state them,
+// held to the rule by TestRecipeProtocol_CompletionNamesEachMarkersTypes.
+// The stop hook refuses a marker the recipe's type does not reach
+// (hook.markerRefused, issue #180).  A design detailed enough is
+// implemented in its own recipe, through /bts-implement, as its skill
+// says (the owner's call on #180).
 var recipeMarkers = map[string][]string{
 	"blueprint": {MarkerDone, MarkerImplementDone},
 	"debug":     {MarkerDone, MarkerImplementDone},
-	"design":    {MarkerDone},
+	"design":    {MarkerDone, MarkerImplementDone},
 	"analyze":   {MarkerDone},
 	"build":     {MarkerBuildDone, MarkerImplementDone},
 	"fix":       {MarkerFixDone},
