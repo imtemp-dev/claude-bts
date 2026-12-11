@@ -25,6 +25,7 @@ type fakeMultica struct {
 	prStates map[string]string
 	prBases  map[string]string // the branch a pull request merged into (default main)
 	ghErr    map[string]error  // gh pr view fails for these URLs
+	active   map[string]int    // queued or running runs, by issue id (default none)
 
 	// failAfter lets n calls starting with a prefix succeed and fails the
 	// next one, once.
@@ -156,7 +157,11 @@ func (fm *fakeMultica) run(_ context.Context, stdin string, args ...string) ([]b
 		fm.wakeups = append(fm.wakeups, fmt.Sprintf("%s→%s %s%s", args[3], flag(args, "--agent-id"), flag(args, "--event"), flag(args, "--until-issue")))
 		return nil, nil
 	case len(args) >= 2 && args[0] == "issue" && args[1] == "runs":
-		return []byte("[]"), nil
+		runs := []map[string]string{}
+		for i := 0; i < fm.active[args[2]]; i++ {
+			runs = append(runs, map[string]string{"status": "queued"})
+		}
+		return fm.json(runs), nil
 	case len(args) >= 2 && args[0] == "issue" && args[1] == "rerun":
 		fm.reruns = append(fm.reruns, args[2])
 		return nil, nil
