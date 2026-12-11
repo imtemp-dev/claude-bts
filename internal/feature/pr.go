@@ -820,6 +820,9 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	}
 
 	if existing != nil {
+		if err := ownPROpen(root, existing); err != nil {
+			return nil, false, err
+		}
 		prFork := fork
 		if it := pc.f.Item(item); it != nil {
 			if f := itemFork(Attempts(pc.dir, it), existing); f != "" {
@@ -1170,8 +1173,12 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	pr, _ := itemPR(pc.dir, it)
 	atts := Attempts(pc.dir, it)
 	// A retry after a failed retarget: the restack already ran on the
-	// merge, so it is not read again.
+	// merge, so it is not read again.  A pull request that is no longer
+	// open is refused first, before a rebase is pushed to it (bts #249).
 	if pr != nil {
+		if err := ownPROpen(root, pr); err != nil {
+			return nil, err
+		}
 		if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
 			return retarget(pc, pr, last)
 		}
@@ -1441,6 +1448,38 @@ func retarget(pc *prContext, pr *PRRecord, rec *RestackRecord) (*RestackRecord, 
 		return nil, err
 	}
 	return rec, nil
+}
+
+// ownPROpen reads the item's own pull request before bts pushes to it or
+// retargets it, and refuses one that is not open, before anything is
+// pushed (bts #249).  GitHub closes a stacked item's pull request when its
+// base branch is deleted outside the merge flow; a retarget then fails on
+// every retry, and a forced push to its branch can keep it from being
+// reopened.  A pull request that cannot be read is not pushed to either.
+func ownPROpen(root string, pr *PRRecord) error {
+	s, err := prState(pr.URL)
+	if err != nil {
+		return fmt.Errorf("the item's pull request %s could not be read (%v): nothing was pushed; run this again", pr.URL, err)
+	}
+	// GitHub's base, not the record's: GitHub retargets a stacked pull
+	// request when its parent merges, before bts records it.
+	base := s.BaseRefName
+	if base == "" {
+		base = pr.Base
+	}
+	switch s.State {
+	case "MERGED":
+		return fmt.Errorf("the item's pull request %s has merged into %s, so nothing was pushed.  A further change needs its own pull request, which the user decides", pr.URL, base)
+	case "CLOSED":
+		reopen := "The user can reopen it on GitHub, then run this again"
+		why := ""
+		if base != "" && remoteBranchGone(root, base) {
+			why = fmt.Sprintf(": its base branch %s is no longer on origin, the usual reason GitHub closes one", base)
+			reopen = fmt.Sprintf("The user can put %s back on origin and reopen it on GitHub (GitHub may still refuse), then run this again", base)
+		}
+		return fmt.Errorf("the item's pull request %s is closed on GitHub%s.  bts pushes only to an open pull request, so nothing was pushed.  %s; otherwise the user decides how the item goes on", pr.URL, why, reopen)
+	}
+	return nil
 }
 
 // PRState is a pull request's state on GitHub.
