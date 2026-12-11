@@ -173,9 +173,30 @@ var idPrefix = regexp.MustCompile(`^f-\d+`)
 // in.  Its "dir" file names the feature's directory.
 func idsDir(store string) string { return filepath.Join(store, ".ids") }
 
+// ValidSlug says why slug cannot name a feature, or "" when it can: it
+// must be what the store makes of a title, lowercase words joined by
+// dashes (bts #135).
+func ValidSlug(slug string) string {
+	if slug == "" {
+		return "a slug cannot be empty"
+	}
+	if s := state.Slugify(slug); s != slug {
+		hint := ""
+		if s != "" {
+			hint = fmt.Sprintf(", such as %q", s)
+		}
+		return fmt.Sprintf("%q is not a slug: use lowercase words of letters and digits joined by single dashes, with no word past the 20th character%s", slug, hint)
+	}
+	return ""
+}
+
 // allocate reserves the next feature number and makes the feature's
-// directory under the repository key.
-func allocate(store, key, title string) (id, dir string, err error) {
+// directory under the repository key.  slug names it; "" takes it from
+// the title.
+func allocate(store, key, title, slug string) (id, dir string, err error) {
+	if slug == "" {
+		slug = slugOr(title, "feature")
+	}
 	ids := idsDir(store)
 	if err := os.MkdirAll(ids, 0755); err != nil {
 		return "", "", err
@@ -197,7 +218,7 @@ func allocate(store, key, title string) (id, dir string, err error) {
 			}
 			return "", "", err
 		}
-		id = num + "-" + slugOr(title, "feature")
+		id = num + "-" + slug
 		rel := filepath.Join(filepath.FromSlash(key), id)
 		dir = filepath.Join(store, rel)
 		if err := os.MkdirAll(dir, 0755); err != nil {

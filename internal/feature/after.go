@@ -190,11 +190,17 @@ func featureLoader() func(id string) (*Feature, error) {
 // afterNamedBy lists the items of other features whose after names
 // feature id's item.
 func afterNamedBy(id, item string) []string {
+	ref := id + "/" + item
+	return afterNaming(id, func(a string) bool { return a == ref })
+}
+
+// afterNaming lists the items of other features, by working or confirmed
+// plan, with an after ref that match takes.
+func afterNaming(id string, match func(ref string) bool) []string {
 	dirs, err := All()
 	if err != nil {
 		return nil
 	}
-	ref := id + "/" + item
 	var out []string
 	for _, dir := range dirs {
 		g, err := Load(dir)
@@ -209,7 +215,7 @@ func afterNamedBy(id, item string) []string {
 		}
 		for _, p := range plan {
 			for _, a := range p.After {
-				if a == ref {
+				if match(a) {
 					out = appendNew(out, g.ID+"/"+p.ID)
 				}
 			}

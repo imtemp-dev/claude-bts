@@ -296,6 +296,7 @@ func save(dir, action, detail string, f *Feature) error {
 // CreateOptions are the inputs of Create.
 type CreateOptions struct {
 	Title  string
+	Slug   string // names the feature's id; "" takes it from Title (bts #135)
 	Ticket string
 	Repo   *Repo
 	Base   string
@@ -412,6 +413,11 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 	if o.Repo == nil || o.Repo.Key == "" {
 		return "", nil, false, fmt.Errorf("no repository: run this inside the repository, or pass --repo")
 	}
+	if o.Slug != "" {
+		if why := ValidSlug(o.Slug); why != "" {
+			return "", nil, false, fmt.Errorf("--slug: %s", why)
+		}
+	}
 	if t := strings.TrimSpace(o.Ticket); t != "" {
 		dirs, _ := All()
 		for _, d := range dirs {
@@ -426,7 +432,7 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 	if err != nil {
 		return "", nil, false, err
 	}
-	id, dir, err := allocate(store, o.Repo.Key, o.Title)
+	id, dir, err := allocate(store, o.Repo.Key, o.Title, o.Slug)
 	if err != nil {
 		return "", nil, false, err
 	}
