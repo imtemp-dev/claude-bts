@@ -245,16 +245,7 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 		if inQuote == "" && strings.HasPrefix(trimmed, lang.comment) {
 			continue // a quote in a comment opens nothing
 		}
-		for _, q := range lang.quotes {
-			if strings.Count(line, q)%2 == 1 {
-				switch inQuote {
-				case "":
-					inQuote = q
-				case q:
-					inQuote = ""
-				}
-			}
-		}
+		inQuote = quoteAfter(lang, line, inQuote)
 	}
 	out := make([]scopeDecl, 0, len(blocks))
 	for _, b := range blocks {
@@ -266,6 +257,77 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 		out = append(out, d)
 	}
 	return out
+}
+
+// quoteAfter is the multi-line literal open at the end of line, given the
+// one open at its start (inQuote, "" for none).  It reads the line left to
+// right, so a delimiter inside an ordinary string, a rune or a trailing
+// comment opens nothing (bts #86): counting delimiters per line read a
+// "```" string as an open raw string, and every declaration up to the next
+// such line into the one holding it.
+func quoteAfter(lang *scopeLang, line, inQuote string) string {
+	goRaw := lang == scopeLangs[".go"]
+	i := 0
+	for i < len(line) {
+		if inQuote != "" {
+			// A Go raw string has no escapes; the others do.
+			j := closingDelim(line[i:], inQuote, !(goRaw && inQuote == "`"))
+			if j < 0 {
+				return inQuote
+			}
+			i += j + len(inQuote)
+			inQuote = ""
+			continue
+		}
+		rest := line[i:]
+		if strings.HasPrefix(rest, lang.comment) {
+			return ""
+		}
+		if blockComments(lang) && strings.HasPrefix(rest, "/*") {
+			j := strings.Index(rest[2:], "*/")
+			if j < 0 {
+				return ""
+			}
+			i += j + 4
+			continue
+		}
+		opened := false
+		for _, q := range lang.quotes {
+			if strings.HasPrefix(rest, q) {
+				inQuote, opened = q, true
+				i += len(q)
+				break
+			}
+		}
+		if opened {
+			continue
+		}
+		if c := line[i]; c == '"' || c == '\'' {
+			j := closingDelim(line[i+1:], string(c), true)
+			if j < 0 {
+				return "" // unterminated on this line: nothing carries over
+			}
+			i += j + 2
+			continue
+		}
+		i++
+	}
+	return inQuote
+}
+
+// closingDelim is the index of delim in s, skipping a backslash and the
+// byte after it when the literal has escapes; -1 when s does not close it.
+func closingDelim(s, delim string, escapes bool) int {
+	for i := 0; i < len(s); i++ {
+		if escapes && s[i] == '\\' {
+			i++
+			continue
+		}
+		if strings.HasPrefix(s[i:], delim) {
+			return i
+		}
+	}
+	return -1
 }
 
 // normaliseScopeText is a declaration's text without blank lines and
