@@ -470,7 +470,7 @@ func (s LoopStop) CapHeadline() string {
 func (s LoopStop) capRemedy() string {
 	var b strings.Builder
 	if len(s.InForce) > 0 {
-		fmt.Fprintf(&b, "The decision to finish at the cap is recorded (%s).  Go on in this order:\n", strings.Join(s.InForce, ", "))
+		fmt.Fprintf(&b, "The overrides to finish at the cap are recorded (%s).  Go on in this order:\n", strings.Join(s.InForce, ", "))
 	} else {
 		b.WriteString("Tell the user the loop stopped at the cap and which findings are still open, then finish with them open, in this order:\n")
 	}
@@ -570,6 +570,12 @@ func (s LoopStop) steps(indent, reason string) string {
 		step("Before the marker, " + strings.Join(before, "; ") + ".")
 	}
 	finish := "Finish as the recipe's Finalize step says, which keeps this final.md, and emit the DONE marker."
+	if s.ByCap {
+		// At the cap the session grants with the cap as the reason, and
+		// no one is asked: the user hears it from the session, in words
+		// that do not make the grants sound approved.
+		finish += "  " + CapGrantNotice
+	}
 	switch s.Type {
 	case "design", "analyze":
 		finish += fmt.Sprintf("  A %s recipe has no implement phase: final.md carries the open findings on to the recipe that builds on it.", s.Type)
@@ -579,6 +585,19 @@ func (s LoopStop) steps(indent, reason string) string {
 	step(finish)
 	return strings.Join(lines, "\n") + "\n"
 }
+
+// CapGrantNotice is what the order at the round cap tells the session to
+// say to the user once it has granted the cap's overrides: that it granted
+// them itself, that nobody approved them, and where the open findings are.
+// The engine cannot tell who granted an override (a record names no
+// grantor), so the notice leaves out grants the user made or asked for.
+const CapGrantNotice = "In your message to the user, say plainly that you granted these overrides yourself because the round cap " +
+	"was reached, that nobody approved them, and that the open findings are recorded under final.md's " +
+	"'## Known Uncertainties'.  Do not call them approved.  (If the user granted them, or told you to, say that instead.)"
+
+// capGrantNote is CapGrantNotice in the one-line summary's words.
+const capGrantNote = "tell the user you granted the overrides yourself because the round cap was reached, that nobody " +
+	"approved them, and that the open findings are in final.md's Known Uncertainties"
 
 // grantCommand is the `bts recipe override grant` invocation for g.
 // --doc is left out: grant takes the document the gate judges.
@@ -621,12 +640,15 @@ func (s LoopStop) Summary() string {
 		}
 		return fmt.Sprintf("%s: the verify loop %s, and no override can apply to round %d now: %s; %s.",
 			s.RecipeID, stopped, s.Round.Iteration, way, precheck)
+	case len(s.InForce) > 0 && s.ByCap:
+		return fmt.Sprintf("%s: the verify loop %s; recorded: %s.  Left: %s, then %s; %s.",
+			s.RecipeID, stopped, strings.Join(s.InForce, ", "), strings.Join(s.left(), ", "), capGrantNote, precheck)
 	case len(s.InForce) > 0:
 		return fmt.Sprintf("%s: the verify loop %s; recorded: %s.  Left: %s; %s.",
 			s.RecipeID, stopped, strings.Join(s.InForce, ", "), strings.Join(s.left(), ", "), precheck)
 	case s.ByCap:
-		return fmt.Sprintf("%s: the verify loop %s with %s open: tell the user, then finish with them open (%s); %s.",
-			s.RecipeID, stopped, s.openCounts(), strings.Join(s.left(), ", "), precheck)
+		return fmt.Sprintf("%s: the verify loop %s with %s open: tell the user, finish with them open (%s), then %s; %s.",
+			s.RecipeID, stopped, s.openCounts(), strings.Join(s.left(), ", "), capGrantNote, precheck)
 	}
 	return fmt.Sprintf("%s: the verify loop %s with %s open: ask the user whether to fix them (one more full verify round) "+
 		"or finish with them open; %s.", s.RecipeID, stopped, s.openCounts(), strings.Replace(precheck, "the commands", "both", 1))

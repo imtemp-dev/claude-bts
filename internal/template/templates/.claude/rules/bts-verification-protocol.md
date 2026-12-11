@@ -369,6 +369,10 @@ cap below still apply to them.
   4. Do what takes no override (a blueprint's `/bts-sync-check`, open
      decisions, other edited documents), finish as the recipe's Finalize
      step says, which keeps this final.md, and emit DONE.
+  5. In the message to the user, say plainly that the session granted
+     these overrides itself because the round cap was reached, that
+     nobody approved them, and that the open findings are recorded under
+     final.md's `## Known Uncertainties`.  Never call them approved.
 
   A recipe with an implement phase then implements: a compiler and one
   test run answer in seconds what the next round would spend a full

@@ -35,9 +35,10 @@ Use settings values if present, otherwise use defaults noted in each step.
    - **blueprint** (and any type other than build): `verify-log.jsonl`
      exists and its last entry has critical=0, major=0,
      minor_resolvable=0 (status "converged"; minor_deferred may be > 0).
-     The bar is met too when the stop hook passed DONE under the user's
-     recorded decision to finish with that entry's findings open (the
-     round cap, `bts-verification-protocol.md` § Convergence):
+     The bar is met too when the stop hook passed DONE under overrides
+     recorded to finish with that entry's findings open (at the round
+     cap the session grants them itself, with the cap as the reason, and
+     nobody approves them: `bts-verification-protocol.md` § Convergence):
      `bts recipe status` lists, under `Passed under:`,
      `verification_not_passed` on that entry's document (its `doc`) at
      DONE, and also `convergence_budget` on the same document when the

@@ -229,7 +229,7 @@ func TestLoopStop_OnlyGrantsInForceCountAsRecorded(t *testing.T) {
 	grant(state.OverrideRecord{Gate: "verification_not_passed", Doc: "draft.md", DocHash: h, Findings: ids, Reason: "cap"})
 	s := readStop(t, root, id)
 	remedy := s.Remedy()
-	if strings.Join(s.InForce, ",") != "verification_not_passed" || !strings.Contains(remedy, "is recorded (verification_not_passed)") {
+	if strings.Join(s.InForce, ",") != "verification_not_passed" || !strings.Contains(remedy, "are recorded (verification_not_passed)") {
 		t.Fatalf("in force %v; remedy:\n%s", s.InForce, remedy)
 	}
 	if got := strings.Join(printedGrants(remedy), ","); got != "convergence_budget,absence_is_not_closure" {
@@ -459,6 +459,100 @@ func TestLoopStop_TheBudgetAsksBeforeGranting(t *testing.T) {
 	if strings.Contains(remedy, "round cap verify.max_rounds") || !strings.Contains(remedy, `--reason "<the user's answer>"`) {
 		t.Errorf("the budget's grants must take the user's answer as reason:\n%s", remedy)
 	}
+}
+
+// At the cap the session grants the overrides itself, with the cap as the
+// reason.  The order tells it to say so to the user plainly: it granted
+// them, nobody approved them, and the open findings are in final.md's
+// Known Uncertainties; nothing calls them approved.  At the budget the
+// user's answer is the decision, and the order says nothing of the kind.
+func TestLoopStop_TheCapTellsTheUserNobodyApprovedTheGrants(t *testing.T) {
+	notice := "In your message to the user, say plainly that you granted these overrides yourself because the round cap " +
+		"was reached, that nobody approved them, and that the open findings are recorded under final.md's " +
+		"'## Known Uncertainties'.  Do not call them approved.  (If the user granted them, or told you to, say that instead.)"
+	note := "tell the user you granted the overrides yourself because the round cap was reached, that nobody approved them, " +
+		"and that the open findings are in final.md's Known Uncertainties"
+	approvedOnlyIn := func(t *testing.T, kind, text, allowed string) {
+		t.Helper()
+		if rest := strings.ReplaceAll(text, allowed, ""); strings.Contains(strings.ToLower(rest), "approv") {
+			t.Errorf("%s calls the grants approved outside the notice:\n%s", kind, text)
+		}
+	}
+	for _, typ := range []string{"blueprint", "design", "analyze", "debug", ""} {
+		root, id := loopStopFixture(t, typ)
+		s := readStop(t, root, id)
+		remedy, summary := s.Remedy(), s.Summary()
+		if !strings.Contains(remedy, notice) {
+			t.Errorf("%q: the cap's order does not tell the session what to say about its grants:\n%s", typ, remedy)
+		}
+		// It is part of the step that emits the marker, where the session
+		// writes to the user, after the grants it speaks of.
+		at := strings.Index(remedy, notice)
+		if at < strings.LastIndex(remedy, "bts recipe override grant") || at < strings.Index(remedy, "emit the DONE marker.") ||
+			at > strings.Index(remedy, "To fix findings instead") {
+			t.Errorf("%q: the notice is not in the step that emits the DONE marker:\n%s", typ, remedy)
+		}
+		approvedOnlyIn(t, "the remedy", remedy, notice)
+		if !strings.Contains(summary, note) {
+			t.Errorf("%q: the summary does not carry the notice: %s", typ, summary)
+		}
+		approvedOnlyIn(t, "the summary", summary, note)
+
+		// With the grants in force the order still ends with it.
+		r, _ := state.LoadRecipeState(root, id)
+		for _, g := range s.Grants {
+			if err := state.AppendOverride(root, id, &state.OverrideRecord{Gate: g.Gate, Doc: s.Round.Doc, DocHash: s.Round.DocHash,
+				Findings: g.Findings, Reason: "round cap", Timestamp: "2026-12-11T00:00:00Z"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		s, _ = ReadLoopStop(root, r)
+		if len(s.InForce) == 0 || !strings.Contains(s.Remedy(), notice) || !strings.Contains(s.Summary(), note) {
+			t.Errorf("%q: with the grants in force (%v), the order and summary still carry the notice:\n%s\n%s",
+				typ, s.InForce, s.Remedy(), s.Summary())
+		}
+	}
+
+	// The budget: the user's answer is each grant's reason.
+	root, id := loopStopFixture(t, "blueprint")
+	h, _, _ := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	logLoopRound(t, root, id, &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "draft.md", FullPass: true, DocHash: h,
+		Dimensions: []string{"verify", "audit"}, Status: "failed", FailedBy: state.FailedByConvergence, Budget: 3}, false)
+	s := readStop(t, root, id)
+	noNotice := func(t *testing.T, kind string, s LoopStop) {
+		t.Helper()
+		if text := s.Remedy() + "\n" + s.Summary(); strings.Contains(strings.ToLower(text), "approv") {
+			t.Errorf("%s speaks of approval:\n%s", kind, text)
+		}
+	}
+	if s.ByCap {
+		t.Fatal("the budget round reads as a cap stop")
+	}
+	noNotice(t, "the budget's order", s)
+	// The user's answer granted: the order goes on, and says nothing of
+	// grants nobody approved.
+	for _, g := range s.Grants {
+		if err := state.AppendOverride(root, id, &state.OverrideRecord{Gate: g.Gate, Doc: s.Round.Doc, DocHash: s.Round.DocHash,
+			Findings: g.Findings, Reason: "finish with them open", Timestamp: "2026-12-11T00:00:00Z"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if s = readStop(t, root, id); len(s.InForce) == 0 {
+		t.Fatal("the budget's grants are not in force")
+	}
+	noNotice(t, "the budget's order with the user's grants in force", s)
+
+	// A build or fix recipe, and a cap on another document, grant nothing.
+	for _, typ := range []string{"build", "fix"} {
+		root, id := loopStopFixture(t, typ)
+		noNotice(t, typ+"'s cap", readStop(t, root, id))
+	}
+	root, id = loopStopFixture(t, "blueprint")
+	hw := writeHashed(t, filepath.Join(state.RecipeDir(root, id), "wireframe.md"), "# Wireframe\n")
+	wf := &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "wireframe.md", FullPass: true, DocHash: hw, Dimensions: []string{"verify"}}
+	logLoopRound(t, root, id, wf, true)
+	r, _ := state.LoadRecipeState(root, id)
+	noNotice(t, "a cap on wireframe.md", LoopStopAt(root, r, *wf))
 }
 
 // The summary is one line a JSON string carries as is, for every kind.

@@ -33,7 +33,10 @@ If active:
 Do NOT pause to summarize or ask the user. Only stop for [CONVERGENCE FAILED].
 At [ROUND CAP], do not stop and do not edit draft.md: tell the user, then follow the order `bts recipe log` printed
 (`bts recipe assess-precheck {id}` prints it again).  When no override can apply to the capped round, it names
-the way out first (restore the round's text, or one more full verify round): take it, then the order.
+the way out first (restore the round's text, or one more full verify round): take it, then the order.  If the order had
+you grant overrides, say plainly to the user that you granted them yourself because the round cap was reached,
+that nobody approved them, and that the open findings are in final.md's Known Uncertainties; do not call them
+approved.
 
 ## Step 1: Research
 

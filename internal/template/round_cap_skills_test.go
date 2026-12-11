@@ -31,6 +31,9 @@ func TestRoundCapSkills_FollowThePrintedOrderAndKeepItsFinal(t *testing.T) {
 			// The way out comes first where no override can apply (the
 			// Fable review's finding 1).
 			"the way out first",
+			// The session grants at the cap itself: it says so, and that
+			// nobody approved them, only where the order had it grant.
+			capGrantSentence,
 		} {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s does not say %q", skill, want)
@@ -52,9 +55,37 @@ func TestRoundCapSkills_FollowThePrintedOrderAndKeepItsFinal(t *testing.T) {
 		t.Error("bts-verification-protocol.md § Convergence cites loop_stop.go for the order")
 	}
 	for _, want := range []string{"leave draft.md as the capped round read it", "grant nothing before the answer",
-		"the way out first", "only the full round clears rule 3"} {
+		"the way out first", "only the full round clears rule 3",
+		"say plainly that the session granted these overrides itself because the round cap was reached, that nobody approved them, " +
+			"and that the open findings are recorded under final.md's `## Known Uncertainties`. Never call them approved."} {
 		if !strings.Contains(text, want) {
 			t.Errorf("bts-verification-protocol.md § Convergence does not say %q", want)
 		}
 	}
+
+	data, err = fs.ReadFile(fsys, ".claude/rules/bts-recipe-protocol.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = strings.Join(strings.Fields(string(data)), " ")
+	if !strings.Contains(text, capGrantSentence) {
+		t.Errorf("bts-recipe-protocol.md's [ROUND CAP] line does not say %q", capGrantSentence)
+	}
+
+	// /bts-implement reads the DONE that passed under the cap's overrides;
+	// it does not call them the user's decision.
+	data, err = fs.ReadFile(fsys, ".claude/skills/bts-implement/SKILL.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text = strings.Join(strings.Fields(string(data)), " ")
+	if strings.Contains(text, "user's recorded decision") || !strings.Contains(text, "nobody approves them") {
+		t.Error("bts-implement's spec gate calls the cap's overrides the user's decision")
+	}
 }
+
+// capGrantSentence is what a skill or the recipe protocol says about the
+// overrides the order has the session grant at the round cap.
+const capGrantSentence = "If the order had you grant overrides, say plainly to the user that you granted them yourself because " +
+	"the round cap was reached, that nobody approved them, and that the open findings are in final.md's Known Uncertainties; " +
+	"do not call them approved."

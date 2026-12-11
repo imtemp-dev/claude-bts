@@ -684,7 +684,10 @@ it: an edit takes it off that text, and no override applies after it.
 When none can apply to the capped round (draft.md changed since it, or
 it was a delta round on text edited since the last full pass), the
 report names the way out first, a restore or one full verify round, and
-the order follows it.
+the order follows it.  If the order had you grant overrides, say
+plainly to the user that you granted them yourself because the round
+cap was reached, that nobody approved them, and that the open findings
+are in final.md's Known Uncertainties; do not call them approved.
 
 Any other reason to stop (including "let the user know what happened") is NOT valid.
 Progress is tracked in changelog.jsonl and the user can check `/status` at any time.

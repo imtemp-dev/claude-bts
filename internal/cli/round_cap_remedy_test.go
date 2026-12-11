@@ -333,6 +333,16 @@ func TestRoundCapRemedy_FollowedAsPrintedReachesDone(t *testing.T) {
 			if strings.Contains(printed, "<bts>") {
 				t.Errorf("the remedy prints a literal marker (#204):\n%s", printed)
 			}
+			// The session grants at the cap with no one asked: the order
+			// tells it to say so, and calls the grants approved nowhere.
+			notice := "say plainly that you granted these overrides yourself because the round cap was reached, " +
+				"that nobody approved them, and that the open findings are recorded under final.md's '## Known Uncertainties'"
+			if !strings.Contains(printed, notice) {
+				t.Errorf("`bts recipe log` does not tell the session what to say about its own grants:\n%s", printed)
+			}
+			if rest := strings.ReplaceAll(strings.ReplaceAll(printed, "nobody approved them", ""), "Do not call them approved", ""); strings.Contains(strings.ToLower(rest), "approv") {
+				t.Errorf("the cap report calls the grants approved:\n%s", printed)
+			}
 			want := []string{"verification_not_passed", "convergence_budget", "absence_is_not_closure"}
 			if got := grantedGates(t, printed); strings.Join(got, ",") != strings.Join(want, ",") {
 				t.Errorf("grants = %v, want exactly %v", got, want)
@@ -493,6 +503,9 @@ func TestRoundCapRemedy_BudgetAsksBeforeGranting(t *testing.T) {
 	}
 	if !strings.Contains(printed, "<the user's answer>") {
 		t.Fatalf("the budget's grants do not take the user's answer as their reason:\n%s", printed)
+	}
+	if strings.Contains(printed, "granted these overrides yourself") {
+		t.Errorf("at the budget the user decides, yet the order says the session granted on its own:\n%s", printed)
 	}
 	followRemedy(t, root, id, printed, "finish with them open; the tests will tell")
 	if reason := markDone(t, root); reason != "" {

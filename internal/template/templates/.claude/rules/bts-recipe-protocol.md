@@ -114,6 +114,10 @@ The loop runs automatically. It pauses ONLY for:
 
 **[ROUND CAP]** does not pause it: tell the user, then follow the order
 `bts recipe log` printed (`bts-verification-protocol.md § Convergence`).
+If the order had you grant overrides, say plainly to the user that you
+granted them yourself because the round cap was reached, that nobody
+approved them, and that the open findings are in final.md's Known
+Uncertainties; do not call them approved.
 
 ## Completion
 
