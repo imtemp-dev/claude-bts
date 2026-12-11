@@ -152,7 +152,7 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 	hold("spec-confirm-3")
 	n = events()
 	if err := resolveBy(t, id, "spec-confirm-3", "--answer", "fits"); err == nil ||
-		!strings.Contains(err.Error(), "confirm "+id+" spec --by manager") || !strings.Contains(err.Error(), "confirm "+id+" spec --answer") || strings.Contains(err.Error(), "--by user") {
+		!strings.Contains(err.Error(), "confirm "+id+" spec --by manager") || !strings.Contains(err.Error(), "confirm "+id+" spec --by user --answer") {
 		t.Errorf("a confirmation with no --by points at recipe confirm: %v", err)
 	}
 	if events() != n {

@@ -50,12 +50,25 @@ func TestFeatureSkills_MarkTheManagersAnswerAndNameNotesAndIssue(t *testing.T) {
 		"../multica/skills/bts-feature-manager.md": {
 			"Decided within confirmation <n>:", "The user's answer: <their words>", "[--notes \"<plan>\"] [--issue <n>]", "items with their notes",
 		},
+		"../multica/skills/bts-feature-manager.md#282": {
+			"Scope confirmed by the user: <their words>", "Spec confirmed by the user: <their words>",
+		},
+		"../template/templates/.claude/skills/bts-feature-orca/SKILL.md#282": {
+			"`Scope confirmed by the user: <their words>`", "when they want a\n  change, reply with the change",
+		},
+		"orca_worker.md#282": {
+			"\"Scope confirmed by the user: ...\"", "`--by user` in place of `--by manager`",
+			"Any other answer from the coordinator is a change to make", "send the coordinator the refusal",
+		},
+		"../multica/skills/bts-feature-worker.md#282": {
+			"record theirs with `--by user --answer", "post the refusal for the manager",
+		},
 		"../multica/skills/bts-feature-worker.md": {
 			"Decided within confirmation N:", "decision resolve <recipe> <key> --by manager", "is recorded with `--by user`",
 			"ask the manager whose it is", "this item's notes and issue",
 		},
 	} {
-		text := read(path)
+		text := read(strings.Split(path, "#")[0])
 		for _, want := range wants {
 			if !strings.Contains(text, want) {
 				t.Errorf("%s must contain %q", path, want)
