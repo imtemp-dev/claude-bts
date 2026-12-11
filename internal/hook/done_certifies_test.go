@@ -46,7 +46,7 @@ func TestSpecDone_BlocksWhileTheVerifiedDocumentIsDeleted(t *testing.T) {
 	for _, want := range []string{
 		"draft.md is missing from .bts/specs/recipes/" + id + "/draft.md, where its last verification read it",
 		"Put draft.md back as its rounds verified it",
-		"from the project root: `git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md`",
+		"from the project root: `git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md && bts recipe log " + id + " --action restore --output draft.md`",
 		"Then re-emit DONE.",
 	} {
 		if !strings.Contains(out.Reason, want) {
@@ -97,7 +97,7 @@ func TestSpecDone_AGrantOnTheRoundDoesNotCoverADeletedDocument(t *testing.T) {
 		t.Fatalf("a grant on the round must not carry DONE past a deleted draft.md, got %q: %s", out.Decision, out.Reason)
 	}
 	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "draft.md"))
-	cmd := "`cp " + filepath.ToSlash(snap) + " .bts/specs/recipes/" + id + "/draft.md`"
+	cmd := "`cp " + filepath.ToSlash(snap) + " .bts/specs/recipes/" + id + "/draft.md && bts recipe log " + id + " --action restore --output draft.md`"
 	if !strings.Contains(out.Reason, "Put back the text the round read with "+cmd) ||
 		!strings.Contains(out.Reason, "or write draft.md again, run a full verify round on it") {
 		t.Errorf("the block must name the restore %s, or a new draft.md and a round, got: %s", cmd, out.Reason)

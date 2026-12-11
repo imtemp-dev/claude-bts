@@ -205,7 +205,7 @@ var (
 	grantLineRe  = regexp.MustCompile(`(?m)^\s*(bts recipe override grant [^\n]*)$`)
 	finalizeRe   = regexp.MustCompile("`(bts recipe log [^`]*--action finalize[^`]*)`")
 	syncCheckRe  = regexp.MustCompile("`(bts sync-check [^`]*)`")
-	restoreCmdRe = regexp.MustCompile("`cp ([^` ]+) ([^` ]+)`")
+	restoreCmdRe = regexp.MustCompile("`cp ([^` ]+) ([^` ]+) && (bts recipe log [^`]+--action restore[^`]*)`")
 )
 
 // runPrinted runs one printed bts command.
@@ -478,9 +478,20 @@ func TestRoundCapRemedy_EditFirstNamesARestoreThatPasses(t *testing.T) {
 	if !strings.Contains(block, "full verify round") {
 		t.Errorf("DONE after an edit does not name the full round:\n%s", block)
 	}
-	if blind := blindStop(t, root); !strings.Contains(blind, "`cp "+m[1]+" "+m[2]+"`") {
+	if blind := blindStop(t, root); !strings.Contains(blind, m[0]) {
 		t.Errorf("the blind stop does not name the same restore:\n%s", blind)
 	}
+	runRestore(t, root, m)
+
+	followRemedy(t, root, id, printed, "")
+	if reason := markDone(t, root); reason != "" {
+		t.Fatalf("DONE blocked after the restore and the order:\n%s", reason)
+	}
+}
+
+// runRestore does what a printed restore says: the copy, then the record.
+func runRestore(t *testing.T, root string, m []string) {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, m[1]))
 	if err != nil {
 		t.Fatalf("restore source: %v", err)
@@ -488,10 +499,52 @@ func TestRoundCapRemedy_EditFirstNamesARestoreThatPasses(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, m[2]), data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	runPrinted(t, root, m[3], "")
+}
 
+// Issue #210: an improve logged after the cap, then the printed restore
+// and the order.  The restore left no record, so doctor warned "improve
+// before finalize without verify" on the finalized recipe for good.  The
+// printed command records it, and doctor reads it.
+func TestRoundCapRemedy_ARestoreAfterAnImproveLeavesNoFlowWarning(t *testing.T) {
+	id := "r-cap-improve"
+	root, printed := capRecipe(t, id, "blueprint", "full")
+	path := filepath.Join(state.RecipeDir(root, id), "draft.md")
+	draft, _ := os.ReadFile(path)
+	if err := os.WriteFile(path, append(draft, []byte("\nimproved after the cap\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runRecipeLog(t, root, id, "--action", "improve", "--output", "draft.md")
+
+	m := restoreCmdRe.FindStringSubmatch(markDone(t, root))
+	if m == nil {
+		t.Fatal("DONE after the improve names no restore")
+	}
+	runRestore(t, root, m)
 	followRemedy(t, root, id, printed, "")
 	if reason := markDone(t, root); reason != "" {
 		t.Fatalf("DONE blocked after the restore and the order:\n%s", reason)
+	}
+
+	r, _ := state.LoadRecipeState(root, id)
+	view, _ := engine.RecipeOverrides(root, r)
+	for _, is := range checkFlowCompliance(state.RecipeDir(root, id), r, view) {
+		if strings.Contains(is.message, "improve before finalize") {
+			t.Errorf("the improve was put back before finalize, yet doctor warns: %+v", is)
+		}
+	}
+	entries, _ := state.ReadChangelog(root, id)
+	var restores int
+	for _, e := range entries {
+		if e.Action == "restore" && e.Output == "draft.md" {
+			restores++
+		}
+	}
+	if restores != 1 {
+		t.Errorf("the changelog must record the restore of draft.md once, got %d in %+v", restores, entries)
+	}
+	if manifest, _ := state.LoadManifest(root, id); manifest.Documents["draft.md"].Type != "draft" {
+		t.Errorf("the restore must leave draft.md's manifest entry as it was, got %+v", manifest.Documents["draft.md"])
 	}
 }
 
@@ -945,13 +998,7 @@ func TestRoundCapRemedy_AnotherEditedDocumentNamesExitsThatPass(t *testing.T) {
 		if m == nil || !strings.HasSuffix(m[2], "wireframe.md") {
 			t.Fatalf("the order names no restore of wireframe.md:\n%s", order)
 		}
-		data, err := os.ReadFile(filepath.Join(root, m[1]))
-		if err != nil {
-			t.Fatalf("restore source: %v", err)
-		}
-		if err := os.WriteFile(filepath.Join(root, m[2]), data, 0o644); err != nil {
-			t.Fatal(err)
-		}
+		runRestore(t, root, m)
 		followRemedy(t, root, id, order, "")
 		if reason := markDone(t, root); reason != "" {
 			t.Fatalf("DONE blocked after the restore and the order:\n%s", reason)

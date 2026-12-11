@@ -599,6 +599,8 @@ func (s LoopStop) steps(indent, reason string) string {
 			way := fmt.Sprintf("%s is missing: put back the text its last full pass read", d)
 			if cmd := s.otherRestore[d]; cmd != "" {
 				way += fmt.Sprintf(" with `%s`, run from the project root", cmd)
+			} else {
+				way += fmt.Sprintf(" and record it with `%s`", RestoreRecord(s.RecipeID, d))
 			}
 			before = append(before, way+", or write it again and run a full verify round on it (rule 3 takes no override)")
 			continue
@@ -611,7 +613,7 @@ func (s LoopStop) steps(indent, reason string) string {
 				way += fmt.Sprintf(", or put back the text its last full pass read with `%s`, run from the project root, "+
 					"which discards the edits made since", cmd)
 			} else {
-				way += ", or put back the text its last full pass read"
+				way += fmt.Sprintf(", or put back the text its last full pass read and record it with `%s`", RestoreRecord(s.RecipeID, d))
 			}
 		}
 		before = append(before, way)
