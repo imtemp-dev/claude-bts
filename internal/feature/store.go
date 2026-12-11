@@ -173,9 +173,34 @@ var idPrefix = regexp.MustCompile(`^f-\d+`)
 // in.  Its "dir" file names the feature's directory.
 func idsDir(store string) string { return filepath.Join(store, ".ids") }
 
+// MaxSlug is the longest slug a user may give a feature.
+const MaxSlug = 40
+
+var slugRule = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidSlug says why slug cannot name a feature, or "" when it can:
+// lowercase words of letters and digits joined by single dashes, MaxSlug
+// characters at most (bts #135).
+func ValidSlug(slug string) string {
+	if slug == "" {
+		return "a slug cannot be empty"
+	}
+	if !slugRule.MatchString(slug) {
+		return fmt.Sprintf("%q is not a slug: use lowercase words of letters and digits joined by single dashes", slug)
+	}
+	if len(slug) > MaxSlug {
+		return fmt.Sprintf("%q has %d characters; a slug has %d at most", slug, len(slug), MaxSlug)
+	}
+	return ""
+}
+
 // allocate reserves the next feature number and makes the feature's
-// directory under the repository key.
-func allocate(store, key, title string) (id, dir string, err error) {
+// directory under the repository key.  slug names it; "" takes it from
+// the title.
+func allocate(store, key, title, slug string) (id, dir string, err error) {
+	if slug == "" {
+		slug = slugOr(title, "feature")
+	}
 	ids := idsDir(store)
 	if err := os.MkdirAll(ids, 0755); err != nil {
 		return "", "", err
@@ -197,10 +222,12 @@ func allocate(store, key, title string) (id, dir string, err error) {
 			}
 			return "", "", err
 		}
-		id = num + "-" + slugOr(title, "feature")
+		id = num + "-" + slug
 		rel := filepath.Join(filepath.FromSlash(key), id)
 		dir = filepath.Join(store, rel)
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			// Nothing has the number yet, so the next create takes it.
+			_ = os.Remove(filepath.Join(ids, num))
 			return "", "", err
 		}
 		// Relative to the store, so the store can be moved.

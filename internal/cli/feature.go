@@ -32,6 +32,7 @@ func init() {
 	rootCmd.AddCommand(featureCmd)
 
 	featureCreateCmd.Flags().String("title", "", "What the feature delivers")
+	featureCreateCmd.Flags().String("slug", "", "The id's slug, f-NNN-<slug> (default: from the title); lowercase words joined by dashes")
 	featureCreateCmd.Flags().String("ticket", "", "A ticket id (e.g. CU-…); a second create with the same ticket returns the open feature")
 	featureCreateCmd.Flags().String("repo", "", "The repository's remote URL, when not run inside it")
 	featureCreateCmd.Flags().String("base", "", "Base branch (default: origin/HEAD, else main)")
@@ -59,7 +60,8 @@ func init() {
 	featureItemCmd.AddCommand(featureItemAddCmd, featureItemEditCmd, featureItemRemoveCmd, featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd)
 	featureCmd.AddCommand(featureCreateCmd, featureListCmd, featureStatusCmd, featurePathCmd, featureItemCmd,
 		featureConfirmCmd, featureNextCmd, featureContextCmd, featureHarvestCmd, featureReconcileCmd,
-		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd, featureMaxActiveCmd)
+		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd, featureMaxActiveCmd, featureRenameCmd)
+	featureRenameCmd.Flags().String("slug", "", "The new slug: lowercase words joined by dashes")
 	featureSetupCmd.Flags().Bool("clear", false, "Remove the feature's setup")
 	featureSetupCmd.Flags().String("teardown", "", "Command run in each of an item's mutation copies after the run, with the mutation undone, e.g. a reset of a database the worktrees share; \"\" clears it")
 }
@@ -125,6 +127,7 @@ var featureCreateCmd = &cobra.Command{
 		repoFlag, _ := cmd.Flags().GetString("repo")
 		base, _ := cmd.Flags().GetString("base")
 		setup, _ := cmd.Flags().GetString("setup")
+		slug, _ := cmd.Flags().GetString("slug")
 		repo, err := repoForCreate(repoFlag)
 		if err != nil {
 			return err
@@ -133,7 +136,7 @@ var featureCreateCmd = &cobra.Command{
 			cwd, _ := os.Getwd()
 			base = feature.DefaultBase(cwd)
 		}
-		dir, f, existed, err := feature.Create(feature.CreateOptions{Title: title, Ticket: ticket, Repo: repo, Base: base, Setup: setup})
+		dir, f, existed, err := feature.Create(feature.CreateOptions{Title: title, Slug: slug, Ticket: ticket, Repo: repo, Base: base, Setup: setup})
 		if err != nil {
 			return err
 		}
@@ -337,6 +340,35 @@ var featurePathCmd = &cobra.Command{
 			return err
 		}
 		fmt.Println(dir)
+		return nil
+	},
+}
+
+var featureRenameCmd = &cobra.Command{
+	Use:   "rename <feature> --slug <slug>",
+	Short: "Give a draft feature a new slug: f-NNN-<slug>, same number",
+	Long: `The feature's id, its directory in the store and its .ids entry change
+together; f-NNN finds it as before.  Only a draft can be renamed: once it is
+confirmed, closed, linked to Multica or Orca, or another feature's item waits
+for it, its id is written where the store cannot change it.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		slug, _ := cmd.Flags().GetString("slug")
+		if !cmd.Flags().Changed("slug") {
+			return fmt.Errorf("pass --slug <slug>")
+		}
+		dir, err := feature.Find(args[0])
+		if err != nil {
+			return err
+		}
+		newDir, f, err := feature.Rename(dir, slug)
+		if err != nil {
+			return err
+		}
+		if newDir != dir {
+			fmt.Fprintf(os.Stderr, "[bts] feature renamed: %s\n", newDir)
+		}
+		fmt.Println(f.ID)
 		return nil
 	},
 }
