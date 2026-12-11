@@ -272,3 +272,39 @@ func TestAfter_ClaimCancelAndAFailedRead(t *testing.T) {
 		t.Errorf("a cancelled feature holds its dependents with the reason: %+v", s.item("i1").After)
 	}
 }
+
+// Under max_active, status marks the ready items that wait for a slot as
+// queued: an item held by another feature's item is not one of them.
+func TestAfter_MaxActiveDoesNotQueueAHeldItem(t *testing.T) {
+	newFakeMultica(t)
+	fo := newFakeOrca(t)
+	_, b, fa, _ := twoFeatures(t)
+	ref := fa.ID + "/i1"
+	if err := EditItem(b, "i1", ItemSpec{DependsOn: &[]string{ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Confirm(b, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMaxActive(b, 1); err != nil {
+		t.Fatal(err)
+	}
+	acts, err := DispatchOrca(b, OrcaDispatchOptions{Dir: "/coord"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, _ := Load(b)
+	if fo.startedFor(g, "i1") != nil || fo.startedFor(g, "i2") == nil || len(fo.starts) != 1 {
+		t.Fatalf("only i2 starts; i1 waits for %s: %q\n%s", ref, fo.starts, actionText(acts))
+	}
+	s, err := Derive(b, g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkQueued(b, g, s); err != nil {
+		t.Fatal(err)
+	}
+	if w := s.item("i1").Waits; strings.Contains(w, "queued") {
+		t.Fatalf("i1 waits for %s, not for a slot: %q", ref, w)
+	}
+}
