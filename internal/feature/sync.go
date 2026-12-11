@@ -3,6 +3,7 @@ package feature
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,6 +133,103 @@ func frozen(old *Manifest, r *state.RecipeState) bool {
 	return old != nil && old.Outcome != "" && old.Phase == r.Phase
 }
 
+// Superseded says why a feature-bound recipe whose attempt ended
+// (cancelled, or done) can no longer report to it: the item's attempts
+// went on without it.  A cancel makes the item claimable and a done
+// attempt can be followed by a fix-forward, so a later attempt may hold
+// the item; reopening the ended one beside it puts two attempts at work on
+// one item, in two worktrees (bts #218).  Derive and a claim read only the
+// newest attempt, so even a later attempt that ended (released, cancelled)
+// leaves the old one out.  "" when the recipe is not bound to a feature,
+// its attempt has not ended, or no later attempt is in the store.  It
+// does not read the recipe's phase, so a caller that moves a recipe out
+// of the phase its attempt ended in (cancelled, or complete, or finalize
+// for a spec-only type) can refuse the move with it up front, before the
+// move is saved.  It is not a status check: a done attempt a fix-forward
+// followed answers here in its steady state, and a move back into the
+// ended phase is the remedy, never to be refused.
+func Superseded(root, recipeID string) string {
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil || r == nil || r.Feature == "" || r.FeatureDir == "" {
+		return ""
+	}
+	ad, ok := attemptDir(r)
+	if !ok {
+		return ""
+	}
+	var m Manifest
+	if snap := currentSnapshot(ad); snap == "" || state.ReadJSON(filepath.Join(snap, ManifestFile), &m) != nil {
+		return ""
+	}
+	return supersededText(ad, &m, r)
+}
+
+// SupersededError is Sync's refusal to reopen an ended attempt that later
+// attempts followed (Superseded).  A retry cannot clear it: the recipe
+// has to be cancelled, or its work carried into the item's newest attempt.
+type SupersededError struct{ Text string }
+
+func (e *SupersededError) Error() string { return e.Text }
+
+// supersededText is Superseded for the attempt at ad with its snapshot's
+// manifest old.
+func supersededText(ad string, old *Manifest, r *state.RecipeState) string {
+	if old == nil || old.Outcome == "" {
+		return ""
+	}
+	newest := newestLaterAttempt(ad, r.FeatureAttempt)
+	if newest == 0 {
+		return ""
+	}
+	// The remedy puts the recipe back in the phase its attempt ended in,
+	// where its snapshot is a record again (frozen).
+	ended, remedy := "was cancelled", fmt.Sprintf("cancel it again (bts recipe log %s --phase cancelled)", r.ID)
+	switch {
+	case old.Outcome == "done":
+		ended = "finished"
+		remedy = fmt.Sprintf("set it back to %s, where it finished (bts recipe log %s --phase %s --force)", old.Phase, r.ID, old.Phase)
+		if r.Phase == old.Phase {
+			remedy = "leave it in " + old.Phase
+		}
+	case r.Phase == "cancelled":
+		remedy = "leave it cancelled"
+	}
+	return fmt.Sprintf("attempt a%d of item %s %s, and the item's attempts went on without it (the newest is a%d), so this recipe's work no longer reaches the feature: %s, and carry new work into the attempt that holds the item, or into a new claim when none does",
+		r.FeatureAttempt, r.FeatureItem, ended, newest, remedy)
+}
+
+// newestLaterAttempt is the newest attempt of the same item after attempt
+// n, whose directory is ad: one that claimed the item, or is being
+// claimed right now (no claim.json yet, made within claimGrace, which
+// Attempts counts as holding the item).  0 when there is none.
+func newestLaterAttempt(ad string, n int) int {
+	items := filepath.Dir(ad)
+	entries, err := os.ReadDir(items)
+	if err != nil {
+		return 0
+	}
+	newest := 0
+	for _, e := range entries {
+		var k int
+		if !e.IsDir() || len(e.Name()) < 2 || e.Name()[0] != 'a' {
+			continue
+		}
+		if _, err := fmt.Sscanf(e.Name(), "a%d", &k); err != nil || k <= n || fmt.Sprintf("a%d", k) != e.Name() {
+			continue
+		}
+		dir := filepath.Join(items, e.Name())
+		if !fileExists(filepath.Join(dir, ClaimFile)) {
+			if fi, err := os.Stat(dir); err != nil || time.Since(fi.ModTime()) >= claimGrace {
+				continue
+			}
+		}
+		if k > newest {
+			newest = k
+		}
+	}
+	return newest
+}
+
 // staleAge is how old a .staging-* or .prev-* directory must be before a
 // sync removes it as left by a killed sync.
 const staleAge = 10 * time.Minute
@@ -197,6 +295,9 @@ func Sync(root, recipeID string) error {
 	}
 	if frozen(old, r) {
 		return nil
+	}
+	if why := supersededText(ad, old, r); why != "" {
+		return &SupersededError{Text: why}
 	}
 
 	stage := filepath.Join(ad, fmt.Sprintf(".staging-%d-%d", os.Getpid(), time.Now().UnixNano()))
@@ -306,25 +407,37 @@ func Behind(root string, r *state.RecipeState) bool {
 }
 
 // SyncPending syncs every feature-bound recipe in the worktree whose
-// snapshot is behind.  It returns the recipes it synced and the first error.
+// snapshot is behind.  It returns the recipes it synced and the first
+// error, preferring one a retry can clear over a recipe's refusal to
+// reopen its ended attempt (SupersededError), which would otherwise hide
+// it on every run.
 func SyncPending(root string) ([]string, error) {
 	recipes, err := state.ListRecipes(root)
 	if err != nil {
 		return nil, err
 	}
 	var synced []string
-	var first error
+	var first, superseded error
 	for _, r := range recipes {
 		if !Behind(root, r) {
 			continue
 		}
 		if err := Sync(root, r.ID); err != nil {
-			if first == nil {
+			var se *SupersededError
+			switch {
+			case errors.As(err, &se):
+				if superseded == nil {
+					superseded = fmt.Errorf("%s: %w", r.ID, err)
+				}
+			case first == nil:
 				first = fmt.Errorf("%s: %w", r.ID, err)
 			}
 			continue
 		}
 		synced = append(synced, r.ID)
+	}
+	if first == nil {
+		first = superseded
 	}
 	return synced, first
 }
@@ -337,6 +450,11 @@ func OnPhaseChange(root, recipeID, from, to string) {
 		return
 	}
 	if err := Sync(root, recipeID); err != nil {
+		var se *SupersededError
+		if errors.As(err, &se) {
+			fmt.Fprintf(os.Stderr, "[bts] warning: feature store not updated for %s (%s → %s): %v\n", recipeID, from, to, err)
+			return
+		}
 		fmt.Fprintf(os.Stderr, "[bts] warning: feature store not updated for %s (%s → %s): %v; the next turn end or session start retries it, or run bts feature harvest\n", recipeID, from, to, err)
 	}
 }
