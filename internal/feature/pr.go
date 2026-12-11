@@ -70,19 +70,30 @@ func MissingIssue(root, featureID, item string, pr *PRRecord) (int, error) {
 	if err := json.Unmarshal(out, &v); err != nil {
 		return it.Issue, err
 	}
-	if closesIssue(v.Body, it.Issue) {
+	if closesIssue(v.Body, it.Issue, f.Repo.Key) {
 		return 0, nil
 	}
 	return it.Issue, nil
 }
 
-// closingRef matches GitHub's closing keywords before an issue number.
-var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b`)
+// closingRef matches a GitHub closing keyword before an issue: #n,
+// owner/repo#n, or the issue's URL.
+var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(?:(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)#|#)(\d+)\b`)
 
-// closesIssue reports whether body closes issue n with a closing keyword.
-func closesIssue(body string, n int) bool {
+// closesIssue reports whether body closes issue n of the repository whose
+// key is repoKey (github.com/<owner>/<repo>) with a closing keyword; a
+// reference to another repository's issue does not count.
+func closesIssue(body string, n int, repoKey string) bool {
+	own := strings.ToLower(strings.TrimPrefix(repoKey, "github.com/"))
 	for _, m := range closingRef.FindAllStringSubmatch(body, -1) {
-		if m[1] == strconv.Itoa(n) {
+		if m[3] != strconv.Itoa(n) {
+			continue
+		}
+		repo := m[1]
+		if repo == "" {
+			repo = m[2]
+		}
+		if repo == "" || strings.EqualFold(repo, own) {
 			return true
 		}
 	}

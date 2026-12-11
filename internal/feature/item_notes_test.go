@@ -143,12 +143,49 @@ func TestItemNotes_RemovedItemKeepsThem(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	found := false
 	for _, it := range s.Items {
-		if it.ID == gone && (!it.Removed || it.Notes != "Glass last.") {
-			t.Errorf("the removed item keeps its confirmed notes: %+v", it)
+		if it.ID == gone {
+			found = true
+			if !it.Removed || it.Notes != "Glass last." {
+				t.Errorf("the removed item keeps its confirmed notes: %+v", it)
+			}
 		}
 		if it.ID == keep && it.Notes != "" {
 			t.Errorf("%s has no notes: %+v", keep, it)
+		}
+	}
+	if !found {
+		t.Fatalf("the removed item stays in status until the next confirmation: %+v", s.Items)
+	}
+}
+
+func TestClosesIssue(t *testing.T) {
+	const key = "github.com/org/app"
+	for body, want := range map[string]bool{
+		"Closes #34":        true,
+		"closed #34":        true,
+		"Fix #34":           true,
+		"fixes: #34":        true,
+		"FIXED #34":         true,
+		"Resolve #34":       true,
+		"resolves #34":      true,
+		"resolved #34":      true,
+		"Close #34":         true,
+		"Closes org/app#34": true,
+		"Closes Org/App#34": true,
+		"Closes https://github.com/org/app/issues/34":  true,
+		"Fixes: https://github.com/org/app/issues/34.": true,
+		"Closes #340":          false,
+		"Closes #3":            false,
+		"See #34":              false,
+		"Closes other/repo#34": false,
+		"Closes https://github.com/other/repo/issues/34": false,
+		"disclose #34":               false,
+		"We resolved\n\n#34 is next": false,
+	} {
+		if got := closesIssue(body, 34, key); got != want {
+			t.Errorf("closesIssue(%q, 34) = %v, want %v", body, got, want)
 		}
 	}
 }

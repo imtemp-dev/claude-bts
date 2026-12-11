@@ -20,7 +20,8 @@ import (
 // release must not erase a fork point).  2 added feature.json's multica link,
 // 3 its orca link, 4 an item's after (another feature's items it waits for)
 // and, in the same release, an item's notes and closing issue (bts #136):
-// no release wrote 4 without them.
+// no release wrote 4 without them (a build from main between the two
+// commits did, and drops them on a save).
 const Schema = 4
 
 // File names inside a feature directory.
