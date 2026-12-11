@@ -194,8 +194,8 @@ type ItemStatus struct {
 	DoneAttempt *AttemptRef `json:"done_attempt,omitempty"`
 	Removed     bool        `json:"removed_pending_confirmation,omitempty"`
 	Merged      bool        `json:"merged,omitempty"`
-	Issue       int         `json:"issue,omitempty"` // the GitHub issue its pull request closes (bts #136)
-	Notes       string      `json:"notes,omitempty"` // the working plan's notes (bts #136)
+	Issue       int         `json:"github_issue,omitempty"` // the GitHub issue its pull request closes (bts #136)
+	Notes       string      `json:"notes,omitempty"`        // the working plan's notes; a change waits for a confirmation, as Pending says (bts #136)
 	// PR is the item's pull request: the newest attempt that opened one,
 	// which need not be the latest attempt.  Status read the latest
 	// attempt's only, so a fix-forward not pushed yet, or an a2 still open
@@ -316,7 +316,7 @@ func Derive(dir string, f *Feature) (*Status, error) {
 	removed := map[string]bool{}
 	for _, p := range confirmed {
 		if f.Item(p.ID) == nil {
-			items = append(items, Item{ID: p.ID, Title: p.Title, Type: p.Type, Express: p.Express, DependsOn: p.DependsOn, After: p.After})
+			items = append(items, Item{ID: p.ID, Title: p.Title, Type: p.Type, Express: p.Express, DependsOn: p.DependsOn, After: p.After, Notes: p.Notes})
 			removed[p.ID] = true
 			if _, ok := st[p.ID]; !ok {
 				st[p.ID] = 0

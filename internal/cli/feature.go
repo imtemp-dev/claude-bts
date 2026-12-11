@@ -54,7 +54,7 @@ func init() {
 		c.Flags().Bool("express", false, "Express mode (build only)")
 		c.Flags().StringSlice("depends-on", nil, "Items this one needs done first (comma-separated); <feature>/<item> names another feature's item, which must merge into the base branch first.  On edit the list replaces both kinds")
 		c.Flags().String("notes", "", "The item's own plan, which its worker reads in bts feature context; a confirmation covers it.  On edit \"\" clears it")
-		c.Flags().Int("issue", 0, "The GitHub issue the item's pull request closes: bts feature pr adds \"Closes #<n>\".  It needs no new confirmation; on edit 0 clears it")
+		c.Flags().Int("issue", 0, "The GitHub issue the item's pull request closes: bts feature pr writes \"Closes #<n>\" when it opens the pull request.  It needs no new confirmation; on edit 0 clears it")
 	}
 	for _, c := range []*cobra.Command{featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd} {
 		c.Flags().String("answer", "", "The user's words")
@@ -276,9 +276,15 @@ worker, and each worker that reported before its answer reached it.  With
 				line += "  ← " + strings.Join(it.DependsOn, ",")
 			}
 			if it.Issue > 0 {
-				line += fmt.Sprintf("  #%d", it.Issue)
+				line += fmt.Sprintf("  closes #%d", it.Issue)
 			}
 			fmt.Println(line)
+			// The user confirms notes, so status shows them (bts #136).
+			if it.Notes != "" {
+				for _, l := range strings.Split(it.Notes, "\n") {
+					fmt.Println(strings.TrimRight("        notes: "+l, " "))
+				}
+			}
 			for _, a := range it.After {
 				if a.Met {
 					fmt.Printf("        after %s: merged\n", a.Ref)

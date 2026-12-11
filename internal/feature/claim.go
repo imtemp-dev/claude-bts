@@ -266,7 +266,7 @@ func (c *Claimed) RestoreAmended(root string) error {
 // Write records the claim, once the recipe id is known.
 func (c *Claimed) Write(root, recipeID, multicaIssue string) error {
 	cl := &Claim{
-		Schema: Schema, Feature: c.Feature.ID, FeatureDir: c.Dir, Item: c.Item.ID, Attempt: c.Attempt,
+		Schema: RecordSchema, Feature: c.Feature.ID, FeatureDir: c.Dir, Item: c.Item.ID, Attempt: c.Attempt,
 		Kind: c.Kind, Amends: c.Amends, RecipeID: recipeID, RecipeType: c.RecipeType, Confirmation: c.Confirmation,
 		Worktree: root, StartSHA: headSHA(root), Branch: branch(root), MulticaIssue: multicaIssue,
 		BtsVersion: version.GetVersion(), ClaimedAt: now(),

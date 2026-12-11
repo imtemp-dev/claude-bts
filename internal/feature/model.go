@@ -14,13 +14,32 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
-// Schema is the version of feature.json, claim.json and manifest.json this
-// build writes.  A build refuses to write a file whose schema is newer: its
-// structs would drop the fields it does not know (a rollback to an older
-// release must not erase a fork point).  2 added feature.json's multica link,
-// 3 its orca link, 4 an item's after (another feature's items it waits for),
-// 5 an item's notes and issue (bts #136).
+// Schema is the newest version of feature.json, claim.json and
+// manifest.json this build knows.  A build refuses to write a file whose
+// schema is newer: its structs would drop the fields it does not know (a
+// rollback to an older release must not erase a fork point).  2 added
+// feature.json's multica link, 3 its orca link, 4 an item's after (another
+// feature's items it waits for), 5 an item's notes and closing issue
+// (bts #136).
 const Schema = 5
+
+// RecordSchema is the version of the records a worker writes (claim.json,
+// manifest.json, pr.json, restack records).  None changed in 5, so they
+// stay at 4, and a worker still on a schema 4 build keeps syncing an item
+// a newer build synced before it.
+const RecordSchema = 4
+
+// featureSchema is the lowest version that holds f: 5 only when an item
+// has notes or an issue, so a feature without them stays open to a schema
+// 4 build after a rollback.
+func featureSchema(f *Feature) int {
+	for _, it := range f.Items {
+		if it.Notes != "" || it.Issue != 0 {
+			return 5
+		}
+	}
+	return 4
+}
 
 // File names inside a feature directory.
 const (
@@ -84,7 +103,8 @@ type Item struct {
 	// Issue is the GitHub issue the item's pull request closes.  It is a
 	// link, not part of the plan, so it changes with no new confirmation
 	// and feature pr reads it when it opens the pull request (bts #136).
-	Issue int `json:"issue,omitempty"`
+	// The key is not "issue", which a Multica link uses for its own ids.
+	Issue int `json:"github_issue,omitempty"`
 }
 
 // Decision is a choice made with the user's words beside it.
@@ -291,7 +311,7 @@ func sameRepo(a, b string) bool {
 
 // save writes feature.json with its rev bumped and logs the change.
 func save(dir, action, detail string, f *Feature) error {
-	f.Schema = Schema
+	f.Schema = featureSchema(f)
 	f.Rev++
 	if err := state.WriteJSON(filepath.Join(dir, FeatureFile), f); err != nil {
 		return err
@@ -446,7 +466,7 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 		return "", nil, false, err
 	}
 	f = &Feature{
-		Schema:     Schema,
+		Schema:     featureSchema(&Feature{}),
 		ID:         id,
 		Title:      strings.TrimSpace(o.Title),
 		Ticket:     strings.TrimSpace(o.Ticket),

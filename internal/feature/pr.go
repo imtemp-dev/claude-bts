@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -38,6 +39,29 @@ type PRRecord struct {
 	// worktree, with --leave-uncommitted (bts #159).
 	LeftUncommitted []string `json:"left_uncommitted,omitempty"`
 	UpdatedAt       string   `json:"updated_at,omitempty"`
+	// Closes are the issues bts wrote "Closes #n" for when it opened the
+	// pull request; a pull request bts did not open has none (bts #136).
+	Closes []int `json:"closes,omitempty"`
+}
+
+// MissingIssue is the item's issue when the pull request bts did not just
+// open lacks its closing reference: bts writes the body only when it opens
+// one, so an issue set later, or a teammate's draft the item continued,
+// needs "Closes #n" by hand.  0 when nothing is missing (bts #136).
+func MissingIssue(featureID, item string, pr *PRRecord) int {
+	dir, err := Find(featureID)
+	if err != nil || pr == nil {
+		return 0
+	}
+	f, err := Load(dir)
+	if err != nil {
+		return 0
+	}
+	it := f.Item(item)
+	if it == nil || it.Issue <= 0 || slices.Contains(pr.Closes, it.Issue) {
+		return 0
+	}
+	return it.Issue
 }
 
 // RestackRecord is one rebase of the item's branch that bts pushed: onto
@@ -806,7 +830,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		return nil, false, err
 	}
 
-	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left}
+	rec := &PRRecord{Schema: RecordSchema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left}
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
 		return nil, false, err
 	}
@@ -840,6 +864,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 				rec.Number = v.Number
 			}
 		}
+		rec.Closes = o.Closes
 		created = true
 	}
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
@@ -992,7 +1017,7 @@ func rebaseOf(root, old, fork string) (lost []string, newFork string, err error)
 func recordRebase(ad, base, oldFork, newFork, head string) error {
 	var list []RestackRecord
 	_ = state.ReadJSON(filepath.Join(ad, RestackFile), &list)
-	list = append(list, RestackRecord{Schema: Schema, FromRef: base, ToRef: base, OldFork: oldFork, NewFork: newFork, HeadSHA: head, At: now()})
+	list = append(list, RestackRecord{Schema: RecordSchema, FromRef: base, ToRef: base, OldFork: oldFork, NewFork: newFork, HeadSHA: head, At: now()})
 	return state.WriteJSON(filepath.Join(ad, RestackFile), list)
 }
 
@@ -1100,7 +1125,7 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, fmt.Errorf("rebased, but the push was refused (origin's %s is no longer %s?); the branch is back as it was: %w", pr.Branch, short(pr.HeadSHA), err)
 	}
 	newFork, _ := gitRun(root, "merge-base", onto, "HEAD")
-	rec := RestackRecord{Schema: Schema, FromRef: pr.Base, ToRef: target, OldFork: fork, NewFork: newFork, HeadSHA: head, At: now()}
+	rec := RestackRecord{Schema: RecordSchema, FromRef: pr.Base, ToRef: target, OldFork: fork, NewFork: newFork, HeadSHA: head, At: now()}
 	var list []RestackRecord
 	_ = state.ReadJSON(filepath.Join(pc.ad, RestackFile), &list)
 	list = append(list, rec)
@@ -1263,7 +1288,7 @@ func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecor
 	if !stale {
 		// Already moved (by hand, or an earlier restack): nothing to do.
 		head := headSHA(root)
-		return &RestackRecord{Schema: Schema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: fork, HeadSHA: head, At: now(), Noop: true}, nil
+		return &RestackRecord{Schema: RecordSchema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: fork, HeadSHA: head, At: now(), Noop: true}, nil
 	}
 	if err := rebaseReady(root); err != nil {
 		return nil, err
@@ -1274,7 +1299,7 @@ func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecor
 		return nil, fmt.Errorf("rebase onto %s stopped on a conflict, and was aborted; resolve it by hand: %w", onto, err)
 	}
 	newFork, _ := gitRun(root, "merge-base", onto, "HEAD")
-	rec := RestackRecord{Schema: Schema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: newFork, HeadSHA: headSHA(root), At: now()}
+	rec := RestackRecord{Schema: RecordSchema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: newFork, HeadSHA: headSHA(root), At: now()}
 	var list []RestackRecord
 	_ = state.ReadJSON(filepath.Join(pc.ad, RestackFile), &list)
 	list = append(list, rec)

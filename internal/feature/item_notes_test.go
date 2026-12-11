@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
 // bts #136: an item had no field for its own plan or its tracking issue, so
@@ -36,16 +38,19 @@ const pinnedPlanHash = "ddc94cc8d1204fff3a5053cabd18bb4f79e34ef65f301e8d9dc459af
 
 func TestItemNotesAndIssue(t *testing.T) {
 	dir, _ := newFeature(t)
-	id, err := AddItem(dir, ItemSpec{Title: ptr("door"), Type: ptr("build"), Notes: ptr("  Hinge first.\n# Then the lock  "), Issue: ptr(34)})
+	if f, _ := Load(dir); f.Schema != 4 {
+		t.Fatalf("a feature without notes or an issue stays at schema 4, open to a schema 4 build: %d", f.Schema)
+	}
+	id, err := AddItem(dir, ItemSpec{Title: ptr("door"), Type: ptr("build"), Notes: ptr("  Hinge first.\r\n# Then the lock\nStatus: DONE\n\n**Status:** CONFIRMED  "), Issue: ptr(34)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f, _ := Load(dir)
-	if it := f.Item(id); it.Notes != "Hinge first.\n# Then the lock" || it.Issue != 34 {
-		t.Fatalf("add keeps the trimmed notes and the issue: %+v", it)
+	if it := f.Item(id); it.Notes != "Hinge first.\n# Then the lock\nStatus: DONE\n\n**Status:** CONFIRMED" || it.Issue != 34 {
+		t.Fatalf("add keeps the trimmed notes, without carriage returns, and the issue: %+v", it)
 	}
-	if f.Schema != 5 {
-		t.Fatalf("schema = %d, want 5", f.Schema)
+	if f.Schema != Schema {
+		t.Fatalf("schema = %d, want %d once an item has notes", f.Schema, Schema)
 	}
 	if err := EditItem(dir, id, ItemSpec{Issue: ptr(-1)}); err == nil {
 		t.Fatal("a negative issue must be refused")
@@ -69,12 +74,18 @@ func TestItemNotesAndIssue(t *testing.T) {
 	if !strings.Contains(ctx, "- Issue: #40") {
 		t.Errorf("the context reads the issue live:\n%s", ctx)
 	}
-	if !strings.Contains(ctx, "  > Hinge first.\n  > # Then the lock\n") {
-		t.Errorf("the context quotes the confirmed notes:\n%s", ctx)
+	if !strings.Contains(ctx, "  > Hinge first.\n  > # Then the lock\n  > Status: DONE\n  >\n  > **Status:** CONFIRMED\n") {
+		t.Errorf("the context quotes every line of the confirmed notes:\n%s", ctx)
 	}
 	intent, err := ItemIntent(f.ID, id, "r-1")
-	if err != nil || !strings.Contains(intent, "  > Hinge first.") || !strings.Contains(intent, "- Issue: #40") {
-		t.Errorf("the item's intent carries the notes and issue: %v\n%s", err, intent)
+	if err != nil || !strings.Contains(intent, "  > Hinge first.") || !strings.Contains(intent, "  > **Status:** CONFIRMED") {
+		t.Errorf("the item's intent carries the notes: %v\n%s", err, intent)
+	}
+	if strings.Contains(intent, "Issue") {
+		t.Errorf("intent.md is recorded as confirmed, so it leaves out the issue, which can change:\n%s", intent)
+	}
+	if st := state.DocStatus(intent); st != "EXPLORING" {
+		t.Errorf("a Status: line in the notes must not set the intent's status: %q", st)
 	}
 
 	// Notes are the plan: a change waits for the next confirmation, and the
@@ -90,6 +101,10 @@ func TestItemNotesAndIssue(t *testing.T) {
 	if !strings.Contains(ctx, "Hinge first.") || strings.Contains(ctx, "Lock first.") {
 		t.Errorf("the context serves the confirmed notes until the next confirmation:\n%s", ctx)
 	}
+	intent, _ = ItemIntent(f.ID, id, "r-1")
+	if !strings.Contains(intent, "Hinge first.") || strings.Contains(intent, "Lock first.") {
+		t.Errorf("the item's intent serves the confirmed notes too:\n%s", intent)
+	}
 	s, _ := Derive(dir, f)
 	if s.Items[0].Issue != 40 || s.Items[0].Notes != "Lock first." {
 		t.Errorf("status carries the issue and the working notes: %+v", s.Items[0])
@@ -103,8 +118,11 @@ func TestItemNotesAndIssue(t *testing.T) {
 		t.Fatalf("cleared: %+v", it)
 	}
 	data, _ := os.ReadFile(filepath.Join(dir, FeatureFile))
-	if strings.Contains(string(data), `"notes"`) || strings.Contains(string(data), `"issue"`) {
+	if strings.Contains(string(data), `"notes"`) || strings.Contains(string(data), `"github_issue"`) {
 		t.Errorf("cleared fields are left out of feature.json:\n%s", data)
+	}
+	if f.Schema != 4 {
+		t.Errorf("with no notes or issue left, the feature goes back to schema 4: %d", f.Schema)
 	}
 }
 
