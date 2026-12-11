@@ -8,6 +8,8 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -22,6 +24,62 @@ type shellRun struct {
 	// interrupt, bts #78), so its process group was killed.
 	Interrupted bool
 	Output      []byte
+	// Signal: the command was given BTS_STARTED_FILE (bts #89, #163).
+	// Started: it touched the file, StartedAfter into the run.
+	// StoppedWaiting: a --wait-timeout ran out before it did; the run also
+	// reads as TimedOut, so a caller that ignores this stays fail-closed.
+	Signal         bool
+	Started        bool
+	StartedAfter   time.Duration
+	StoppedWaiting bool
+	WaitSec        int
+}
+
+// startedFileEnv names the file a command touches once it holds what it
+// waited for (a lock, a device, a lane) and its work begins.
+const startedFileEnv = "BTS_STARTED_FILE"
+
+// shellOpts are a run's options beyond its timeout.  StartSignal exports
+// BTS_STARTED_FILE and notes when the command touches it.  WaitSec > 0
+// also moves the clock: until the touch only WaitSec counts, and from the
+// touch the timeout does; a command that never touches it is stopped
+// after WaitSec as waiting.  The first touch alone counts.
+type shellOpts struct {
+	Env         []string
+	StartSignal bool
+	WaitSec     int
+}
+
+// harnessCapSec is the agent harness's limit on one background task
+// (Claude Code: 2 hours), which no bts budget lifts.
+const harnessCapSec = 7200
+
+// waitBudgetWarning warns when a wait budget, the timeout and the 30s
+// grace together exceed the agent harness's cap on a background task, or
+// returns "".
+func waitBudgetWarning(waitSec, timeoutSec int) string {
+	if waitSec <= 0 {
+		return ""
+	}
+	total := waitSec + runTimeout(timeoutSec) + int(killGrace/time.Second)
+	if total <= harnessCapSec {
+		return ""
+	}
+	return fmt.Sprintf("[bts] warning: --wait-timeout %ds, --timeout %ds and the %s stop grace add up to %ds, past the agent harness's %ds limit on a background task: "+
+		"the harness may stop this run first; run it in the foreground or lower the budgets", waitSec, runTimeout(timeoutSec), killGrace, total, harnessCapSec)
+}
+
+// startNote says how far a run that the timeout stopped had come: whether
+// it signalled a start, and when.  It is "" for a run given no signal.
+func startNote(run *shellRun) string {
+	switch {
+	case run == nil || !run.Signal:
+		return ""
+	case run.Started:
+		return fmt.Sprintf("it signalled its start %ds in", int(run.StartedAfter.Round(time.Second)/time.Second))
+	}
+	return "it had not touched $" + startedFileEnv + ", so it may still have been waiting for a lock, device or lane: " +
+		"have it touch the file once it holds them, and pass --wait-timeout for the wait"
 }
 
 // runShellCommand runs cmdStr via `sh -c` at root, tees its output to sink,
@@ -54,9 +112,39 @@ func runTimeout(sec int) int {
 // on a timeout and the run reads as Interrupted.  Every other caller keeps
 // runShellCommand.
 func runShellCommandIn(parent context.Context, root, cmdStr string, env []string, timeoutSec int, sink io.Writer) (*shellRun, error) {
+	return runShellCommandOpts(parent, root, cmdStr, shellOpts{Env: env}, timeoutSec, sink)
+}
+
+// startPoll is how often a run given a start signal looks for the touch.
+var startPoll = 100 * time.Millisecond
+
+// runShellCommandOpts is runShellCommandIn with a start signal and a wait
+// budget (shellOpts).
+func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpts, timeoutSec int, sink io.Writer) (*shellRun, error) {
 	timeoutSec = runTimeout(timeoutSec)
-	ctx, cancel := context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
+	if o.WaitSec > 0 {
+		o.StartSignal = true
+	}
+	var ctx context.Context
+	var cancel context.CancelFunc
+	if o.WaitSec > 0 {
+		ctx, cancel = context.WithCancel(parent) // the watcher below keeps the clock
+	} else {
+		ctx, cancel = context.WithTimeout(parent, time.Duration(timeoutSec)*time.Second)
+	}
 	defer cancel()
+
+	env := o.Env
+	var startFile string
+	if o.StartSignal {
+		dir, err := os.MkdirTemp("", "bts-start-")
+		if err != nil {
+			return nil, fmt.Errorf("start signal file: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		startFile = filepath.Join(dir, "started")
+		env = append(append([]string{}, env...), startedFileEnv+"="+startFile)
+	}
 
 	var buf bytes.Buffer
 	out := io.MultiWriter(sink, &buf)
@@ -107,8 +195,54 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 	}
 	cmd.WaitDelay = 5 * time.Second
 
+	// The watcher notes the start signal and, with a wait budget, keeps the
+	// clock: WaitSec from launch until the touch, the timeout from it.
+	launch := time.Now()
+	var mu sync.Mutex
+	var started, expired, expiredWaiting bool
+	var startedAfter time.Duration
+	stopWatch, watchDone := make(chan struct{}), make(chan struct{})
+	if o.StartSignal {
+		go func() {
+			defer close(watchDone)
+			deadline := launch.Add(time.Duration(o.WaitSec) * time.Second)
+			tick := time.NewTicker(startPoll)
+			defer tick.Stop()
+			for {
+				select {
+				case <-stopWatch:
+					return
+				case now := <-tick.C:
+					mu.Lock()
+					if !started {
+						if _, err := os.Stat(startFile); err == nil {
+							started, startedAfter = true, now.Sub(launch)
+							deadline = now.Add(time.Duration(timeoutSec) * time.Second)
+						}
+					}
+					if o.WaitSec > 0 && now.After(deadline) {
+						expired, expiredWaiting = true, !started
+						mu.Unlock()
+						cancel()
+						return
+					}
+					mu.Unlock()
+				}
+			}
+		}()
+	} else {
+		close(watchDone)
+	}
+
 	runErr := cmd.Run()
-	timedOut := ctx.Err() == context.DeadlineExceeded
+	close(stopWatch)
+	<-watchDone
+	if o.StartSignal && !started {
+		if _, err := os.Stat(startFile); err == nil { // touched since the last look
+			started, startedAfter = true, time.Since(launch)
+		}
+	}
+	timedOut := ctx.Err() == context.DeadlineExceeded || expired
 	interrupted := !timedOut && parent.Err() != nil
 
 	exitCode := 0
@@ -133,11 +267,20 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 		// every reader goes by TimedOut, and the messages name the 137.
 		exitCode = 137
 		line := fmt.Sprintf("\n[bts] TIMEOUT: stopped after %ds: SIGTERM to its process group", timeoutSec)
+		switch {
+		case expiredWaiting:
+			line = fmt.Sprintf("\n[bts] TIMEOUT: stopped while waiting: no start signal ($%s) within the %ds --wait-timeout: SIGTERM to its process group",
+				startedFileEnv, o.WaitSec)
+		case expired:
+			line = fmt.Sprintf("\n[bts] TIMEOUT: stopped %ds after its start signal (it waited %ds before it): SIGTERM to its process group",
+				timeoutSec, int(startedAfter.Round(time.Second)/time.Second))
+		}
 		if escalated {
 			line += fmt.Sprintf(", then SIGKILL after %s, as it was still running", grace)
 		}
 		fmt.Fprintln(&buf, line)
 		fmt.Fprintln(sink, line)
 	}
-	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Interrupted: interrupted, Output: buf.Bytes()}, nil
+	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Interrupted: interrupted, Output: buf.Bytes(),
+		Signal: o.StartSignal, Started: started, StartedAfter: startedAfter, StoppedWaiting: expiredWaiting, WaitSec: o.WaitSec}, nil
 }

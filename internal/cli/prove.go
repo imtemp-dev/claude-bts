@@ -42,7 +42,8 @@ func init() {
 	proveRunCmd.Flags().StringSlice("evidence", nil, "File the drive must leave behind, relative to the project root (repeatable)")
 	proveRunCmd.Flags().String("verdict", "", `File the drive writes its checks to, relative to the project root: {"checks": [{"check": "...", "pass": true|false}]} (required)`)
 	_ = proveRunCmd.MarkFlagRequired("verdict")
-	proveRunCmd.Flags().Int("timeout", 900, "Seconds before the drive is stopped, waiting for a device or lane included: SIGTERM to its process group, so its TERM trap can clean up, then SIGKILL if any of it still runs 30s later")
+	proveRunCmd.Flags().Int("timeout", 900, "Seconds before the drive is stopped, waiting for a device or lane included unless --wait-timeout is given: SIGTERM to its process group, so its TERM trap can clean up, then SIGKILL if any of it still runs 30s later")
+	proveRunCmd.Flags().Int("wait-timeout", 0, "Seconds the drive may wait for a device or lane before it touches $BTS_STARTED_FILE; --timeout then counts from the touch.  A drive still waiting when this runs out is stopped and records nothing.  0: --timeout counts from launch")
 	proveRunCmd.Flags().Bool("resume", false, "Skip the drive when the journey's last drive, with the same --cmd, --evidence and --verdict, passed on the code as it is now (for rerunning a batch that died part-way; a drive script edited since is not noticed)")
 	_ = proveRunCmd.MarkFlagRequired("journey")
 	_ = proveRunCmd.MarkFlagRequired("cmd")
@@ -112,12 +113,23 @@ var proveRunCmd = &cobra.Command{
 				return nil
 			}
 		}
-		j, err := executeProveRun(root, args[0], journey, cmdStr, evidence, verdict, timeout, os.Stdout)
+		wait, _ := cmd.Flags().GetInt("wait-timeout")
+		if wait < 0 {
+			return errors.New("--wait-timeout must be 0 or more seconds")
+		}
+		if w := waitBudgetWarning(wait, timeout); w != "" {
+			fmt.Fprintln(os.Stderr, w)
+		}
+		j, run, err := executeProveRunWait(root, args[0], journey, cmdStr, evidence, verdict, timeout, wait, os.Stdout)
 		if err != nil {
 			return err
 		}
+		if run.StoppedWaiting {
+			fmt.Println("\n" + stoppedWaitingLine(journey+" drive", run, "prove.json"))
+			os.Exit(1)
+		}
 		if !j.Passed() {
-			fmt.Println("\n" + proveFailedLine(journey, j, timeout))
+			fmt.Println("\n" + proveFailedLineFor(journey, j, timeout, run))
 			os.Exit(1)
 		}
 		fmt.Println("\n" + provePassedLine(journey, j))
@@ -326,11 +338,21 @@ func proveAlready(root, recipeID, journey, cmdStr string, evidence []string, ver
 // proveFailedLine is the line `bts prove run` prints for a drive that did
 // not pass.
 func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
+	return proveFailedLineFor(journey, j, timeoutSec, nil)
+}
+
+// proveFailedLineFor is proveFailedLine that, for a drive given the start
+// signal, says whether it had signalled its start when it was stopped.
+func proveFailedLineFor(journey string, j *state.Journey, timeoutSec int, run *shellRun) string {
 	exit := fmt.Sprintf("exit=%d", j.Run.ExitCode)
 	if j.Run.TimedOut {
 		// The drive never finished, a wait for a device or lane included
 		// (bts #154, #224).
-		exit += fmt.Sprintf(" TIMED OUT after %ds (killed while still running; pass a larger --timeout if the drive waits for a device or lane)", runTimeout(timeoutSec))
+		why := "pass a larger --timeout if the drive waits for a device or lane"
+		if note := startNote(run); note != "" {
+			why = note
+		}
+		exit += fmt.Sprintf(" TIMED OUT after %ds (killed while still running; %s)", runTimeout(timeoutSec), why)
 	}
 	l := fmt.Sprintf("[bts] %s FAILED: %s, checks %d, failed %v, evidence missing %v", journey, exit, j.Checks, j.ChecksFailed, j.EvidenceMissing)
 	if j.Run.CodeHashAtStart != "" {
@@ -363,25 +385,38 @@ func provePassedLine(journey string, j *state.Journey) string {
 }
 
 func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, verdict string, timeoutSec int, sink io.Writer) (*state.Journey, error) {
+	j, _, err := executeProveRunWait(root, recipeID, journey, cmdStr, evidence, verdict, timeoutSec, 0, sink)
+	return j, err
+}
+
+// executeProveRunWait is executeProveRun with the start signal and a wait
+// budget (bts #163).  A drive stopped while waiting for its lane or device
+// records nothing in prove.json and returns a nil journey: it never drove.
+func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []string, verdict string, timeoutSec, waitSec int, sink io.Writer) (*state.Journey, *shellRun, error) {
 	rec, err := loadOrNewProve(root, recipeID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if rec.Journeys[journey] == nil {
-		return nil, fmt.Errorf("%s is not a planned journey; plan it first with `bts prove plan %s --journey %s`", journey, recipeID, journey)
+		return nil, nil, fmt.Errorf("%s is not a planned journey; plan it first with `bts prove plan %s --journey %s`", journey, recipeID, journey)
 	}
 	if strings.TrimSpace(verdict) == "" {
-		return nil, errors.New("--verdict is required: the file where the drive writes each check and whether it passed")
+		return nil, nil, errors.New("--verdict is required: the file where the drive writes each check and whether it passed")
 	}
 	for _, e := range append(append([]string{}, evidence...), verdict) {
 		if filepath.IsAbs(e) || strings.HasPrefix(filepath.ToSlash(filepath.Clean(e)), "../") {
-			return nil, fmt.Errorf("evidence %q must be a path inside the project", e)
+			return nil, nil, fmt.Errorf("evidence %q must be a path inside the project", e)
 		}
 	}
 	started := time.Now()
-	run, err := runRecorded(root, recipeID, cmdStr, timeoutSec, "prove-"+journey+".log", sink)
+	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec}, "prove-"+journey+".log", sink)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if sr.StoppedWaiting {
+		appendEvidenceChangelog(root, recipeID, "prove",
+			fmt.Sprintf("run %s stopped while waiting: no start signal within %ds; not recorded", journey, waitSec), "")
+		return nil, sr, nil
 	}
 	checks, failed, verdictErr := readVerdict(filepath.Join(root, verdict), started)
 	var missing []string
@@ -405,7 +440,7 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	result := "passed"
 	if !j.Passed() {
@@ -417,7 +452,7 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 	appendEvidenceChangelog(root, recipeID, "prove",
 		fmt.Sprintf("run %s %s: %s, checks %d (%d failed), evidence %d/%d", journey, result, state.ExitText(run.ExitCode, run.TimedOut),
 			j.Checks, len(j.ChecksFailed), len(evidence)-len(missing), len(evidence)), run.CodeHash)
-	return j, nil
+	return j, sr, nil
 }
 
 // readVerdict reads the checks a drive wrote: {"checks": [{"check": "<what
