@@ -498,8 +498,8 @@ func (e *notRerunError) Error() string {
 	fmt.Fprintf(&b, "\nFor each, break its guard again in a new patch against the current code: "+
 		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`, "+
 		"or record `--not-mutable \"<reason>\"` if the guard is gone.  "+
-		"A patch applies only as written (bts #268): where a reason names text equal to a patch's lines, "+
-		"check that it is still the invariant's guard before breaking it there, since a patch aimed at other code records a kill of a guard it never broke.", e.recipeID)
+		"A patch applies only as written, and only where it stands once (bts #268, #284): where a reason names places that hold a patch's lines, "+
+		"check that the one you aim at is still the invariant's guard before breaking it there, since a patch aimed at other code records a kill of a guard it never broke.", e.recipeID)
 	return b.String()
 }
 
@@ -892,7 +892,16 @@ func warnSchemaMutation(inv string, files []string, sink io.Writer) {
 // says why (whyStale).  The user's apply.ignoreWhitespace and attributes
 // file are turned off, so git matches lines as written.  git exits 1 when
 // a patch does not apply and 128 when it cannot read one.
+//
+// Even as written, git puts a hunk at the place nearest its header where
+// its old side stands, so a hunk whose old side stands twice could land on
+// the other block once its own changed (bts #284).  A patch is applied
+// only where each hunk's old side stands once among the places git may put
+// it; one that stands twice is refused, when it is recorded and after.
 func applyMutation(dir string, patch []byte) error {
+	if why := standsTwice(dir, patch); why != "" {
+		return fmt.Errorf("the patch could change other code than it was written for: %s", why)
+	}
 	cmd := exec.Command("git", "-c", "apply.ignoreWhitespace=no", "-c", "core.attributesFile="+os.DevNull,
 		"apply", "--whitespace=nowarn", "-")
 	cmd.Dir = dir
