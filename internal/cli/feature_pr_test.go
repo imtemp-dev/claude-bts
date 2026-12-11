@@ -26,13 +26,14 @@ func gitT(t *testing.T, dir string, args ...string) string {
 // fakeGH stands in for the GitHub CLI: no pull request exists until
 // `pr create`, which records its arguments.
 type fakeGH struct {
-	mu        sync.Mutex
-	created   []string
-	bodies    []string // each pr create's body, from stdin
-	edits     []string
-	byHead    map[string]string
-	baseOf    map[string]string // a pull request's base, by head; unset means none reported
-	failEdits int               // pr edit fails this many times
+	mu          sync.Mutex
+	created     []string
+	bodies      []string // each pr create's body, from stdin
+	edits       []string
+	byHead      map[string]string
+	baseOf      map[string]string // a pull request's base, by head; unset means none reported
+	failEdits   int               // pr edit fails this many times
+	failCreates int               // pr create fails this many times
 }
 
 func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
@@ -40,6 +41,10 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 	defer g.mu.Unlock()
 	switch {
 	case len(args) >= 2 && args[0] == "pr" && args[1] == "create":
+		if g.failCreates > 0 {
+			g.failCreates--
+			return nil, fmt.Errorf("gh pr create: HTTP 502")
+		}
 		head := ""
 		for i := range args {
 			if args[i] == "--head" {
