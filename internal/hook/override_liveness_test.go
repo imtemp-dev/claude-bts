@@ -128,8 +128,15 @@ func TestOverrideLiveness_HookAndReportsAgreeOnADoneGrantAfterAnEdit(t *testing.
 			if applied {
 				t.Errorf("grant pinned to %s: draft.md is not the text its round read, so DONE must not pass under it", pinned)
 			}
-			if !staleNamed(v.Stale, "verification_not_passed", "changed since") {
-				t.Errorf("grant pinned to %s: the reports must say draft.md changed since its round, got %+v", pinned, v.Stale)
+			// The reason is the grant's own (issue #200): the change for the
+			// grant the round's text would revive, the revision for the one
+			// it would not.
+			why := "changed since"
+			if pinned == "the edited text" {
+				why = "granted on a revision of draft.md other than the one the gate judges"
+			}
+			if !staleNamed(v.Stale, "verification_not_passed", why) {
+				t.Errorf("grant pinned to %s: the reports must say %q, got %+v", pinned, why, v.Stale)
 			}
 
 			// With the text the round read restored, a grant on it applies

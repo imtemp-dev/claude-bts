@@ -469,6 +469,12 @@ func revokeMessage(root string, recipe *state.RecipeState, gate, doc string, rec
 	if i, ok := find(func(st string) bool { return st == stateStale }); ok {
 		for _, s := range before.Stale {
 			if s.Gate == records[i].Gate && s.Doc == records[i].Doc {
+				// Stale only because the document changed since the round:
+				// with the round's text back it would apply again, and
+				// revoked it will not (issue #200).
+				if sub := engine.SubjectOf(root, recipe.ID, gate); sub.Changed && records[i].DocHash == sub.Rev {
+					return head + " It does not apply now — " + s.Why + " — and revoked, it will not apply with that text back either."
+				}
 				return head + " It did not apply — " + s.Why + " — so the gate was already enforced: nothing changes."
 			}
 		}
@@ -549,6 +555,12 @@ func grantSubject(root, recipeID, gate, doc string) (grantPin, error) {
 	case s.Doc != "" && base != s.Doc:
 		return grantPin{}, fmt.Errorf("%s reads %s, not %s: an override of it on %s would never apply, "+
 			"yet status, doctor and stats would report it.  Grant it on %s, or leave --doc out", gate, s.Doc, base, base, s.Doc)
+	}
+	// The document's name, as the block's footer gives it, is read where
+	// the gate reads it: a round of docs/draft.md was refused with --doc
+	// draft.md, which resolved to the recipe's directory (issue #200).
+	if s.Path != "" && doc == s.Doc {
+		doc = s.Path
 	}
 	return grantPin{Doc: doc, Rev: s.Rev, Named: s.Doc != ""}, nil
 }

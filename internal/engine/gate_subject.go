@@ -246,11 +246,18 @@ func (c *OverrideJudge) Subject(gate string) GateSubject {
 func (c *OverrideJudge) Verdict(records []state.OverrideRecord, i int) (bool, string) {
 	rec := records[i]
 	s := c.Subject(rec.Gate)
-	if s.None {
+	if s.None && !s.Changed {
 		return false, s.Why
 	}
+	// While the round's document is changed, the grant is judged at the
+	// text the round read: one pinned elsewhere would not apply with that
+	// text back either, so its own mismatch is its reason, and the change
+	// is the reason only for the grant the round's text would revive
+	// (issue #200).
 	st := state.ActiveOverride(records, rec.Gate, s.Doc, s.Rev)
 	switch {
+	case st.Active && st.Index == i && s.Changed:
+		return false, s.Why + "; it applies again once the text the round read is back"
 	case st.Active && st.Index == i:
 		return true, ""
 	case rec.Doc != "" && s.Doc != "" && rec.Doc != s.Doc:
