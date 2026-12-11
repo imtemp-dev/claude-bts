@@ -39,6 +39,15 @@ func TestCheckTaskStructure_ADelimiterInAStringOpensNoLiteral(t *testing.T) {
 		{"Python string", "pkg/fence.py",
 			"MARK = '\"\"\"'\n\n\ndef other():\n    return 1\n\n\ndef scoped():\n    return 2\n",
 			"scoped", "return 2", "return 3"},
+		{"TypeScript regex", "src/strip.ts",
+			"export function strip(s: string): string {\n  return s.replace(/" + bt + "([^" + bt + "]*)" + bt + "/g, '$1');\n}\n\nexport function other(): number {\n  return 1;\n}\n\nexport function scoped(): number {\n  return 2;\n}\n",
+			"scoped", "return 2;", "return 3;"},
+		{"Go block comment mid-line", "fence/fence.go",
+			"package fence\n\nfunc Note() int {\n\treturn 0 /* a " + bt + " */\n}\n\nfunc Other() int {\n\treturn 1\n}\n\nfunc Scoped() int {\n\treturn 2\n}\n",
+			"Scoped", "return 2", "return 3"},
+		{"Go escaped quote, then a raw string", "fence/fence.go",
+			"package fence\n\nfunc Q() string {\n\treturn \"\\\"\" + " + bt + "raw" + bt + "\n}\n\nfunc Other() int {\n\treturn 1\n}\n\nfunc Scoped() int {\n\treturn 2\n}\n",
+			"Scoped", "return 2", "return 3"},
 	}
 	for _, c := range cases {
 		t.Run(c.lang, func(t *testing.T) {
@@ -62,6 +71,20 @@ func TestParseScopeDecls_AMultiLineLiteralStillHoldsItsLines(t *testing.T) {
 	pySrc := "def f():\n    \"\"\"Doc.\ndef not_a_decl():\n\"\"\"\n    return 1\n\n\ndef g():\n    return 2\n"
 	if got := declNames(parseScopeDecls(scopeLangs[".py"], pySrc)); got != "f,g" {
 		t.Errorf("Python docstring: %s", got)
+	}
+	// Escapes inside a literal that spans lines, and a raw string ending
+	// in a backslash.
+	goRaw := "package p\n\nvar A = `x\\`\n\nfunc B() {}\n"
+	if got := declNames(parseScopeDecls(scopeLangs[".go"], goRaw)); got != "A,B" {
+		t.Errorf("Go raw string ending in a backslash: %s", got)
+	}
+	tsTmpl := "const t = `a\\`\nfunction notADecl() {}\n`;\n\nexport function after() {}\n"
+	if got := declNames(parseScopeDecls(scopeLangs[".ts"], tsTmpl)); got != "t,after" {
+		t.Errorf("TypeScript template with an escaped backtick: %s", got)
+	}
+	pyEsc := "X = \"\"\"a \\\"\"\" b\ndef not_a_decl():\n\"\"\"\n\n\ndef g():\n    return 2\n"
+	if got := declNames(parseScopeDecls(scopeLangs[".py"], pyEsc)); got != "X,g" {
+		t.Errorf("Python triple-quoted string with an escaped delimiter: %s", got)
 	}
 }
 
