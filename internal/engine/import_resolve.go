@@ -37,6 +37,10 @@ type resolvedImport struct {
 	// dir is the directory the module is in: target itself for a package
 	// directory, else target's parent.
 	dir string
+	// file is the source file the import loads, from the project root:
+	// the file itself, a directory's index or __init__.py; "" for a Go
+	// package, which is the directory (bts #171).
+	file string
 }
 
 // importResolver resolves the imports of files in one project, reading
@@ -154,10 +158,30 @@ func (r *importResolver) moduleAt(spec, abs string, kind moduleKind) (resolvedIm
 		pkg = false
 	}
 	if pkg {
-		return resolvedImport{spec: spec, target: p, dir: p}, true
+		ri := resolvedImport{spec: spec, target: p, dir: p}
+		switch {
+		case kind == modulePackage:
+		case kind == moduleFileFirst:
+			if f, ok := tsFileFound(filepath.Join(abs, "index")); ok {
+				ri.file, _ = r.rel(f)
+			}
+		case isFile(filepath.Join(abs, "__init__.py")):
+			ri.file, _ = r.rel(filepath.Join(abs, "__init__.py"))
+		}
+		return ri, true
 	}
-	p = codeExtRe.ReplaceAllString(p, "")
-	return resolvedImport{spec: spec, target: p, dir: path.Dir(p)}, true
+	ri := resolvedImport{spec: spec, target: codeExtRe.ReplaceAllString(p, ""), dir: path.Dir(codeExtRe.ReplaceAllString(p, ""))}
+	switch {
+	case kind == moduleFileFirst:
+		if f, ok := tsFileFound(abs); ok {
+			ri.file, _ = r.rel(f)
+		}
+	case isFile(abs):
+		ri.file = p
+	case isFile(abs + ".py"):
+		ri.file, _ = r.rel(abs + ".py")
+	}
+	return ri, true
 }
 
 func isRelativeSpec(spec string) bool {
@@ -256,24 +280,34 @@ func tsModuleExists(abs string) bool {
 // tsFileExists reports whether abs names a file, as written or with the
 // extensions TypeScript tries, or as a `.js` spelling of a `.ts` file.
 func tsFileExists(abs string) bool {
+	_, ok := tsFileFound(abs)
+	return ok
+}
+
+// tsFileFound is the file abs names as tsFileExists reads it: the path as
+// written, else with the first extension TypeScript tries that exists (a
+// source before its .d.ts declaration), else the .ts file a .js spelling
+// stands for.
+func tsFileFound(abs string) (string, bool) {
 	if isFile(abs) {
-		return true
+		return abs, true
 	}
 	for _, ext := range []string{".ts", ".tsx", ".d.ts", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"} {
 		if isFile(abs + ext) {
-			return true
+			return abs + ext, true
 		}
 	}
-	for js, tsExts := range map[string][]string{".js": {".ts", ".tsx"}, ".jsx": {".tsx"}, ".mjs": {".mts"}, ".cjs": {".cts"}} {
+	for _, js := range []string{".js", ".jsx", ".mjs", ".cjs"} {
+		tsExts := map[string][]string{".js": {".ts", ".tsx"}, ".jsx": {".tsx"}, ".mjs": {".mts"}, ".cjs": {".cts"}}[js]
 		if strings.HasSuffix(abs, js) {
 			for _, ext := range tsExts {
-				if isFile(strings.TrimSuffix(abs, js) + ext) {
-					return true
+				if f := strings.TrimSuffix(abs, js) + ext; isFile(f) {
+					return f, true
 				}
 			}
 		}
 	}
-	return false
+	return "", false
 }
 
 // tsConfigFor is the config of the nearest tsconfig.json or jsconfig.json

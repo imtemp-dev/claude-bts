@@ -47,7 +47,9 @@ var graphCmd = &cobra.Command{
 	Short:   "Visualize document relationships (Mermaid output)",
 	GroupID: "tools",
 	Args:    cobra.MaximumNArgs(1),
-	RunE:    runGraph,
+	// An error is one line, not buried under the usage (bts #170).
+	SilenceUsage: true,
+	RunE:         runGraph,
 }
 
 func runGraph(cmd *cobra.Command, args []string) error {
@@ -87,36 +89,30 @@ func runGraph(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-// renderImportGraph reads tasks.json to find the recipe's implemented
-// file list, extracts the import graph, and writes the mermaid rendering
-// to stdout. Used by /bts-review's architecture agent to compare actual
-// code structure against wireframe.md (see bts-review SKILL.md).
+// renderImportGraph writes the import graph of the recipe's files, read
+// from tasks.json or else the wireframe's File Structure rows, to stdout,
+// each import resolved as bts check task resolves it (bts #171).  Used by
+// /bts-review's architecture agent to compare the code's structure with
+// wireframe.md (see bts-review SKILL.md).  A recipe with neither, a fix
+// recipe, gets a message saying so (bts #170).
 func renderImportGraph(root, recipeID string) error {
-	tasks, err := state.LoadTaskState(root, recipeID)
+	r, err := state.LoadRecipeState(root, recipeID)
 	if err != nil {
-		return fmt.Errorf("load tasks.json for %s: %w", recipeID, err)
+		return fmt.Errorf("no recipe %s in this project: %w", recipeID, err)
 	}
-	if len(tasks.Tasks) == 0 {
-		return fmt.Errorf("tasks.json has no tasks — run /bts-implement first")
-	}
-
-	// tasks.json may store file paths relative to project root. Resolve
-	// each against root so the extractor reads the actual source.
-	files := make([]string, 0, len(tasks.Tasks))
-	for _, t := range tasks.Tasks {
-		if t.File == "" {
-			continue
-		}
-		resolved := t.File
-		if !filepath.IsAbs(resolved) {
-			resolved = filepath.Join(root, t.File)
-		}
-		files = append(files, resolved)
-	}
-
-	graph, err := engine.ExtractImportGraph(files)
+	files, source, err := engine.RecipeGraphFiles(root, recipeID)
 	if err != nil {
-		return fmt.Errorf("extract: %w", err)
+		return err
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("recipe %s (%s) has no tasks.json and no wireframe.md File Structure, so it names no files to graph; there is no planned structure to compare with, so skip the import graph", recipeID, r.Type)
+	}
+	graph := engine.BuildImportGraph(root, files)
+	for _, s := range graph.Skipped {
+		fmt.Fprintf(os.Stderr, "[bts] graph --import left out %s\n", s)
+	}
+	if len(graph.Files) == 0 {
+		return fmt.Errorf("none of the %d files %s of %s lists is on disk yet: implement them first", len(files), source, recipeID)
 	}
 	fmt.Println(graph.RenderMermaid())
 	return nil
