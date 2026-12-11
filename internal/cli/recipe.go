@@ -1029,6 +1029,51 @@ func executeRecipeCreate(root, recipeType, topic, amends, ref string, express bo
 	return executeRecipeCreateWith(root, recipeType, topic, amends, ref, express, nil)
 }
 
+// featureOpen reports whether the feature a recipe is bound to still takes
+// changes to its items: it is found (the recipe's own feature directory
+// first, then the store) and not closed.  A feature bts cannot find leaves
+// no manager here to see an attempt, so it reads as closed, with a note;
+// one found but unreadable is an error, since it may be open.
+func featureOpen(r *state.RecipeState) (open bool, note string, err error) {
+	dir := r.FeatureDir
+	if info, serr := os.Stat(filepath.Join(dir, feature.FeatureFile)); dir == "" || serr != nil || !info.Mode().IsRegular() {
+		d, ferr := feature.Find(r.Feature)
+		if ferr != nil {
+			return false, fmt.Sprintf("[bts] note: feature %s is not found on this machine (%v), so the change is recorded on this recipe only", r.Feature, ferr), nil
+		}
+		dir = d
+	}
+	f, lerr := feature.Load(dir)
+	if lerr != nil {
+		return false, "", fmt.Errorf("read feature %s, to see whether it is open: %w", r.Feature, lerr)
+	}
+	return f.Closed == nil, "", nil
+}
+
+// amendsThroughFeature is the refusal of --amends on an item of an open
+// feature: it names the route for one item and for several (bts #279).
+func amendsThroughFeature(target *state.RecipeState) error {
+	return fmt.Errorf("--amends %s: it is item %s of feature %s, which is open, so its change goes through the feature, where the manager sees it.  "+
+		"For this item alone, while its pull request is not merged: bts recipe create --feature %s --item %s --type fix.  "+
+		"For a fix across several items, or one whose pull request merged: the coordinator adds a fix item, bts feature item add %s --type fix --title \"<the fix>\" --depends-on <the items>, and the user confirms the plan.  Nothing was created",
+		target.ID, target.FeatureItem, target.Feature, target.Feature, target.FeatureItem, target.Feature)
+}
+
+// amendAdvice is the command that changes a completed recipe, for doctor:
+// --amends, or for an item of an open feature, the feature's routes.
+func amendAdvice(root, recipeID string) string {
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err == nil && r != nil && r.Feature != "" {
+		if open, _, ferr := featureOpen(r); open || ferr != nil {
+			return fmt.Sprintf("record the change through feature %s, which is open: for this item alone, while its pull request is not merged, "+
+				"`bts recipe create --feature %s --item %s --type fix`; for a fix across several items, or one whose pull request merged, "+
+				"the coordinator adds a fix item (`bts feature item add %s --type fix --title \"<the fix>\" --depends-on <the items>`) and the user confirms the plan",
+				r.Feature, r.Feature, r.FeatureItem, r.Feature)
+		}
+	}
+	return "record the change in a fix recipe that amends this one (`bts recipe create --type fix --amends " + recipeID + "`) so the spec and the code agree again"
+}
+
 // executeRecipeCreateWith is executeRecipeCreate with beforeSave, which runs
 // once the id is known and before the recipe is first saved, so it can bind
 // the recipe (a feature item's claim) before the first phase change reaches
@@ -1046,14 +1091,23 @@ func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, expres
 		if err != nil || target == nil {
 			return "", fmt.Errorf("--amends %s: no such recipe", amends)
 		}
-		// A feature item's recipe is changed through the feature, so the
-		// change is an attempt the manager and the store can see.
-		if target.Feature != "" && beforeSave == nil {
-			return "", fmt.Errorf("--amends %s: it is item %s of feature %s; change it with bts recipe create --feature %s --item %s --type fix",
-				amends, target.FeatureItem, target.Feature, target.Feature, target.FeatureItem)
-		}
 		if target.Phase != "complete" {
 			return "", fmt.Errorf("--amends %s: it is in phase %s, not complete; continue it instead", amends, target.Phase)
+		}
+		// A feature item's recipe is changed through the feature while the
+		// feature is open, so the change is an attempt the manager and the
+		// store can see.  A closed feature has neither (bts #279).
+		if target.Feature != "" && beforeSave == nil {
+			open, note, ferr := featureOpen(target)
+			if ferr != nil {
+				return "", fmt.Errorf("--amends %s: %w", amends, ferr)
+			}
+			if open {
+				return "", amendsThroughFeature(target)
+			}
+			if note != "" {
+				fmt.Fprintln(os.Stderr, note)
+			}
 		}
 		if ref == "" {
 			ref = amends

@@ -216,10 +216,13 @@ func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
 		} else if which := confirmedDoc(key); which != "" {
 			kind = which
 		}
-		return checkMark(answer, by, kind, 0)
+		return checkMark(answer, by, kind, userPathLatest(root, recipeID))
 	case "manager":
 	default:
 		return "", fmt.Errorf("--by takes user or manager, got %q (a feature's confirmation answers no decision of its own: the manager answers from it with --by manager)", by)
+	}
+	if userPathLatest(root, recipeID) < 0 {
+		return "", standaloneResolveError(recipeID, key)
 	}
 	answer = strings.TrimSpace(answer)
 	if answer == "" {

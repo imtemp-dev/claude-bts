@@ -62,7 +62,8 @@ func nearMiss(answer string) string {
 // checkMark refuses an answer whose mark does not fit how it is recorded:
 // by whom (by), what it answers (kind: "decided" for a decision, or the
 // document a confirmation confirms), and for the coordinator's own, the
-// feature's latest confirmation (latest).  It returns the words to record:
+// feature's latest confirmation (latest: 0 on the user's path of a feature
+// item's recipe, -1 on a recipe bound to no feature).  It returns the words to record:
 // the coordinator's without its mark, which the record's own prefix says
 // again; the user's whole, showing the relay.  Nothing is recorded when it
 // refuses (bts #282).
@@ -88,6 +89,10 @@ func checkMark(answer, by, kind string, latest int) (string, error) {
 	switch {
 	case m.who == "manager" && by != "manager" && kind == "code-edit-go":
 		return "", fmt.Errorf("the answer is marked as the coordinator's (%q), but the go-ahead to write code is the user's, which the coordinator cannot give: ask the user.  Nothing was recorded", markText(m))
+	case m.who == "manager" && by != "manager" && latest < 0:
+		// A standalone recipe: no feature confirmation for the mark to be
+		// within, and no --by manager to record it with (bts #280).
+		return "", fmt.Errorf("the answer is marked as the coordinator's (%q), but this recipe is bound to no feature, so the answer is the user's: ask the user, and record their own words.  Nothing was recorded", markText(m))
 	case m.who == "manager" && by != "manager":
 		return "", fmt.Errorf("the answer is marked as the coordinator's (%q): record it with --by manager.  Nothing was recorded", markText(m))
 	case m.who == "user" && by == "manager":

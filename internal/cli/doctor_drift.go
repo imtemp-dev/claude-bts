@@ -84,8 +84,7 @@ func checkCompleteDrift(root, recipeID string) []doctorIssue {
 	// Fix recipes that amend this one (trial problem #90): a completed one
 	// answers for the files it touched; one in progress is named.
 	answered, inProgress := amendmentsOf(root, recipeID)
-	fix := "the code moved on after completion; record the change in a fix recipe that amends this one " +
-		"(`bts recipe create --type fix --amends " + recipeID + "`) so the spec and the code agree again"
+	fix := "the code moved on after completion; " + amendAdvice(root, recipeID)
 	note := ""
 	if len(inProgress) > 0 {
 		note = fmt.Sprintf(" (being amended by %s)", strings.Join(inProgress, ", "))
