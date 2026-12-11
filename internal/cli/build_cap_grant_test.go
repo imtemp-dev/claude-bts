@@ -21,6 +21,9 @@ func TestOverrideGrant_BuildReviewCleanIsPinnedToFinalMdsLastRound(t *testing.T)
 	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: "build", Phase: "falsify"}); err != nil {
 		t.Fatal(err)
 	}
+	// The cap the round recorded is the one in force: a raised cap lets
+	// the review run on, and grant refuses then.
+	writeProjectFile(t, root, ".bts/config/settings.yaml", "verify:\n  max_iterations: 0\n  max_rounds: 3\n")
 	for name, body := range map[string]string{"final.md": "# Build spec\n", "draft.md": "# unrelated\n"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0644); err != nil {
 			t.Fatal(err)

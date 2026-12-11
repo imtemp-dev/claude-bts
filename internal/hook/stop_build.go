@@ -28,26 +28,19 @@ import (
 //     critical or major.
 //
 // Only build_review_clean takes an override, and only at what the review
-// found and the text it read (buildReviewFindings): the owner's exit for a
-// review the round cap stopped with findings open (issue #209), pinned to
-// the text final.md's last round read.  The rest are not overridable: each
-// remedy is to run something again, which is cheap, and an override could
-// only mean "trust the prose instead".
+// found and the text it read, while final.md's review loop is stopped: the
+// owner's exit for a review stopped with findings open (issue #209),
+// pinned to the text final.md's last round read (buildReviewGate).  The
+// rest are not overridable: each remedy is to run something again, which
+// is cheap, and an override could only mean "trust the prose instead".
 func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState) (*HookOutput, error) {
-	gate, reason, introduced, carried := buildSpecGate(root, recipe)
-	if gate == "build_review_clean" && buildReviewFindings(root, recipe.ID) != nil {
-		out, blocked := h.reviewGateBlock(root, recipe, reason)
-		if blocked {
-			return out, nil
-		}
-		// Excused: the rest of the review gate still holds.
-		if out := buildReviewRest(root, recipe.ID); out != nil {
-			return out, nil
-		}
-		gate = ""
+	g := buildSpecGate(root, recipe)
+	if g.gate != "" {
+		return blockOutput(g.reason), nil
 	}
-	if gate != "" {
-		return blockOutput(reason), nil
+	if g.excused != nil {
+		fmt.Fprintf(errW(), "[bts] %s\n", g.note)
+		h.apply(*g.excused)
 	}
 
 	prevPhase := recipe.Phase
@@ -65,40 +58,56 @@ func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState
 	// The record names the build_review_clean override it passed under,
 	// or says none applied.
 	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerBuildDone))
-	fmt.Fprintf(errW(), "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", introduced, carried, recipe.ID)
+	fmt.Fprintf(errW(), "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", g.introduced, g.carried, recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
 		fmt.Fprintf(errW(), "[bts] %s\n", offer)
 	}
 	return &HookOutput{}, nil
 }
 
-// buildSpecGate runs the build recipe's DONE gates in order and returns
-// the first one not met, by name, with its message; gate is "" when all
-// hold, and introduced and carried count the invariants for the success
-// line.  The next-step hint reads the same sequence, so it names what DONE
-// would block on rather than guessing from the phase (trial problem #101).
-func buildSpecGate(root string, recipe *state.RecipeState) (gate, reason string, introduced, carried int) {
+// buildGates is the build recipe's DONE gates read once: the first one not
+// met, by name, with its message, or "" when all hold; introduced and
+// carried count the invariants for the success line.
+type buildGates struct {
+	gate, reason        string
+	introduced, carried int
+	// excused is the build_review_clean override the gates hold by, with
+	// the note DONE prints when it applies it.
+	excused *state.OverrideRecord
+	note    string
+	// stop is final.md's stopped review when the block is its order.
+	stop *engine.LoopStop
+}
+
+// buildSpecGate runs the build recipe's DONE gates in order.  The stop
+// hook, the next-step hint and assess-precheck read the same answer, so
+// the hint names what DONE would block on rather than guessing from the
+// phase (trial problem #101), and none of them tells the session to review
+// again beside an order that says to stop (issue #209's review).
+func buildSpecGate(root string, recipe *state.RecipeState) buildGates {
 	recipeDir := state.RecipeDir(root, recipe.ID)
 
 	if open, derr := state.OpenDecisions(root, recipe.ID); derr == nil && len(open) > 0 {
-		return "decisions", fmt.Sprintf(
+		return buildGates{gate: "decisions", reason: fmt.Sprintf(
 			"%d decision(s) still waiting on the user: %s. Get the answer and record it with "+
 				"`bts recipe decision resolve %s <key> --answer \"...\"`, or retire the question with `bts recipe decision drop`.",
-			len(open), decisionSummary(open), recipe.ID), 0, 0
+			len(open), decisionSummary(open), recipe.ID)}
 	}
 
 	finalPath := filepath.Join(recipeDir, "final.md")
 	if _, err := os.Stat(finalPath); os.IsNotExist(err) {
 		if recipe.IsExpress() {
-			return "final_md", fmt.Sprintf("No final.md. An express build recipe finalizes a short build spec (bts-recipe-build, Build spec); "+
-				"write it, check it with `bts verify %s`, then complete.", finalRel(recipe.ID)), 0, 0
+			return buildGates{gate: "final_md", reason: fmt.Sprintf("No final.md. An express build recipe finalizes a short build spec "+
+				"(bts-recipe-build, Build spec); write it, check it with `bts verify %s`, then complete.", finalRel(recipe.ID))}
 		}
-		return "final_md", "No final.md. A build recipe finalizes a short build spec (bts-recipe-build, Build spec); write it, review it once, then complete.", 0, 0
+		return buildGates{gate: "final_md", reason: "No final.md. A build recipe finalizes a short build spec (bts-recipe-build, Build spec); " +
+			"write it, review it once, then complete."}
 	}
 
 	ev, err := state.LoadBuildEvidence(root, recipe.ID)
 	if err != nil {
-		return "evidence", fmt.Sprintf("build-evidence.json is unreadable (%v). Re-record it with `bts check build` and `bts falsifier check --red`.", err), 0, 0
+		return buildGates{gate: "evidence", reason: fmt.Sprintf("build-evidence.json is unreadable (%v). Re-record it with "+
+			"`bts check build` and `bts falsifier check --red`.", err)}
 	}
 	hash, herr := engine.CodeHash(root, recipe.ID)
 	if herr != nil {
@@ -106,18 +115,24 @@ func buildSpecGate(root string, recipe *state.RecipeState) (gate, reason string,
 	}
 
 	if reason := engine.CheckSkeletonBuilds(ev, hash, recipe.ID); reason != "" {
-		return "skeleton_builds", reason, 0, 0
+		return buildGates{gate: "skeleton_builds", reason: reason}
 	}
 
 	intro, carr, derr := engine.DomainInvariantKinds(filepath.Join(recipeDir, "domain.md"))
 	if derr != nil {
-		return "domain", fmt.Sprintf("domain.md invariants are unreadable (%v). The build recipe falsifies each invariant in domain.md § 2.", derr), 0, 0
+		return buildGates{gate: "domain", reason: fmt.Sprintf("domain.md invariants are unreadable (%v). The build recipe falsifies "+
+			"each invariant in domain.md § 2.", derr)}
+	}
+	g := buildGates{introduced: len(intro), carried: len(carr)}
+	block := func(gate, reason string) buildGates {
+		g.gate, g.reason = gate, reason
+		return g
 	}
 	if reason := engine.CheckFalsifiersRed(ev, intro, hash, recipe.ID); reason != "" {
-		return "falsifiers_red", reason, len(intro), len(carr)
+		return block("falsifiers_red", reason)
 	}
 	if reason := engine.CheckCarriedGreen(ev, carr, hash, recipe.ID); reason != "" {
-		return "carried_green", reason, len(intro), len(carr)
+		return block("carried_green", reason)
 	}
 
 	// Every In Scope item has a line in final.md saying what holds it, or
@@ -132,19 +147,22 @@ func buildSpecGate(root string, recipe *state.RecipeState) (gate, reason string,
 			}
 			details = append(details, is.Detail)
 		}
-		return "scope_coverage", "Scope coverage: " + strings.Join(details, " "), len(intro), len(carr)
+		return block("scope_coverage", "Scope coverage: "+strings.Join(details, " "))
 	}
 
 	if recipe.IsExpress() {
 		if reason := buildVerifyClean(root, recipe.ID); reason != "" {
-			return "build_verify_clean", reason, len(intro), len(carr)
+			return block("build_verify_clean", reason)
 		}
-		return "", "", len(intro), len(carr)
+		return g
 	}
-	if out := buildReviewClean(root, recipe.ID); out != nil {
-		return "build_review_clean", out.Reason, len(intro), len(carr)
+	reason, stop, rec, note := buildReviewGate(root, recipe)
+	if reason != "" {
+		g.stop = stop
+		return block("build_review_clean", reason)
 	}
-	return "", "", len(intro), len(carr)
+	g.excused, g.note = rec, note
+	return g
 }
 
 // BuildSpecGate is buildSpecGate for a command: the first build DONE gate
@@ -153,8 +171,8 @@ func buildSpecGate(root string, recipe *state.RecipeState) (gate, reason string,
 // final.md and whose gates are these, not draft.md's verify history
 // (trial problem #135).
 func BuildSpecGate(root string, recipe *state.RecipeState) (gate, reason string) {
-	gate, reason, _, _ = buildSpecGate(root, recipe)
-	return gate, reason
+	g := buildSpecGate(root, recipe)
+	return g.gate, g.reason
 }
 
 // finalRel is a recipe's final.md from the project root, as a command
@@ -219,11 +237,18 @@ func buildTailHint(root string, recipe *state.RecipeState) string {
 	if !buildFalsifiersRecorded(root, recipe) {
 		return fmt.Sprintf("Run /bts-falsify %s: one failing test per invariant, recorded with `bts falsifier run`.", recipe.ID)
 	}
-	gate, reason, _, _ := buildSpecGate(root, recipe)
-	switch gate {
-	case "":
+	g := buildSpecGate(root, recipe)
+	switch {
+	case g.gate == "" && g.excused != nil:
+		return fmt.Sprintf("Every build gate holds for %s, build_review_clean under the override in force on final.md: output the "+
+			"DONE marker (bts-recipe-build step 13).", recipe.ID)
+	case g.gate == "":
 		return fmt.Sprintf("Every build gate holds for %s: output the DONE marker (bts-recipe-build step 13).", recipe.ID)
-	case "final_md":
+	case g.stop != nil:
+		// The order is longer than a hint carries, and its grant command
+		// must not be cut: the one-line summary says where it is printed.
+		return g.stop.Summary()
+	case g.gate == "final_md":
 		if recipe.IsExpress() {
 			return fmt.Sprintf("Falsifiers are recorded for %s. Write final.md (bts-recipe-build step 10, the short express form), "+
 				"then check it with `bts verify %s` (express step 11).", recipe.ID, finalRel(recipe.ID))
@@ -235,7 +260,7 @@ func buildTailHint(root string, recipe *state.RecipeState) string {
 		// predate the gate, and the cut left cool-crow's SessionStart with
 		// "final.md has no Scope coverage section." alone (trial problem
 		// #123).
-		return fmt.Sprintf("Next for %s (DONE gate %s): %s", recipe.ID, gate, state.TruncateRunes(reason, 900))
+		return fmt.Sprintf("Next for %s (DONE gate %s): %s", recipe.ID, g.gate, state.TruncateRunes(g.reason, 900))
 	}
 }
 
@@ -268,7 +293,7 @@ func buildUnmutatedInvariants(root string, recipe *state.RecipeState) int {
 	return n
 }
 
-// buildReviewClean is gate build_review_clean: final.md had one full
+// buildReviewGate is gate build_review_clean: final.md had one full
 // review, and either that pass left no critical or major and final.md is
 // unchanged since, or every delta review after it was clean and the last
 // one read the final.md on disk. One review, not a loop: minors are fixed
@@ -280,29 +305,54 @@ func buildUnmutatedInvariants(root string, recipe *state.RecipeState) int {
 // fix text bred new minors in it. A delta review of the changed sections
 // now absorbs a fix; a delta that finds a critical or major does not, and
 // sends final.md back to a full pass (state.DeltaChain).
-func buildReviewClean(root, recipeID string) *HookOutput {
-	out, _ := buildReviewCheck(root, recipeID, false)
-	return out
-}
-
-// buildReviewFindings is build_review_clean's block when it is about what
-// the review found or the text it read (findings left open, or final.md
-// not the text a clean review covers), the part an override of the gate
-// excuses (issue #209); nil when the gate holds or blocks on the record.
-func buildReviewFindings(root, recipeID string) *HookOutput {
-	if out, findings := buildReviewCheck(root, recipeID, false); findings {
-		return out
+//
+// What the review found, and final.md's text since, are excused only while
+// final.md's review loop is stopped, by the round cap or the convergence
+// budget, and an override of the gate is in force on the text its last
+// round read (issue #209); the record (a review, a full one, a revision the
+// last delta read) and the documents the review read beside final.md
+// still hold then.  At a stop with no override in force, the block is the
+// stop's order, returned as stop too: the grant at the cap, the user's
+// choice at the budget.  Otherwise it is the gate's advice to fix and
+// review again.  reason is "" when the gate holds; excused is then the
+// override it holds by, if any, with the note DONE prints.
+func buildReviewGate(root string, recipe *state.RecipeState) (reason string, stop *engine.LoopStop, excused *state.OverrideRecord, note string) {
+	out, findings := buildReviewCheck(root, recipe.ID, false)
+	switch {
+	case out == nil:
+		return "", nil, nil, ""
+	case !findings:
+		return out.Reason, nil, nil, ""
 	}
-	return nil
+	s, stopped := engine.ReadLoopStop(root, recipe)
+	if !stopped || s.Lifted != "" || !s.BuildReview() {
+		return out.Reason + unreadReviewGrant(root, recipe.ID), nil, nil, ""
+	}
+	if len(s.InForce) == 0 {
+		return "DONE is held by build_review_clean, and no override of it is in force on the text final.md's last round read.\n" +
+			s.Remedy(), &s, nil, ""
+	}
+	if rest, _ := buildReviewCheck(root, recipe.ID, true); rest != nil {
+		return rest.Reason, nil, nil, ""
+	}
+	rec, note := overrideAllows(root, recipe.ID, "build_review_clean", engine.SubjectOf(root, recipe.ID, "build_review_clean"))
+	if rec == nil {
+		return out.Reason, nil, nil, ""
+	}
+	return "", nil, rec, note
 }
 
-// buildReviewRest is build_review_clean with its findings excused by an
-// override: what still holds is the record (a review, a full one, a
-// revision the last delta read) and the documents the review read beside
-// final.md, which the grant on final.md's text does not cover.
-func buildReviewRest(root, recipeID string) *HookOutput {
-	out, _ := buildReviewCheck(root, recipeID, true)
-	return out
+// unreadReviewGrant says why an override of build_review_clean in force on
+// the text final.md's last round read does not apply: the review loop is
+// not stopped, and only a stop's exit takes one.  "" when none is recorded.
+func unreadReviewGrant(root, recipeID string) string {
+	sub := engine.SubjectOf(root, recipeID, "build_review_clean")
+	records, err := state.ReadOverrides(root, recipeID)
+	if err != nil || sub.Doc == "" || !state.ActiveOverride(records, "build_review_clean", sub.Doc, sub.Rev).Active {
+		return ""
+	}
+	return "  The build_review_clean override recorded on that text does not apply: final.md's review loop is not stopped " +
+		"(by the round cap or the convergence budget), and the gate takes an override only at a stop."
 }
 
 // buildReviewCheck runs build_review_clean in order and returns its first
@@ -360,28 +410,6 @@ func buildReviewCheck(root, recipeID string, excused bool) (out *HookOutput, fin
 		}
 	}
 	return nil, false
-}
-
-// reviewGateBlock is build_review_clean's block on what the review found,
-// with the override that excuses it applied when one is in force on the
-// text final.md's last round read.  At a stop of that review by the round
-// cap, the block is the stop's order, which names the grant (issue #209);
-// otherwise it is the gate's own advice to fix and review again, and names
-// no grant: the exit is the cap's, as the owner decided.
-func (h *stopHandler) reviewGateBlock(root string, recipe *state.RecipeState, reason string) (*HookOutput, bool) {
-	if stop, stopped := engine.ReadLoopStop(root, recipe); stopped && stop.Lifted == "" && stop.ByCap &&
-		strings.EqualFold(stop.Round.Doc, "final.md") {
-		head := fmt.Sprintf("DONE is held by build_review_clean: final.md's review stopped at round %d with %d critical, %d major open, "+
-			"and no override of the gate is in force.\n", stop.Round.Iteration, stop.Round.Critical, stop.Round.Major)
-		return h.gateBlockAs(root, recipe.ID, "build_review_clean", head+stop.Remedy())
-	}
-	subject := engine.SubjectOf(root, recipe.ID, "build_review_clean")
-	if rec, note := overrideAllows(root, recipe.ID, "build_review_clean", subject); rec != nil {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
-		h.apply(*rec)
-		return nil, false
-	}
-	return blockOutput(reason), true
 }
 
 // buildFalsifiersGreen is gate falsifiers_green at IMPLEMENT DONE: every

@@ -212,10 +212,7 @@ type OverrideJudge struct {
 // review of final.md (GateReadsFinalReview): the text final.md's last
 // review round read, judged as RoundSubject judges a round (issue #209).
 func FinalReviewSubject(root, recipeID string) GateSubject {
-	e, err := state.LastVerifyEntryForDoc(root, recipeID, "final.md")
-	if e != nil && !strings.EqualFold(e.Doc, "final.md") {
-		e = nil
-	}
+	e, err := FinalReviewRound(root, recipeID)
 	s := RoundSubject(root, recipeID, e)
 	if e == nil {
 		s.Why = "no review of final.md is recorded, so the gate has nothing to judge yet"
@@ -224,6 +221,17 @@ func FinalReviewSubject(root, recipeID string) GateSubject {
 		}
 	}
 	return s
+}
+
+// FinalReviewRound is final.md's last review round, nil when none is
+// recorded.  A log whose rounds name no document returns its last round
+// from state.LastVerifyEntryForDoc, which is not a review of final.md.
+func FinalReviewRound(root, recipeID string) (*state.VerifyLogEntry, error) {
+	e, err := state.LastVerifyEntryForDoc(root, recipeID, "final.md")
+	if e != nil && !strings.EqualFold(e.Doc, "final.md") {
+		e = nil
+	}
+	return e, err
 }
 
 // NewOverrideJudge returns an OverrideJudge for the recipe.

@@ -92,8 +92,9 @@ func OverridePin(root, recipeID, gate string) (GateSubject, error) {
 // yet, its round recorded no revision a pin can match, the document
 // changed since the round read it, rule 3 blocks DONE on that document
 // whatever is granted (a gate about the verify round blocks before rule 3
-// is checked), or the gate does not fire on the round there is
-// (deferredMinorsUnfired).
+// is checked), the gate does not fire on the round there is
+// (deferredMinorsUnfired), or the gate reads no override until final.md's
+// review stops (finalReviewUnstopped).
 //
 // `bts recipe override grant` refuses on the same answer, and the stop
 // hook's block, given the subject the gate was judged with, says why in
@@ -108,6 +109,11 @@ func OverridePin(root, recipeID, gate string) (GateSubject, error) {
 // of any document, so there the other document's re-verify becomes the
 // round the gate judges, and the grant goes stale.
 func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, error) {
+	if GateReadsFinalReview(gate) {
+		if err := finalReviewUnstopped(root, recipeID); err != nil {
+			return s, err
+		}
+	}
 	if s.None {
 		remedy := "Run /bts-verify first."
 		switch {
@@ -128,13 +134,19 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 		case s.Changed:
 			// Restoring is offered only where it clears rule 3 too; after a
 			// delta round on edited text it lands on the rule-3 refusal.
-			remedy = "Run a full verify round on the current text, then grant on its findings."
+			// final.md's review takes a delta round on its changes, and its
+			// grant excuses what that round finds (issue #209's review).
+			round := "a full verify round"
+			if GateReadsFinalReview(gate) {
+				round = "a verify round (a delta review of the changes will do)"
+			}
+			remedy = "Run " + round + " on the current text, then grant on its findings."
 			if RoundTextRestorable(root, recipeID, s) {
 				remedy = "Restore the text the round read and record it with `" + RestoreRecord(recipeID, s.Doc) + "`, " +
-					"or run a full verify round on the current text and grant on its findings."
+					"or run " + round + " on the current text and grant on its findings."
 				if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
 					remedy = "Restore the text the round read with `" + cmd + "`, run from the project root, which discards the edits made since, " +
-						"or run a full verify round on the current text and grant on its findings."
+						"or run " + round + " on the current text and grant on its findings."
 				}
 			}
 		}
@@ -183,6 +195,49 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 		}
 	}
 	return s, nil
+}
+
+// finalReviewUnstopped refuses an override of build_review_clean that no
+// gate would read (issue #209's review): on an express recipe, whose DONE
+// reads build_verify_clean, and while final.md's review loop is not
+// stopped.  The owner's exit for the review's findings is the stop's: at
+// the round cap the session grants it with the cap as the reason, and at
+// the convergence budget it grants on the user's answer.  Before a stop,
+// or once the owner lifts the cap, the gate's own advice holds (fix and
+// review again), and the stop hook reads no override of it.  It returns
+// nil when the gate would read one, and when no round is recorded, which
+// the subject says.
+func finalReviewUnstopped(root, recipeID string) error {
+	if r, err := state.LoadRecipeState(root, recipeID); err == nil && r.IsExpress() {
+		return &PinRefusal{
+			Reason: "an express build recipe's DONE reads build_verify_clean, the mechanical check of final.md as it is, " +
+				"not a review round, so an override of build_review_clean would be a record no gate reads",
+			Remedy: "Fix what `bts verify` finds in final.md; build_verify_clean takes no override.",
+		}
+	}
+	e, _ := FinalReviewRound(root, recipeID)
+	if e == nil {
+		return nil
+	}
+	again := "Fix the findings and review final.md again, as the DONE block says; build_review_clean takes an override only " +
+		"once final.md's review loop stops, at the round cap or the convergence budget."
+	if e.Status != "failed" {
+		return &PinRefusal{
+			Reason: fmt.Sprintf("final.md's review is not stopped: its last round, %d, was not logged failed by the round cap or "+
+				"the convergence budget, so the stop hook reads no override of build_review_clean", e.Iteration),
+			Remedy: again,
+		}
+	}
+	if e.FailedBy == state.FailedByRoundCap {
+		if lifted, now := roundCapLifted(root, recipeID, *e); lifted {
+			return &PinRefusal{
+				Reason: fmt.Sprintf("the round cap stopped final.md's review at round %d, but verify.max_rounds is now %s, so the "+
+					"review runs on and the stop hook reads no override of build_review_clean", e.Iteration, now),
+				Remedy: again,
+			}
+		}
+	}
+	return nil
 }
 
 // deferredMinorsUnfired refuses an override of deferred_minors_declared

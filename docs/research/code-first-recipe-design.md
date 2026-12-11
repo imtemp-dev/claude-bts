@@ -2,7 +2,7 @@
 
 Status: slices 1 and 2 implemented on `feat/code-first-recipe` (2026-11-04); slices 3 (model check) and 4 (prototype record) not started, and the recipe has not yet run on a real issue.  Direction decided by the operator on 2026-11-04: take pstack's approach, reach code sooner, and take truth from the compiler, prototypes, a model checker and tests instead of a simulation loop over prose.
 
-As built, the skeleton's command is `bts check build`, the red runs are re-recorded with `bts falsifier check --red`, and the single review gate is `build_review_clean` (the last full verify pass on `final.md` has no critical or major, and `final.md` is unchanged since).  None of the four build gates is overridable: each remedy is to run something again.
+As built, the skeleton's command is `bts check build`, the red runs are re-recorded with `bts falsifier check --red`, and the single review gate is `build_review_clean` (the last full verify pass on `final.md` has no critical or major, and `final.md` is unchanged since).  None of the four build gates is overridable: each remedy is to run something again.  (Since issue #209, `build_review_clean` takes an override once final.md's review stops at the round cap or the convergence budget, pinned to the text its last round read.)
 
 ## Why
 

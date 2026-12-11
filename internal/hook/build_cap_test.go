@@ -171,6 +171,14 @@ func TestBuildDone_AnEditAfterTheGrantIsHeldAgain(t *testing.T) {
 		strings.Contains(out.Reason, "bts recipe override grant") {
 		t.Errorf("the order names why no grant applies and the way out, not a grant:\n%s", out.Reason)
 	}
+	// 209-N4: the grant made on that text applies again once it is back,
+	// and a round on the edit need not be a full one.
+	for _, want := range []string{"already granted on round 3's text applies again once that text is back",
+		"a delta review of the changes will do", "logged as one more failed round"} {
+		if !strings.Contains(out.Reason, want) {
+			t.Errorf("the order must say %q:\n%s", want, out.Reason)
+		}
+	}
 }
 
 // The grant excuses what the review found on final.md's text; a document
@@ -188,8 +196,8 @@ func TestBuildDone_TheGrantDoesNotCoverACitedDocumentEditedSince(t *testing.T) {
 	}
 }
 
-// Outside a stop by the cap, the gate keeps its own advice and names no
-// grant: the exit is the cap's, as the owner decided.
+// Outside a stop, the gate keeps its own advice and names no grant: the
+// exit is the stop's, as the owner decided.
 func TestBuildDone_OutsideTheCapTheReviewBlockNamesNoGrant(t *testing.T) {
 	root, _, _, _ := buildCappedFixture(t, false, false)
 	out := buildDone(t, root)

@@ -556,6 +556,10 @@ var recipeLogCmd = &cobra.Command{
 			stampContentHashes(root, recipeID, doc, entry)
 
 			status := "continue"
+			// Printed once the round is judged: a round the loop stops on
+			// prints the stop's order instead, which says not to review
+			// again (issue #209's review).
+			buildDeltaNote := ""
 			switch {
 			case !entry.FullPass && isBuild && strings.EqualFold(docBase, "final.md"):
 				// A build recipe's final.md takes one full review, and a
@@ -564,12 +568,12 @@ var recipeLogCmd = &cobra.Command{
 				// advice that rule replaces. build_review_clean judges
 				// the round; "converged" is not the build recipe's bar.
 				if critical != 0 || major != 0 {
-					fmt.Fprintf(os.Stderr, "[bts] note: this delta review of final.md found %d critical and %d major, "+
-						"so it does not count for build_review_clean: fix them and review final.md again at full scope.\n",
+					buildDeltaNote = fmt.Sprintf("[bts] note: this delta review of final.md found %d critical and %d major, "+
+						"so it does not count for build_review_clean: fix them and review final.md again at full scope.",
 						critical, major)
 				} else {
-					fmt.Fprintln(os.Stderr, "[bts] note: a delta review of final.md with no critical or major counts for "+
-						"build_review_clean when a full review came before it and no delta since found a critical or major.")
+					buildDeltaNote = "[bts] note: a delta review of final.md with no critical or major counts for " +
+						"build_review_clean when a full review came before it and no delta since found a critical or major."
 				}
 			case critical != 0 || major != 0 || minorR != 0:
 				// not clean
@@ -729,6 +733,8 @@ var recipeLogCmd = &cobra.Command{
 				if verdict.Exceeded {
 					entry.FailedBy = state.FailedByConvergence
 				}
+			} else if buildDeltaNote != "" {
+				fmt.Fprintln(os.Stderr, buildDeltaNote)
 			}
 
 			// A logged round ends any verify fork still marked in flight

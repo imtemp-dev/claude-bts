@@ -148,6 +148,9 @@ decision hold`).
     `/bts-verify` on `final.md` at confirm scope, recorded with
     `--scope confirm`. It reads only those minors and raises nothing new,
     so the review ends there instead of each delta finding new minors.
+    When `bts recipe log` reports that the review stopped (`[ROUND CAP]`
+    or `[CONVERGENCE FAILED]`), review no more and follow the order it
+    prints (`bts-verification-protocol.md` § Convergence).
     Any other later edit to `final.md`, `domain.md` or the wireframe needs
     a delta review. Nothing changed after a clean full pass needs no
     delta. There is no audit round, no simulate round and no replicated

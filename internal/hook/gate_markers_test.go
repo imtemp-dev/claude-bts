@@ -50,8 +50,9 @@ var buildPreconditions = map[string]bool{
 
 // The gates each completion handler checks are exactly the registry
 // entries that carry its marker.  A gate is seen in a handler as a string
-// literal passed to gateBlock or implementGate, as a string literal
-// buildSpecGate returns first, or as a call listed in gateCalls.  This is
+// literal passed to gateBlock or implementGate, as the string literal a
+// buildSpecGate return names (buildGateName), or as a call listed in
+// gateCalls.  This is
 // the code end of the chain TestRecipeProtocol_CompletionListsNameEveryGate
 // (internal/engine) continues into the rule: a gate added to a handler
 // without a registry marker fails here, and once the marker is added the
@@ -232,7 +233,7 @@ func handlerGates(t *testing.T, fn string, body *ast.BlockStmt, calls map[string
 			}
 		case *ast.ReturnStmt:
 			if fn == "buildSpecGate" && len(n.Results) > 0 {
-				if id, ok := stringLit(n.Results[0]); ok && id != "" && !buildPreconditions[id] {
+				if id, ok := buildGateName(n.Results[0]); ok && id != "" && !buildPreconditions[id] {
 					seen[id] = true
 				}
 			}
@@ -240,6 +241,26 @@ func handlerGates(t *testing.T, fn string, body *ast.BlockStmt, calls map[string
 		return true
 	})
 	return seen
+}
+
+// buildGateName is the gate a buildSpecGate return names, as a string
+// literal: block("gate", ...) or buildGates{gate: "gate", ...}.
+func buildGateName(e ast.Expr) (string, bool) {
+	switch e := e.(type) {
+	case *ast.CallExpr:
+		if calleeName(e.Fun) == "block" && len(e.Args) > 0 {
+			return stringLit(e.Args[0])
+		}
+	case *ast.CompositeLit:
+		for _, el := range e.Elts {
+			if kv, ok := el.(*ast.KeyValueExpr); ok {
+				if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "gate" {
+					return stringLit(kv.Value)
+				}
+			}
+		}
+	}
+	return "", false
 }
 
 func calleeName(e ast.Expr) string {

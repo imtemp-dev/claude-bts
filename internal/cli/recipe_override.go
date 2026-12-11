@@ -67,7 +67,10 @@ marker would certify text the round did not read.  It names the document the
 gate reads, at the revision the gate judges (the default for --doc; another
 document is refused).  Two gates judge the spec file as it is, final.md once
 it exists, else draft.md: falsifier_assigned and deferred_minors_declared,
-which DONE checks only on a round that deferred a minor.  Every other
+which DONE checks only on a round that deferred a minor.  A build recipe's
+build_review_clean judges the text final.md's last review round read, and
+takes an override only once that review stopped, at the round cap or the
+convergence budget.  Every other
 document gate is about the verify round and judges the text the round read,
 so grant before editing it: an override is refused once the file has
 changed since that round, or while rule 3 blocks DONE on that document
