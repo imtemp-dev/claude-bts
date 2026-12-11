@@ -39,7 +39,13 @@ func TestImplementSpecGate_ReadsTheRoundDONEJudged(t *testing.T) {
 		"bts cannot tell the two apart, so this check counts it too":          `does not say a hand move recorded before "via" reads as "(not recorded whether applied)" (item 3)`,
 		"a move past DONE that no gate made does not meet the bar":            "counts a forced move past DONE (#218 item 2)",
 		"`DONE: moved past without its gate`":                                 "does not name the status line that shows a forced move",
-		"Do not write tasks.json before it passes":                            "lets a session decompose tasks after a forced move",
+		"Do not write tasks.json before DONE passes":                          "lets a session decompose tasks after a forced move",
+		// Review R-B1: no marker reaches a recipe in finalize, so the
+		// remedy differs by phase.
+		"in an implement phase, end a turn with `<bts>DONE</bts>`":                                   "does not send a recipe in an implement phase to DONE",
+		"in `finalize`, no marker reaches the recipe":                                                "sends a recipe in finalize to a DONE marker nothing reads",
+		"first put it back in its spec loop with the command status prints under that":               "does not name the way back from finalize",
+		"`bts recipe log {id} --phase <the phase it left>`), then end a turn with `<bts>DONE</bts>`": "does not say DONE follows the way back",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("the spec gate %s: want %q", why, want)
@@ -47,6 +53,39 @@ func TestImplementSpecGate_ReadsTheRoundDONEJudged(t *testing.T) {
 	}
 	if strings.Contains(gate, `(status "converged";`) {
 		t.Error(`the spec gate still asks for status "converged"`)
+	}
+}
+
+// Review R-S2: the always-loaded rule says DONE past finalize is refused;
+// a recipe moved past DONE without its gate is the exception Prerequisite
+// 2 relies on, or the session reads the rule and reaches for IMPLEMENT
+// DONE instead.
+func TestRecipeProtocol_DonePastFinalizeExceptsAMovedPastRecipe(t *testing.T) {
+	completion := flat(section(readRule(t, "bts-recipe-protocol.md"), "Completion"))
+	for _, want := range []string{
+		"DONE once the recipe is past finalize",
+		"A recipe `bts recipe status {id}` shows as `DONE: moved past without its gate` is the exception",
+		"DONE's gate still runs on it in an implement phase",
+		"in finalize, which no marker reaches, it takes the command status prints to put the recipe back in its spec loop first",
+	} {
+		if !strings.Contains(completion, want) {
+			t.Errorf("bts-recipe-protocol.md § Completion: want %q", want)
+		}
+	}
+}
+
+// Review R-N4: two skills /bts-implement runs read an express recipe's
+// mode from status, and with another recipe active a bare status shows
+// that one's (the #207 item 1 failure).
+func TestSkillsReadTheModeOfTheirOwnRecipe(t *testing.T) {
+	for _, name := range []string{"bts-review", "bts-interrogate"} {
+		skill := flat(readSkill(t, name))
+		if !strings.Contains(skill, "(`Mode: express` in `bts recipe status {id}`)") {
+			t.Errorf("%s does not read `Mode: express` from its own recipe's status", name)
+		}
+		if strings.Contains(skill, "(`Mode: express` in `bts recipe status`)") {
+			t.Errorf("%s still reads `Mode: express` from a bare status", name)
+		}
 	}
 }
 
@@ -61,8 +100,12 @@ func TestImplementRouting_StopsInTheSpecLoop(t *testing.T) {
 	if spec < 0 || final < 0 || spec > final {
 		t.Fatal("routing has no spec-loop row before the finalize row")
 	}
-	if row := routing[spec:final]; !strings.Contains(row, "Do not write tasks.json") || !strings.Contains(row, "before DONE") {
+	row := routing[spec:final]
+	if !strings.Contains(row, "Do not write tasks.json") || !strings.Contains(row, "before DONE") {
 		t.Errorf("the spec-loop row does not stop before tasks.json: %q", row)
+	}
+	if !strings.Contains(row, `Stop with "Recipe {id} is in phase {phase}, before DONE: finish its spec loop first."`) {
+		t.Errorf("the spec-loop row does not stop with its message: %q", row)
 	}
 }
 

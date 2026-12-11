@@ -73,6 +73,15 @@ func TestRecipeLog_ADoneAttemptsRoundTripIsRefusedAtItsFirstMove(t *testing.T) {
 	if is := itemState(t, fid, items[0]); is.State != feature.StateDone || is.DoneAttempt == nil || is.DoneAttempt.N != 1 {
 		t.Fatalf("a1 stays the done attempt, got %s, done %+v", is.State, is.DoneAttempt)
 	}
+	// Nor through finalize: complete → finalize, a commit, finalize →
+	// complete made the same round trip, since finalize is not live and
+	// the sync froze the attempt at complete again.
+	if err := logPhase(t, wa, a1, "finalize", true); err == nil || !strings.Contains(err.Error(), "stays in complete") {
+		t.Fatalf("the move from complete into finalize must be refused, got %v", err)
+	}
+	if r, _ := state.LoadRecipeState(wa, a1); r.Phase != "complete" {
+		t.Fatalf("nothing moves, phase %s", r.Phase)
+	}
 	// Set at finalize by hand before the check existed, it is not taken
 	// on into implement either.
 	movePhase(t, wa, a1, "finalize")

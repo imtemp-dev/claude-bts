@@ -145,10 +145,22 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 		for _, b := range bad {
 			fmt.Fprintf(errW(), "[bts] warning: %s cannot be read (%v), so recipe %s is not seen as active\n", b.Path, b.Err, b.ID)
 		}
+		// A recipe moved past DONE without its gate and left in finalize
+		// is not active, so the DONE marker its readers send it to reached
+		// nothing: it is refused with the way back (#218).
+		if firstCompletionMarker(input.MarkerText()) == engine.MarkerDone {
+			if why := doneOutOfReach(root); why != "" {
+				return blockOutput(why), nil
+			}
+		}
 		// Check for finalized recipe (ready for implementation)
 		finalized, _ := state.GetFinalizedRecipe(root)
 		if finalized != nil {
-			fmt.Fprintf(errW(), "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
+			if back := engine.DoneWayBack(root, finalized); back != "" {
+				fmt.Fprintf(errW(), "[bts] %s was moved past DONE without its gate: run `%s`, then the DONE marker runs its gate.\n", finalized.ID, back)
+			} else {
+				fmt.Fprintf(errW(), "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
+			}
 		}
 		return &HookOutput{}, nil
 	}

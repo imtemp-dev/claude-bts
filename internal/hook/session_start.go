@@ -477,6 +477,12 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 		return "Read scope.md and confirm or adjust scope."
 	case recipe.Phase == "wireframe":
 		return "Run /bts-wireframe to design system structure."
+	case recipe.Phase == "finalize" && engine.DoneWayBack(root, recipe) != "":
+		// /bts-implement does not take it before DONE's gate passes, and
+		// no marker reaches a recipe in finalize (#218).
+		return fmt.Sprintf("%s was moved past DONE without its gate (%s). Run `%s` to put it back in its spec loop, "+
+			"then end a turn with the DONE marker; /bts-implement takes it once DONE's gate passes.",
+			recipe.ID, engine.DoneMovedPast(root, recipe), engine.DoneWayBack(root, recipe))
 	case recipe.Phase == "finalize":
 		return fmt.Sprintf("Spec finalized. Run /bts-implement %s to start implementation.", recipe.ID)
 	case recipe.Phase == "skeleton":

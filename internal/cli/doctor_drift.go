@@ -462,8 +462,15 @@ func checkDoneMovedPast(root string, recipe *state.RecipeState) []doctorIssue {
 	if recipe.Phase == "complete" {
 		return []doctorIssue{{level: "info", section: "flow", message: msg}}
 	}
-	return []doctorIssue{{level: "warning", section: "flow", message: msg,
-		fix: "end a turn with the " + engine.MarkerLabel(engine.MarkerDone) + " completion marker: its gate checks the spec in this phase too, and its pass becomes the record"}}
+	done := engine.MarkerLabel(engine.MarkerDone)
+	fix := "end a turn with the " + done + " completion marker: its gate runs on the spec in this phase too, and its pass becomes the record"
+	if back := engine.DoneWayBack(root, recipe); back != "" {
+		// No marker reaches a recipe in finalize: the hooks decide one
+		// only for an active recipe.
+		fix = "run `" + back + "` to put it back in its spec loop, then end a turn with the " + done +
+			" completion marker: no marker reaches a recipe in finalize, and in the loop its gate runs on the spec and its pass becomes the record"
+	}
+	return []doctorIssue{{level: "warning", section: "flow", message: msg, fix: fix}}
 }
 
 // checkLedgerAgreesWithVerifyLog compares the two counts of the same

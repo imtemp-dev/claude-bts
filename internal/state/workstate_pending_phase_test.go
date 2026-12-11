@@ -13,7 +13,10 @@ import (
 // The count is the spec loop's, so it is shown only while the loop runs.
 func TestBuildWorkState_PendingFindingsOnlyInTheSpecLoop(t *testing.T) {
 	failed := `{"iteration":3,"critical":0,"major":2,"minor":0,"status":"failed","failed_by":"round_cap"}` + "\n"
-	for phase, want := range map[string]int{"verify": 2, "implement": 0, "test": 0, "review": 0, "sync": 0} {
+	for phase, want := range map[string]int{
+		"verify": 2, "improve": 2, "draft": 2, "falsify": 2,
+		"implement": 0, "test": 0, "review": 0, "sync": 0,
+	} {
 		root := setupWorkStateRoot(t)
 		id := "r-pending-" + phase
 		saveTestRecipe(t, root, id, phase)

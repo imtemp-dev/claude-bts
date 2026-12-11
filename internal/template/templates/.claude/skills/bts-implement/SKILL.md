@@ -72,11 +72,16 @@ Use settings values if present, otherwise use defaults noted in each step.
    - For every type, a move past DONE that no gate made does not meet the
      bar, whatever the round says: `bts recipe status {id}` shows it as
      `DONE: moved past without its gate`, with how the move was made.
-     DONE's gate still takes the recipe after such a move and checks the
-     spec as it does in the spec loop, and its pass is then the record: tell the
-     user, and end a turn with `<bts>DONE</bts>` (a verify loop that
-     stopped itself has its order to DONE, which the gate's block
-     prints).  Do not write tasks.json before it passes.
+     DONE's gate can still take the recipe and run its gates on the
+     spec, and its pass is then the record.  Tell the user, then:
+     - in an implement phase, end a turn with `<bts>DONE</bts>`;
+     - in `finalize`, no marker reaches the recipe (the stop hook decides
+       one only for an active recipe), so first put it back in its spec
+       loop with the command status prints under that line
+       (`bts recipe log {id} --phase <the phase it left>`), then end a
+       turn with `<bts>DONE</bts>`.
+     A verify loop that stopped itself has its order to DONE, which the
+     gate's block prints.  Do not write tasks.json before DONE passes.
    - If the bar is not met (for any recipe but an express one, a missing
      verify-log means it is not) →
      "Spec not verified. Finish the recipe's review before implementing."

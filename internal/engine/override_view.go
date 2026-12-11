@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
@@ -233,28 +234,63 @@ func PhaseBeforeCancel(root, recipeID string) string {
 // when DONE's gate passed it, when it has not passed DONE, or when the
 // changelog does not say.  The override view marks the grants that stood
 // then as Forced; this says it with no grant at all.  Its readers, `bts
-// recipe status`, doctor, `bts stats --outcomes` and the feature
-// manifest's moved_past_done (feature.Sync), read a cancelled recipe
-// as one that has passed nothing.
+// recipe status`, doctor, `bts stats --outcomes`, the feature manifest's
+// moved_past_done (feature.Sync) and the stop hook (markerRefused, and its
+// path with no active recipe), read a cancelled recipe as one that has
+// passed nothing.
 func DoneMovedPast(root string, r *state.RecipeState) string {
+	how, _ := doneMovedPast(root, r)
+	return how
+}
+
+// DoneWayBack is the command that puts a recipe moved past DONE without
+// its gate back into the spec-loop phase the move left, when the recipe
+// sits in finalize: the stop hook and `bts recipe finish` decide a marker
+// only for an active recipe, and finalize is not active, so DONE reaches
+// the recipe only once it is back in its loop.  "" when the recipe is not
+// in finalize or was not moved past DONE (DoneMovedPast).  In an implement
+// phase the recipe is active and DONE reaches it where it is.
+func DoneWayBack(root string, r *state.RecipeState) string {
+	if r.Phase != "finalize" {
+		return ""
+	}
+	how, from := doneMovedPast(root, r)
+	if how == "" {
+		return ""
+	}
+	if from == "" {
+		// Cancelled before any phase change the changelog records.
+		from = "<the spec-loop phase its work reached>"
+	}
+	return fmt.Sprintf("bts recipe log %s --phase %s", r.ID, from)
+}
+
+// doneMovedPast is DoneMovedPast with the spec-loop phase the move left
+// (the phase a recipe was cancelled in, for a move out of cancelled).
+func doneMovedPast(root string, r *state.RecipeState) (how, from string) {
 	passed := false
 	for _, m := range RecipeMarkers(r.Type) {
 		passed = passed || (m == MarkerDone || m == MarkerBuildDone) && MarkerPassed(m, r.Phase)
 	}
 	if !passed {
-		return ""
+		return "", ""
 	}
 	entries, _ := state.ReadChangelog(root, r.ID)
 	i, e := markerEntry(entries, "finalize")
-	switch {
-	case e == nil:
-		return ""
-	case e.Via == state.PhaseViaCLI:
-		return e.Result + ", set on the command line"
-	case reconciled(entries, i):
-		return e.Result + ", by bts recipe reconcile, which runs no gate"
+	if e == nil {
+		return "", ""
 	}
-	return ""
+	from, _, _ = phaseChange(*e)
+	if from == "cancelled" {
+		from = phaseBeforeCancel(entries[:i])
+	}
+	switch {
+	case e.Via == state.PhaseViaCLI:
+		return e.Result + ", set on the command line", from
+	case reconciled(entries, i):
+		return e.Result + ", by bts recipe reconcile, which runs no gate", from
+	}
+	return "", ""
 }
 
 // markerEntry is the phase change by which the recipe passed the
