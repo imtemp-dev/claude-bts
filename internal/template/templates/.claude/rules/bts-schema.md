@@ -525,8 +525,11 @@ Only the CLI writes it; never edit it by hand.
   changes, is refused, hunk by hunk, with where text equal to those lines
   is now and the line the patch was written for (text that may be other
   code), or that none is left, to be written anew; the patch is stored
-  only with the run that records it.  `applied_with` appears only on runs
-  before bts #268, which placed such a patch with less context.  A run that
+  only with the run that records it.  A hunk whose context and changed
+  lines stand in more than one place is refused too (bts #284), when
+  recorded and on a rerun, and asks for more lines of context.
+  `applied_with` appears only on runs before bts #268, which placed such a
+  patch with less context.  A run that
   failed for want of a dependency records it as `missing_dependency`, and
   its error names `--setup`, as does a failed run where no setup ran.
   On `--rerun`, a run that stopped before its test (its setup failed in

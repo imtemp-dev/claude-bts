@@ -41,8 +41,7 @@ func whyStale(dir string, patch []byte) string {
 // patchHunk is one hunk of a unified diff, read by the counts in its
 // header.
 type patchHunk struct {
-	file     string   // the old side's path, or the new side's for a file the patch creates
-	alt      string   // the new side's path, read when file is not in the project
+	file     string   // the path git patches (gitPath)
 	created  bool     // the old side is /dev/null
 	deletes  bool     // the new side is /dev/null
 	start    int      // the old side's first line, as the header has it
@@ -54,15 +53,82 @@ type patchHunk struct {
 
 const writeAgain = "write the patch again against the current code"
 
+// stat finds the file h changes in dir, not following a symbolic link.
+func (h patchHunk) stat(dir string) (string, os.FileInfo, error) {
+	info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(h.file)))
+	return h.file, info, err
+}
+
+// gitPath is the file git apply patches for a diff whose "---" and "+++"
+// lines name old and young: the "+++" path, unless the "---" path is the
+// start of it (as f.py is of f.py.orig), as git's find_name_common takes
+// it; the one that is not /dev/null for a new or a deleted file.
+func gitPath(old, young string) string {
+	switch {
+	case old == "":
+		return young
+	case young == "":
+		return old
+	case len(old) < len(young) && strings.HasPrefix(young, old):
+		return old
+	}
+	return young
+}
+
+// fits reports whether h's old side, standing at line p of lines, is where
+// git may put it: at the start of the file for a hunk whose old side
+// starts at line 0 or 1, at its end for one with no line after its change.
+func (h patchHunk) fits(lines []string, p int) bool {
+	return (h.start > 1 || p == 1) && (h.trailing || p-1+len(h.old) == len(lines))
+}
+
+// standsTwice is "" unless a hunk of patch, which git would apply now, has
+// an old side that stands in more than one place in dir.  git takes the
+// place nearest the line the hunk's header names, which can be other code
+// than the patch was written for: once that block changed, or went, the
+// other place is the one left, and the run breaks other code than the
+// patch says (bts #284).  Every place counts, also one git may not use
+// today: a hunk anchored at the end of a file lands on a twin once the
+// block after it is gone.  More context tells the places apart.  A patch
+// it cannot read, a new file, a file not in dir and one git would refuse
+// now are left to git apply.
+func standsTwice(dir string, patch []byte) string {
+	hunks, ok := readHunks(patch)
+	if !ok {
+		return ""
+	}
+	for _, h := range hunks {
+		if h.created || len(h.old) == 0 {
+			continue
+		}
+		name, info, err := h.stat(dir)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(name)))
+		if err != nil {
+			continue
+		}
+		lines := fileLines(data)
+		at := standAt(lines, h.old)
+		applies := false
+		for _, p := range at {
+			applies = applies || h.fits(lines, p)
+		}
+		if len(at) > 1 && applies {
+			return fmt.Sprintf("the old side of the hunk at %s:%d (its context and the lines it changes) stands in %d places, %s, and git takes the one nearest the line its header names, "+
+				"which can be other code than the patch was written for (bts #284); bts cannot tell which of them, if any, is that code: "+
+				"if one is, write the patch with more lines of context until it stands once (`diff -U6 --label %s --label %s ...`, then -U9), else write a new patch",
+				name, h.start, len(at), places(name, at), shellWord("a/"+name), shellWord("b/"+name))
+		}
+	}
+	return ""
+}
+
 // whyRefused is "" when git finds h's old side where it looks for it, and
 // otherwise says why it does not.
 func (h patchHunk) whyRefused(dir string) string {
-	name := h.file
-	info, err := os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
-	if err != nil && h.alt != "" && h.alt != name {
-		name = h.alt
-		info, err = os.Lstat(filepath.Join(dir, filepath.FromSlash(name)))
-	}
+	name, info, err := h.stat(dir)
 	switch {
 	case h.created && err == nil:
 		return fmt.Sprintf("the patch creates %s, which the project has already; %s", name, writeAgain)
@@ -81,7 +147,7 @@ func (h patchHunk) whyRefused(dir string) string {
 	atStart, atEnd := h.start <= 1, !h.trailing
 	at := standAt(lines, h.old)
 	for _, p := range at {
-		if (!atStart || p == 1) && (!atEnd || p-1+len(h.old) == len(lines)) {
+		if h.fits(lines, p) {
 			return ""
 		}
 	}
@@ -131,6 +197,15 @@ func (h patchHunk) whyRefused(dir string) string {
 		"if it is, %s, else write a new patch", hunk, strings.Join(found, "; "), writeAgain)
 }
 
+// shellWord quotes s for a shell when it holds a character the shell would
+// read.
+func shellWord(s string) string {
+	if !strings.ContainsAny(s, " \t\n'\"$`\\*?[]{}()<>|&;!#~") {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 // places names the line numbers at in file, the first five of them.
 func places(file string, at []int) string {
 	const most = 5
@@ -151,7 +226,7 @@ var hunkHeaderRe = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+\d+(?:,(\d+))? @@
 // ok is false for a patch it cannot read that way, or one that names a
 // file outside the project.
 func readHunks(patch []byte) (hunks []patchHunk, ok bool) {
-	var file, alt string
+	var old, file string
 	created, deletes := false, false
 	var h patchHunk
 	oldLeft, newLeft, sinceChange := 0, 0, 0
@@ -187,30 +262,28 @@ func readHunks(patch []byte) (hunks []patchHunk, ok bool) {
 		}
 		switch {
 		case strings.HasPrefix(line, "--- "):
-			file, alt, created, deletes = "", "", false, false
+			old, created, deletes = "", false, false
 			if p := diffLabel(line); p == "/dev/null" {
 				created = true
-			} else if file, ok = projectPath(p); !ok {
+			} else if old, ok = projectPath(p); !ok {
 				return nil, false
 			}
+			file = old
 		case strings.HasPrefix(line, "+++ "):
+			young := ""
 			if p := diffLabel(line); p == "/dev/null" {
 				deletes = true
-			} else {
-				if alt, ok = projectPath(p); !ok {
-					return nil, false
-				}
-				if created {
-					file = alt
-				}
+			} else if young, ok = projectPath(p); !ok {
+				return nil, false
 			}
+			file = gitPath(old, young)
 		case strings.HasPrefix(line, "@@ "):
 			m := hunkHeaderRe.FindStringSubmatch(line)
 			if m == nil || file == "" {
 				return nil, false
 			}
 			start, _ := strconv.Atoi(m[1])
-			h = patchHunk{file: file, alt: alt, created: created, deletes: deletes, start: start}
+			h = patchHunk{file: file, created: created, deletes: deletes, start: start}
 			oldLeft, newLeft, sinceChange = hunkCount(m[2]), hunkCount(m[3]), 0
 		}
 	}

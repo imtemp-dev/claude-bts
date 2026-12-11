@@ -79,8 +79,8 @@ func TestMutateRerun_AStoredPatchAppliesOnlyAsWritten(t *testing.T) {
 		if !strings.Contains(nr.reasons["INV-001"], "does not apply to the current code") {
 			t.Errorf("%s: the refusal does not say the patch does not apply: %s", c.name, nr.reasons["INV-001"])
 		}
-		if !strings.Contains(err.Error(), "A patch applies only as written (bts #268): where a reason names text equal to a patch's lines, "+
-			"check that it is still the invariant's guard before breaking it there") {
+		if !strings.Contains(err.Error(), "A patch applies only as written, and only where it stands once (bts #268, #284): where a reason names places that hold a patch's lines, "+
+			"check that the one you aim at is still the invariant's guard before breaking it there") {
 			t.Errorf("%s: the rerun's error does not say to check the place it names: %v", c.name, err)
 		}
 		if got, _ := os.ReadFile(relay); string(got) != c.code {
