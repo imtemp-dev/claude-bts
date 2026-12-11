@@ -34,7 +34,7 @@ func init() {
 	reviewPageCmd.Flags().Bool("json", false, "Emit the brief as JSON")
 	reviewAttachCmd.Flags().String("url", "", "The page's claude.ai link")
 	reviewAttachCmd.Flags().String("point", "", "Review point the published page carries: intent, scope, spec, or feature")
-	reviewImportCmd.Flags().String("dir", "", "ArtifactData out_dir holding the page's rounds/ and notes/ exports")
+	reviewImportCmd.Flags().String("dir", "", "ArtifactData out_dir holding the page's rounds/, notes/ and proposals/ exports (proposals record a rejection of every open proposal, which sends no round)")
 	reviewImportCmd.Flags().Int("round", 0, "Import only this round (default: every round still waiting)")
 	reviewDisposeCmd.Flags().Int("round", 0, "Round the note belongs to")
 	reviewDisposeCmd.Flags().String("note", "", "Note id")
@@ -288,7 +288,7 @@ func confirmNext(sub review.Subject, it review.Item) string {
 
 var reviewImportCmd = &cobra.Command{
 	Use:          "import [recipe-id] --dir <out_dir> [--round N]",
-	Short:        "Record the rounds a review page holds, from an ArtifactData export of rounds and notes",
+	Short:        "Record the rounds a review page holds, from an ArtifactData export of rounds, notes and proposals",
 	Args:         cobra.MaximumNArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {

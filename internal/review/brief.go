@@ -270,7 +270,14 @@ func ConfirmCheck(sub Subject, doc, hash string) error {
 		return err
 	}
 	if len(open) > 0 {
-		return fmt.Errorf("the page still has open work on %s:\n  %s", doc, strings.Join(open, "\n  "))
+		hint := ""
+		// A proposal rejected on the page is recorded from the page's own
+		// proposals when every open one reads rejected (bts #292); a
+		// claude.ai page's export must carry that collection.
+		if s, err := Load(sub); err == nil && s.Surface != SurfaceLocal && strings.Contains(strings.Join(open, "\n"), "is not decided") {
+			hint = "\nIf the user rejected these on the page, export its proposals collection too (beside rounds and notes) and run `bts review import` again: an import records the rejections when every open proposal reads rejected there."
+		}
+		return fmt.Errorf("the page still has open work on %s:\n  %s%s", doc, strings.Join(open, "\n  "), hint)
 	}
 	return nil
 }
