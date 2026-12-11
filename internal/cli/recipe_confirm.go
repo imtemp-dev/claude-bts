@@ -98,36 +98,10 @@ func confirmAnswer(root, recipeID, which, by, answer string) (string, error) {
 	default:
 		return "", fmt.Errorf("--by takes user, feature or manager, got %q", by)
 	}
-	r, err := state.LoadRecipeState(root, recipeID)
+	f, c, item, err := featureConfirmation(root, recipeID, by)
 	if err != nil {
 		return "", err
 	}
-	if r.Feature == "" {
-		return "", fmt.Errorf("--by %s is for a feature item's recipe; %s is bound to no feature", by, recipeID)
-	}
-	dir, err := feature.Find(r.Feature)
-	if err != nil {
-		return "", err
-	}
-	f, err := feature.Load(dir)
-	if err != nil {
-		return "", err
-	}
-	snap, err := feature.ReadConfirmed(dir, f)
-	if err != nil {
-		return "", err
-	}
-	if snap == nil {
-		return "", fmt.Errorf("feature %s is not confirmed", f.ID)
-	}
-	inPlan := false
-	for _, p := range snap.Plan {
-		inPlan = inPlan || p.ID == r.FeatureItem
-	}
-	if !inPlan {
-		return "", fmt.Errorf("item %s is not in confirmation %d of %s", r.FeatureItem, snap.N, f.ID)
-	}
-	c := f.Confirmations[len(f.Confirmations)-1]
 	if by == "feature" {
 		if which != "intent" {
 			return "", errors.New("--by feature confirms intent only: the feature's confirmation covers the item, not the scope or spec its recipe works out")
@@ -135,12 +109,50 @@ func confirmAnswer(root, recipeID, which, by, answer string) (string, error) {
 		if answer != "" {
 			return "", errors.New("--by feature records the feature's confirmation; drop --answer")
 		}
-		return fmt.Sprintf("Confirmed through feature %s, confirmation %d (%s), item %s: %s", f.ID, c.N, c.At, r.FeatureItem, c.Answer), nil
+		return fmt.Sprintf("Confirmed through feature %s, confirmation %d (%s), item %s: %s", f.ID, c.N, c.At, item, c.Answer), nil
 	}
 	if answer == "" {
 		return "", errors.New("--by manager needs --answer: the manager's words")
 	}
 	return fmt.Sprintf("Confirmed by the feature manager within feature %s, confirmation %d: %s", f.ID, c.N, answer), nil
+}
+
+// featureConfirmation is the feature confirmation a feature item's recipe
+// works within: the recipe must be bound to a feature, the feature
+// confirmed, and the item in that confirmation's plan.  by names the --by
+// value for the errors.
+func featureConfirmation(root, recipeID, by string) (*feature.Feature, feature.Confirmation, string, error) {
+	var none feature.Confirmation
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil {
+		return nil, none, "", err
+	}
+	if r.Feature == "" {
+		return nil, none, "", fmt.Errorf("--by %s is for a feature item's recipe; %s is bound to no feature", by, recipeID)
+	}
+	dir, err := feature.Find(r.Feature)
+	if err != nil {
+		return nil, none, "", err
+	}
+	f, err := feature.Load(dir)
+	if err != nil {
+		return nil, none, "", err
+	}
+	snap, err := feature.ReadConfirmed(dir, f)
+	if err != nil {
+		return nil, none, "", err
+	}
+	if snap == nil {
+		return nil, none, "", fmt.Errorf("feature %s is not confirmed", f.ID)
+	}
+	inPlan := false
+	for _, p := range snap.Plan {
+		inPlan = inPlan || p.ID == r.FeatureItem
+	}
+	if !inPlan {
+		return nil, none, "", fmt.Errorf("item %s is not in confirmation %d of %s", r.FeatureItem, snap.N, f.ID)
+	}
+	return f, f.Confirmations[len(f.Confirmations)-1], r.FeatureItem, nil
 }
 
 var recipeConfirmCmd = &cobra.Command{

@@ -1,0 +1,136 @@
+package cli
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/imtemp-dev/claude-bts/internal/feature"
+	"github.com/imtemp-dev/claude-bts/internal/state"
+)
+
+// bts #151: `bts recipe decision resolve` had no --by, so a decision the
+// feature manager answered from the confirmed plan read as the owner's.
+// --by manager records where the answer came from, as `recipe confirm
+// --by manager` does.
+
+func resolveBy(t *testing.T, args ...string) error {
+	t.Helper()
+	resetFlags(recipeDecisionResolveCmd)
+	rootCmd.SetArgs(append([]string{"recipe", "decision", "resolve"}, args...))
+	var err error
+	captureStdout(t, func() { err = rootCmd.Execute() })
+	return err
+}
+
+func decisionAnswer(t *testing.T, root, id, key string) (string, string) {
+	t.Helper()
+	ds, err := state.LoadDecisions(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d.Key == key {
+			return d.Status, d.Answer
+		}
+	}
+	t.Fatalf("no decision %s", key)
+	return "", ""
+}
+
+func TestRecipeDecisionResolveBy(t *testing.T) {
+	t.Setenv(feature.StoreEnv, t.TempDir())
+	_, wts := featureRepo(t, 1)
+	a := wts[0]
+	fid, _, items := confirmedFeature(t, a, []string{"Door"}, nil)
+	id, err := createFeatureRecipe(a, fid, items[0], "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold := func(key string) {
+		t.Helper()
+		if _, err := state.HoldDecision(a, id, &state.DecisionEvent{Key: key, Question: "Which store?"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	events := func() int {
+		ds, _ := state.LoadDecisions(a, id)
+		return len(ds)
+	}
+	t.Chdir(a)
+	t.Cleanup(func() { resetFlags(recipeDecisionResolveCmd); rootCmd.SetArgs(nil) })
+
+	// The manager's answer says so.
+	hold("token-storage")
+	if err := resolveBy(t, id, "token-storage", "--by", "manager", "--answer", "the contracts name the session store"); err != nil {
+		t.Fatal(err)
+	}
+	st, ans := decisionAnswer(t, a, id, "token-storage")
+	if st != state.DecisionResolved || ans != "Resolved by the feature manager within feature "+fid+", confirmation 1: the contracts name the session store" {
+		t.Fatalf("the manager's answer is recorded as the manager's: %s %q", st, ans)
+	}
+
+	// The default and --by user record the words as given.
+	for i, by := range [][]string{nil, {"--by", "user"}} {
+		key := []string{"cache-ttl", "retry"}[i]
+		hold(key)
+		if err := resolveBy(t, append([]string{id, key, "--answer", "five minutes"}, by...)...); err != nil {
+			t.Fatal(err)
+		}
+		if _, ans := decisionAnswer(t, a, id, key); ans != "five minutes" {
+			t.Fatalf("%v: the user's words stand alone: %q", by, ans)
+		}
+	}
+
+	// Refusals leave the decision open and the ledger as it was.
+	hold("log-level")
+	for _, c := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{id, "log-level", "--by", "manager", "--answer", " "}, "--answer"},
+		{[]string{id, "log-level", "--by", "feature", "--answer", "x"}, "user or manager"},
+		{[]string{id, "log-level", "--by", "bogus", "--answer", "x"}, "user or manager"},
+	} {
+		n := events()
+		if err := resolveBy(t, c.args...); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%v must be refused, naming %q: %v", c.args, c.want, err)
+		}
+		if st, _ := decisionAnswer(t, a, id, "log-level"); st != state.DecisionOpen || events() != n {
+			t.Errorf("%v: the decision stays open and nothing is written", c.args)
+		}
+	}
+
+	// A confirmation goes through `recipe confirm`, and the go-ahead to
+	// write code is the user's.
+	for _, key := range []string{"spec-confirm", "scope-confirm-2", "intent-confirm"} {
+		hold(key)
+		if err := resolveBy(t, id, key, "--by", "manager", "--answer", "fits"); err == nil || !strings.Contains(err.Error(), "bts recipe confirm") {
+			t.Errorf("%s --by manager points at recipe confirm: %v", key, err)
+		}
+		if st, _ := decisionAnswer(t, a, id, key); st != state.DecisionOpen {
+			t.Errorf("%s stays open", key)
+		}
+	}
+	hold("code-edit-go")
+	if err := resolveBy(t, id, "code-edit-go", "--by", "manager", "--answer", "go"); err == nil || !strings.Contains(err.Error(), "user") {
+		t.Errorf("code-edit-go is the user's: %v", err)
+	}
+	if err := resolveBy(t, id, "code-edit-go", "--answer", "go ahead"); err != nil {
+		t.Errorf("the user's go-ahead resolves it: %v", err)
+	}
+
+	// The manager answers the express question from the plan.
+	hold(expressModeKey)
+	if err := resolveBy(t, id, expressModeKey, "--by", "manager", "--answer", "the plan marks i1 express"); err != nil {
+		t.Errorf("express-mode --by manager: %v", err)
+	}
+
+	// A recipe bound to no feature has no manager.
+	plain, _ := executeRecipeCreate(a, "fix", "other", "", "", false)
+	if _, err := state.HoldDecision(a, plain, &state.DecisionEvent{Key: "k", Question: "q?"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveBy(t, plain, "k", "--by", "manager", "--answer", "x"); err == nil || !strings.Contains(err.Error(), "feature") {
+		t.Errorf("--by manager on an unbound recipe must fail: %v", err)
+	}
+}
