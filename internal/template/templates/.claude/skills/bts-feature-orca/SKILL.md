@@ -159,7 +159,8 @@ shows.
 - Dispatch reads each draft pull request's state.  After the user merges
   one, run `bts feature dispatch <feature> --via orca --yes`: it records the
   merge, starts what waited for it, and asks a stacked item's worker to
-  restack onto the base branch.
+  restack onto the base branch, whether or not its pull request is open
+  yet; a stacked item restarted after the merge starts on the base branch.
 - **An item started by hand** (its worker was not started by dispatch):
   once its recipe opened a pull request (`bts feature pr`), dispatch adopts
   it, so its merge is recorded and its dependents leave its branch.  bts has

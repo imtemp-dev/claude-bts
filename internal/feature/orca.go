@@ -283,8 +283,14 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 				}
 			case isReady[p.ID] && is.State == StateClaimable:
 				// Its last attempt was released or cancelled: a new worker
-				// starts on the base the item was given.
-				if err := start(p, oi.Base, oi.BaseItem, "restarted"); err != nil {
+				// starts on the base the item was given, or on the base
+				// branch once the item it was stacked on reached it (bts
+				// #141).
+				base, baseItem := oi.Base, oi.BaseItem
+				if baseItem != "" && reachedBase(f, baseItem) {
+					base, baseItem = f.BaseBranch, ""
+				}
+				if err := start(p, base, baseItem, "restarted"); err != nil {
 					return fail(err)
 				}
 			}
@@ -302,7 +308,7 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if under == nil || under.Merged == nil || it == nil {
 				continue
 			}
-			if pr, _ := itemPR(dir, it); pr == nil || pr.Base == f.BaseBranch {
+			if !hasStackToMove(dir, f, it) {
 				continue
 			}
 			if !reachedBase(f, oi.BaseItem) {

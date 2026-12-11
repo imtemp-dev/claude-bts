@@ -487,6 +487,15 @@ func Dispatch(dir string) ([]Action, error) {
 				actions = append(actions, Action{Item: p.ID, Issue: child.Identifier, What: what})
 			case isReady[p.ID] && is.State == StateClaimable:
 				if n, err := multica.ActiveRuns(ctx, child.ID); err == nil && n == 0 {
+					// The item it was stacked on reached the base branch:
+					// a fresh checkout starts there (bts #141).  The record
+					// stays stacked, so a rerun that resumes the old
+					// worktree can still restack and feature pr still checks.
+					if mi.BaseItem != "" && reachedBase(f, mi.BaseItem) {
+						if err := multica.UpdateDescription(ctx, child.ID, workerBrief(f, p, st[p.ID], f.BaseBranch, "")); err != nil {
+							return fail(err)
+						}
+					}
 					if child.Status != "todo" {
 						if err := multica.SetStatus(ctx, child.ID, "todo"); err != nil {
 							return fail(err)
@@ -512,7 +521,7 @@ func Dispatch(dir string) ([]Action, error) {
 			if under == nil || under.Merged == nil || it == nil {
 				continue
 			}
-			if pr, _ := itemPR(dir, it); pr == nil || pr.Base == f.BaseBranch {
+			if !hasStackToMove(dir, f, it) {
 				continue
 			}
 			if !reachedBase(f, mi.BaseItem) {

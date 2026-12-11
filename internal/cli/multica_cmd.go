@@ -244,7 +244,7 @@ The title is the item's, after the feature's ticket in brackets when it has one.
 
 var featureRestackCmd = &cobra.Command{
 	Use:   "restack [feature item]",
-	Short: "Move the item's branch onto the base branch after the item it was stacked on merged, and point its pull request there (worker)",
+	Short: "Move the item's branch onto the base branch after the item it was stacked on merged, and point its pull request there if it has one (worker)",
 	Args:  cobra.RangeArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, fid, item, err := itemArgs(args)
@@ -255,6 +255,10 @@ var featureRestackCmd = &cobra.Command{
 		if err != nil {
 			cmd.SilenceUsage = true
 			return err
+		}
+		if rs.Noop {
+			fmt.Printf("Already on %s (the item's commits begin at %s); nothing to restack.\n", rs.ToRef, shortSHA(rs.NewFork))
+			return nil
 		}
 		fmt.Printf("Restacked onto %s (fork %s → %s); head %s.\n", rs.ToRef, shortSHA(rs.OldFork), shortSHA(rs.NewFork), shortSHA(rs.HeadSHA))
 		return nil
