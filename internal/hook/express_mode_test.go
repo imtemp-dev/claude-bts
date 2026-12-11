@@ -91,8 +91,8 @@ func TestNextStepHint_ExpressBuildTailNamesTheMechanicalVerify(t *testing.T) {
 	}
 
 	writeFinal(t, root, id, finalCitingTheSkeleton)
-	if h := hintFor(t, root, id); !strings.Contains(h, "<bts>DONE</bts>") {
-		t.Fatalf("every express gate holds: DONE is next; got %q", h)
+	if h := hintFor(t, root, id); !strings.Contains(h, "output the DONE marker") || strings.Contains(h, "bts>") {
+		t.Fatalf("every express gate holds: DONE is next, named without its tags (#204); got %q", h)
 	}
 }
 

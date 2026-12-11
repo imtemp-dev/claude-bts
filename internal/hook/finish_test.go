@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
@@ -34,7 +35,7 @@ func TestFinish_CompletesThroughTheGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Blocked != "" || res.Marker != "<bts>IMPLEMENT DONE</bts>" || res.From != "implement" || res.To != "complete" {
+	if res.Blocked != "" || res.Marker != engine.MarkerImplementDone || res.From != "implement" || res.To != "complete" {
 		t.Fatalf("the gate passes and completes the recipe: %+v", res)
 	}
 	if e := lastPhaseEntry(t, root, id); e.Via != state.PhaseViaGate || !strings.HasSuffix(e.Result, "→ complete") {
@@ -95,7 +96,7 @@ func TestFinish_BuildSpecDone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.Marker != "<bts>DONE</bts>" || res.Blocked != "" || res.To != "finalize" {
+	if res.Marker != engine.MarkerDone || res.Blocked != "" || res.To != "finalize" {
 		t.Fatalf("the build spec finalizes: %+v", res)
 	}
 }
@@ -104,12 +105,12 @@ func TestFinishMarker(t *testing.T) {
 	for _, c := range []struct {
 		typ, phase, want string
 	}{
-		{"fix", "implement", "<bts>FIX DONE</bts>"},
-		{"fix", "research", "<bts>FIX DONE</bts>"},
-		{"build", "test", "<bts>IMPLEMENT DONE</bts>"},
-		{"blueprint", "status", "<bts>IMPLEMENT DONE</bts>"},
-		{"build", "falsify", "<bts>DONE</bts>"},
-		{"blueprint", "verify", "<bts>DONE</bts>"},
+		{"fix", "implement", engine.MarkerFixDone},
+		{"fix", "research", engine.MarkerFixDone},
+		{"build", "test", engine.MarkerImplementDone},
+		{"blueprint", "status", engine.MarkerImplementDone},
+		{"build", "falsify", engine.MarkerDone},
+		{"blueprint", "verify", engine.MarkerDone},
 	} {
 		if got := FinishMarker(&state.RecipeState{Type: c.typ, Phase: c.phase}); got != c.want {
 			t.Errorf("%s in %s: %s, want %s", c.typ, c.phase, got, c.want)

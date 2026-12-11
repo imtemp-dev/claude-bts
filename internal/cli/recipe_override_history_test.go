@@ -140,7 +140,7 @@ func TestFixDone_AnOverrideItPassedStaysOnRecord(t *testing.T) {
 	msgs := overrideMessages(root, id)
 	for _, gate := range []string{"interrogate_clean", "app_proven"} {
 		if !slices.ContainsFunc(msgs, func(m string) bool {
-			return strings.Contains(m, gate) && strings.Contains(m, "passed <bts>FIX DONE</bts> under it")
+			return strings.Contains(m, gate) && strings.Contains(m, "passed FIX DONE under it")
 		}) {
 			t.Errorf("doctor must keep %s on the record of FIX DONE after the code changed, got %q", gate, msgs)
 		}
@@ -169,7 +169,7 @@ func TestRevokeAfterCompletionKeepsHistory(t *testing.T) {
 		t.Errorf("FIX DONE passed under app_proven; a later revoke must not take that off the record, got %v", got)
 	}
 	if msgs := overrideMessages(root, id); !slices.ContainsFunc(msgs, func(m string) bool {
-		return strings.Contains(m, "app_proven") && strings.Contains(m, "passed <bts>FIX DONE</bts>")
+		return strings.Contains(m, "app_proven") && strings.Contains(m, "passed FIX DONE")
 	}) {
 		t.Errorf("doctor must keep the passed override after a revoke, got %q", msgs)
 	}
@@ -202,7 +202,7 @@ func TestStaleBeforeTheMarkerIsNotRecordedAsPassed(t *testing.T) {
 		}
 	}
 	if msgs := overrideMessages(root, id); !slices.ContainsFunc(msgs, func(m string) bool {
-		return strings.Contains(m, "interrogate_clean") && strings.Contains(m, "passed <bts>FIX DONE</bts> under it")
+		return strings.Contains(m, "interrogate_clean") && strings.Contains(m, "passed FIX DONE under it")
 	}) {
 		t.Errorf("FIX DONE passed under the second interrogate_clean grant, got %q", msgs)
 	}
@@ -447,7 +447,7 @@ func TestPassedRecord_ASpecLoopLeftByHand(t *testing.T) {
 
 	if msgs := overrideMessages(root, id); !slices.ContainsFunc(msgs, func(m string) bool {
 		return strings.HasPrefix(m, "info: ") && strings.Contains(m, "falsifier_assigned") &&
-			strings.Contains(m, "moved past <bts>DONE</bts> without its gate")
+			strings.Contains(m, "moved past DONE without its gate")
 	}) {
 		t.Errorf("doctor must name the grant that stood when the recipe left the spec loop by hand, got %q", msgs)
 	}
@@ -543,7 +543,7 @@ func TestPassedRecord_AppliedOutsideTheTypeIsHistoryOnly(t *testing.T) {
 		`{"time":"2026-12-01T00:00:05Z","action":"phase","result":"test → complete","via":"gate","passed":{"marker":"IMPLEMENT DONE","overrides":[{"gate":"review_before_done","doc":"(code)","doc_hash":%q}]}}`, code))
 
 	issues := checkActiveOverrides(root, id)
-	if len(issues) != 1 || issues[0].level != "info" || !strings.Contains(issues[0].message, "passed <bts>IMPLEMENT DONE</bts> under it") {
+	if len(issues) != 1 || issues[0].level != "info" || !strings.Contains(issues[0].message, "passed IMPLEMENT DONE under it") {
 		t.Errorf("doctor must list the grant IMPLEMENT DONE applied once, as info, got %+v", issues)
 	}
 	if rows := listRows(t, id, true); len(rows["review_before_done"]) != 1 || !strings.Contains(rows["review_before_done"][0], "passed IMPLEMENT DONE") {

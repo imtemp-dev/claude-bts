@@ -94,19 +94,6 @@ func (h *stopHandler) Handle(input *HookInput) (*HookOutput, error) {
 	return out, nil
 }
 
-// completionMarkers are the tagged markers that end a recipe stage.
-var completionMarkers = []string{"<bts>DONE</bts>", "<bts>IMPLEMENT DONE</bts>", "<bts>FIX DONE</bts>"}
-
-// firstCompletionMarker is the first completion marker text carries, or "".
-func firstCompletionMarker(text string) string {
-	for _, m := range completionMarkers {
-		if strings.Contains(text, m) {
-			return m
-		}
-	}
-	return ""
-}
-
 // unresolvedRecipeReason is the block for a completion marker when no
 // active recipe could be read: the recipes directory failed, or a
 // recipe.json does not parse.
@@ -122,8 +109,8 @@ func unresolvedRecipeReason(marker string, dirErr error, bad []state.UnreadableR
 	if len(bad) > 0 {
 		fix = fmt.Sprintf("Restore it (`git show HEAD:%s` if it is tracked) or repair the JSON, then end the turn again.", bad[0].Path)
 	}
-	return fmt.Sprintf("%s was not applied: no active recipe could be read, because %s, so bts cannot tell which recipe it completes and completed nothing. %s",
-		marker, strings.Join(why, "; "), fix)
+	return fmt.Sprintf("The %s marker was not applied: no active recipe could be read, because %s, so bts cannot tell which recipe it completes and completed nothing. %s",
+		engine.MarkerLabel(marker), strings.Join(why, "; "), fix)
 }
 
 // syncFeatureStore syncs every feature-bound recipe whose snapshot is
@@ -173,29 +160,27 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 	// and cannot complete it: its tagged marker is refused once, with the
 	// owner named, so it does not believe it finished the recipe.
 	if isObserver(recipe, input.SessionID) {
-		for _, m := range completionMarkers {
-			if strings.Contains(text, m) {
-				return blockOutput(fmt.Sprintf(
-					"This session does not own recipe %s; session %s works it, so %s was not applied and nothing was completed. "+
-						"Leave completion to that session, or run `bts recipe claim %s` here first to take the recipe over.",
-					recipe.ID, shortSession(recipe.OwnerSession), m, recipe.ID)), nil
-			}
+		if m := firstCompletionMarker(text); m != "" {
+			return blockOutput(fmt.Sprintf(
+				"This session does not own recipe %s; session %s works it, so its %s marker was not applied and nothing was completed. "+
+					"Leave completion to that session, or run `bts recipe claim %s` here first to take the recipe over.",
+				recipe.ID, shortSession(recipe.OwnerSession), engine.MarkerLabel(m), recipe.ID)), nil
 		}
 		return &HookOutput{}, nil
 	}
 
 	// Check for fix completion marker
-	if strings.Contains(text, "<bts>FIX DONE</bts>") {
+	if strings.Contains(text, tagFixDone) {
 		return h.handleFixDone(root, recipe)
 	}
 
 	// Check for implementation completion marker
-	if strings.Contains(text, "<bts>IMPLEMENT DONE</bts>") {
+	if strings.Contains(text, tagImplementDone) {
 		return h.handleImplementDone(root, recipe)
 	}
 
 	// Check for spec completion marker
-	if strings.Contains(text, "<bts>DONE</bts>") {
+	if strings.Contains(text, tagDone) {
 		if recipe.Type == "build" {
 			return h.handleBuildSpecDone(root, recipe)
 		}

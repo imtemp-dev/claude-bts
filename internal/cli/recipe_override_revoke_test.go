@@ -76,7 +76,7 @@ func TestOverrideRevoke_PassedSaysTheRecordKeepsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(out, "enforced again") || !strings.Contains(out, "passed <bts>FIX DONE</bts> under it") {
+	if strings.Contains(out, "enforced again") || !strings.Contains(out, "passed FIX DONE under it") {
 		t.Errorf("the recipe passed FIX DONE under the grant and is complete; got %q", out)
 	}
 	if !strings.Contains(listRows(t, id, true)["app_proven"][0], "passed FIX DONE") {

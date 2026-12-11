@@ -207,7 +207,7 @@ func buildTailHint(root string, recipe *state.RecipeState) string {
 	gate, reason, _, _ := buildSpecGate(root, recipe)
 	switch gate {
 	case "":
-		return fmt.Sprintf("Every build gate holds for %s: output <bts>DONE</bts> (bts-recipe-build step 13).", recipe.ID)
+		return fmt.Sprintf("Every build gate holds for %s: output the DONE marker (bts-recipe-build step 13).", recipe.ID)
 	case "final_md":
 		if recipe.IsExpress() {
 			return fmt.Sprintf("Falsifiers are recorded for %s. Write final.md (bts-recipe-build step 10, the short express form), "+

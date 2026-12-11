@@ -27,7 +27,7 @@ be spent twice, record that here and tell the user why.
 
 The Stop hook then lets the turn end, naming the document and the reason,
 until the document, or a document its review read, changes again, or a
-round is logged for it.  Nothing else changes: <bts>DONE</bts> still needs
+round is logged for it.  Nothing else changes: the DONE marker still needs
 the verify round.`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -48,7 +48,7 @@ the verify round.`,
 		}
 		fmt.Printf("%s left unverified: %s\n"+
 			"The Stop hook lets the turn end until %s or a document its review read changes again, or a round is logged for it.  "+
-			"<bts>DONE</bts> still needs the round.  Tell the user.\n", rec.Doc, rec.Reason, rec.Doc)
+			"The DONE marker still needs the round.  Tell the user.\n", rec.Doc, rec.Reason, rec.Doc)
 		return nil
 	},
 }
