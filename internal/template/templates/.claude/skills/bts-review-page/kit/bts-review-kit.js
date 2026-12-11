@@ -44,7 +44,7 @@
   const STATUS = { draft: 'Draft', submitted: 'Sent', applied: 'Applied', declined: 'Declined', answered: 'Answered', proposed: 'Change proposed', page: 'Page fixed' };
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   const S = { noting: false, comments: null, dict: null, dictOff: false, perms: null, db: null, local: false, dbReady: false, can: 'unknown', waiting: false, reloadPending: false,
-    notes: new Map(), rounds: new Map(), proposals: new Map(), roundSeen: new Map(), ed: null, anchor: null, busy: false, hot: null, lang: CFG.lang || '' };
+    notes: new Map(), rounds: new Map(), proposals: new Map(), roundSeen: new Map(), ed: null, anchor: null, busy: false, hot: null, lang: CFG.lang || '', wrote: new Set() };
 
   /* ---------- UI scaffold ---------- */
   const bar = el('div', 'btsr-bar');
@@ -160,7 +160,14 @@
   function elFor(label) { return $$('[data-note]').find((e) => e.dataset.note === label) || null; }
   function excerptOf(e) { return e ? (e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 160) : ''; }
   function sorted() { return [...S.notes].sort((a, b) => String(a[1].created || '').localeCompare(String(b[1].created || ''))); }
-  function drafts() { return sorted().filter(([, n]) => n.status === 'draft' && n.kind !== 'confirm'); }
+  // A stranded note is unsent; not while a send is under way, between its
+  // two writes, nor when this page wrote its round and the state that
+  // shows it has not arrived yet.
+  const isStranded = (n) => !S.busy && !S.wrote.has('r-' + n.round) && stranded(n, S.rounds, LOCAL);
+  const unsent = (n) => n.status === 'draft' || isStranded(n);
+  // A stranded note shows as the draft it is again.
+  const shownStatus = (n) => (isStranded(n) ? 'draft' : n.status);
+  function drafts() { return sorted().filter(([, n]) => unsent(n) && n.kind !== 'confirm'); }
   function pendingRound() { for (const [, r] of S.rounds) if (r.status !== 'processed') return r.round; return null; }
   function nextRound() {
     let m = 0;
@@ -170,6 +177,27 @@
   }
   function chosen(key) { const d = sorted().filter(([, n]) => n.kind === 'decision' && n.decision === key); return d.length ? d[d.length - 1][1].value : null; }
   function isWorking(n) { const r = n.round != null ? S.rounds.get('r-' + n.round) : null; return n.status === 'submitted' && !!r && r.status === 'picked'; }
+  /* bts:unattended begin */
+  // A round sent from a local page while no session waited sits there until
+  // one checks, and the user may believe the work is moving (bts #208).  It
+  // is unattended while it is still submitted, it was sent with no session
+  // waiting, and none waits now.  The waiting flag alone will not do:
+  // `bts review wait` clears it the moment it sees a round, before the
+  // session takes it, so every healthy round would read as unattended.
+  function unattended(r, can) { return !!r && r.status === 'submitted' && !!r.unattended && can === 'no_session'; }
+  // sentUnattended says whether a round sent now goes unseen: no session
+  // waits, and none is working on a round it took.  A session answering a
+  // round runs `bts review wait` again once it is done, so a round sent
+  // meanwhile is not lost.
+  function sentUnattended(can, rounds) { return can === 'no_session' && !rounds.some((r) => !!r && r.status === 'picked'); }
+  // stranded says whether a note reads as sent on a local page though its
+  // round was never written: the send stopped between the two writes, and
+  // the round document is what a session reads, so nothing was sent.  Such
+  // a note counts as unsent and goes out again with the next send.
+  function stranded(n, rounds, local) { return local && !!n && n.status === 'submitted' && n.round != null && !rounds.has('r-' + n.round); }
+  const UNSEEN = 'No Claude session has seen it yet: ask the session to check the page (bts review import).';
+  /* bts:unattended end */
+  const unseenNow = () => LOCAL && sentUnattended(S.can, [...S.rounds.values()]);
   function ago(t) { const s = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 1000)); return s < 90 ? s + ' s' : Math.round(s / 60) + ' min'; }
   function scrollTo(e) { if (e) e.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' }); }
 
@@ -181,7 +209,9 @@
     async set(id, data) { if (S.db) return S.db.collection('notes').doc(id).set(data); S.notes.set(id, data); localFlush(); render(); },
     async patch(id, data) { if (S.db) return S.db.collection('notes').doc(id).update(data); S.notes.set(id, Object.assign({}, S.notes.get(id), data)); localFlush(); render(); },
     async del(id) { if (S.db) return S.db.collection('notes').doc(id).delete(); S.notes.delete(id); localFlush(); render(); },
-    async round(id, data) { if (S.db) return S.db.collection('rounds').doc(id).set(data); S.rounds.set(id, data); render(); }
+    // A round this page wrote is not stranded while the state that shows
+    // it is still on its way (bts #208).
+    async round(id, data) { if (S.db) { await S.db.collection('rounds').doc(id).set(data); S.wrote.add(id); return; } S.rounds.set(id, data); render(); }
   };
   function sayTray(m, w) { trayStatus.textContent = m || ''; trayStatus.classList.toggle('btsr-warn', !!w); }
   function attachDb(db) {
@@ -264,22 +294,28 @@
     const label = n ? n.label : o.label;
     const target = o.el || elFor(label) || bar;
     S.ed = { id: o.id || null, label, kind: n ? n.kind : (o.kind || 'note'), value: n ? n.value : o.value, decision: n ? n.decision : o.decision, doc: o.doc, el: target };
-    const readOnly = !!(n && n.status !== 'draft');
+    const readOnly = !!(n && !unsent(n));
     $('.btsr-where b', note).textContent = label;
     ta.value = n ? n.text : (o.preset || '');
     ta.readOnly = readOnly;
     partial.textContent = ''; setStatus(''); allowBtn.hidden = true;
+    // Say it before the user sends, not only after (bts #208).
+    if (!readOnly && S.ed.kind === 'confirm' && unseenNow()) {
+      setStatus('No Claude session is waiting: your confirmation is kept on this page, and nothing happens until a session checks it. You can still send it; then ask the session to check the page.', true);
+    }
     reply.hidden = !readOnly; reply.replaceChildren();
     if (readOnly) {
       reply.append(el('span', 'btsr-st s-' + n.status, (STATUS[n.status] || n.status) + (n.round ? ' · round ' + n.round : '')),
-        el('span', '', n.reply || (isWorking(n) ? 'Claude is working on this round.' : 'Sent. Waiting for the session to pick this round up.')));
+        el('span', '', n.reply || (isWorking(n) ? 'Claude is working on this round.'
+          : unattended(n.round != null ? S.rounds.get('r-' + n.round) : null, S.can) ? 'Sent. ' + UNSEEN
+          : 'Sent. Waiting for the session to pick this round up.')));
       if (n.status === 'proposed' && !props.hidden) {
         const go = el('button', 'btsr-btn', 'See the proposal'); go.type = 'button';
         go.addEventListener('click', () => { closeEditor(); scrollTo(props); });
         reply.append(go);
       }
     }
-    saveBtn.hidden = readOnly; delBtn.hidden = !(n && n.status === 'draft');
+    saveBtn.hidden = readOnly; delBtn.hidden = !(n && unsent(n));
     mic.hidden = readOnly || !S.dict || S.dictOff; langSel.hidden = mic.hidden;
     saveBtn.textContent = S.ed.kind === 'confirm' ? 'Send confirmation' : 'Save note';
     place(target, o.at);
@@ -322,13 +358,18 @@
     try {
       await post(ed.el, 'Confirmation · round ' + round + ' · ' + SUBJECT + ' · ' + PAGE + '\n' + body + '\nFor the working session: check the fingerprint against the file and record the confirmation (' + CONFIRM_CMD + ').' + FOOT);
     } catch (e) { const r = explain(e && e.code); setStatus(r[0], true); allowBtn.hidden = !r[1]; S.busy = false; saveBtn.disabled = false; return; }
-    const id = newId(), at = iso();
+    const id = newId(), at = iso(), unseen = unseenNow();
     try {
       await store.set(id, { label: ed.label, anchor: ed.label, excerpt: excerptOf(ed.el), text: body, kind: 'confirm', value: ed.value, doc: ed.doc, status: 'submitted', round, page: PAGE, created: at, updated: at, submitted: at });
-      await store.round('r-' + round, { round, count: 1, ids: [id], submitted: at, status: 'submitted', page: PAGE, kind: 'confirm' });
-    } catch (e) {}
+      await store.round('r-' + round, { round, count: 1, ids: [id], submitted: at, status: 'submitted', page: PAGE, kind: 'confirm', unattended: unseen });
+    } catch (e) {
+      // On a local page the page data is the only delivery: a write that
+      // failed sent nothing, and a confirmation left without its round
+      // reads as not sent (stranded), so it can be sent again (bts #208).
+      if (LOCAL) { setStatus(explain(e && e.code)[0], true); S.busy = false; saveBtn.disabled = false; render(); return; }
+    }
     S.busy = false; saveBtn.disabled = false; closeEditor();
-    toast('Confirmation sent. Claude checks the fingerprint, then records it.');
+    toast(unseen ? 'Confirmation kept on this page. No Claude session is waiting: ask the session to check the page.' : 'Confirmation sent. Claude checks the fingerprint, then records it.');
   }
   async function submitAll() {
     const list = drafts();
@@ -344,15 +385,21 @@
     sayTray(LOCAL || S.can === 'available' ? 'Sending…' : 'Posting…');
     try { await post(bar, head + body + FOOT); }
     catch (e) { const r = explain(e && e.code); openTray(true); sayTray(r[0], true); trayAllow.hidden = !r[1]; S.busy = false; render(); return; }
-    const at = iso();
+    const at = iso(), unseen = unseenNow();
     try {
       for (const id of ids) await store.patch(id, { status: 'submitted', round, submitted: at });
-      await store.round('r-' + round, { round, count: ids.length, ids, submitted: at, status: 'submitted', page: PAGE, kind: 'review' });
+      await store.round('r-' + round, { round, count: ids.length, ids, submitted: at, status: 'submitted', page: PAGE, kind: 'review', unattended: unseen });
       sayTray('');
-    } catch (e) { sayTray('Sent, but the notes could not be marked as sent here. Claude still has them.', true); }
+    } catch (e) {
+      // On a local page the page data is the only delivery: notes marked
+      // sent without their round read as unsent (stranded) and go out
+      // with the next send (bts #208).
+      if (LOCAL) { openTray(true); sayTray(explain(e && e.code)[0], true); S.busy = false; render(); return; }
+      sayTray('Sent, but the notes could not be marked as sent here. Claude still has them.', true);
+    }
     S.busy = false; render();
     const sent = 'Sent ' + ids.length + ' note' + (ids.length > 1 ? 's' : '') + ' as round ' + round + '.';
-    if (LOCAL) toast(S.can === 'available' ? sent + ' The waiting session takes it now.' : sent + ' Claude takes it when a session checks the page.');
+    if (LOCAL) toast(S.can === 'available' ? sent + ' The waiting session takes it now.' : unseen ? sent + ' No Claude session is waiting: ask the session to check the page.' : sent + ' Claude takes it when it checks the page.');
     else toast(S.can === 'available' ? 'Sent ' + ids.length + ' note' + (ids.length > 1 ? 's' : '') + ' to Claude as round ' + round + '.' : 'Posted round ' + round + ' as a comment. Send it to Claude from its thread once a session is watching.');
   }
   async function applyPlan() {
@@ -365,8 +412,10 @@
     try {
       await post(props, 'Plan update requested · round ' + round + ' · ' + SUBJECT + ' · ' + acc.length + ' accepted, ' + rej.length + ' rejected · ' + PAGE +
         '\nFor the working session: apply the accepted proposals (' + acc.join(', ') + '), record the rejected ones (' + (rej.join(', ') || 'none') + '), publish the new version.' + FOOT);
-      await store.round('r-' + round, { round, kind: 'apply', ids: acc, rejected: rej, count: acc.length, submitted: iso(), status: 'submitted', page: PAGE });
-      toast('Plan update sent as round ' + round + '. Claude applies the accepted changes and publishes the new version.');
+      const unseen = unseenNow();
+      await store.round('r-' + round, { round, kind: 'apply', ids: acc, rejected: rej, count: acc.length, submitted: iso(), status: 'submitted', page: PAGE, unattended: unseen });
+      toast(unseen ? 'Plan update kept on this page as round ' + round + '. No Claude session is waiting: ask the session to check the page.'
+        : 'Plan update sent as round ' + round + '. Claude applies the accepted changes and publishes the new version.');
     } catch (e) { toast(explain(e && e.code)[0]); }
     finally { S.busy = false; render(); }
   }
@@ -381,6 +430,7 @@
     if (!r) return 'sent';
     if (r.status === 'processed') return r.kind === 'apply' ? 'plan updated' : 'Claude answered';
     if (r.status === 'picked') return 'Claude is working on it' + (r.picked ? ', picked up ' + ago(r.picked) + ' ago' : '');
+    if (unattended(r, S.can)) return 'sent ' + (r.submitted ? ago(r.submitted) + ' ago' : '') + '; no Claude session has seen it';
     return 'sent ' + (r.submitted ? ago(r.submitted) + ' ago' : '') + ', waiting for the session';
   }
   function renderProgress() {
@@ -389,7 +439,7 @@
     const chip = $('.btsr-chip', bar);
     const fresh = !!last && (last.status !== 'processed' || (!!last.processed && Date.now() - Date.parse(last.processed) < 90000));
     chip.hidden = !fresh;
-    if (fresh) { chip.dataset.state = last.status; chip.textContent = 'Round ' + last.round + ': ' + roundLabel(last); }
+    if (fresh) { chip.dataset.state = unattended(last, S.can) ? 'unattended' : last.status; chip.textContent = 'Round ' + last.round + ': ' + roundLabel(last); }
     $$('.btsr-tray-h[data-round]', tray).forEach((h) => { h.textContent = 'Round ' + h.dataset.round + ' · ' + roundLabel(S.rounds.get('r-' + h.dataset.round)); });
   }
   function render() {
@@ -402,17 +452,23 @@
     });
     $$('.btsr-crow', confirmSec).forEach((row) => {
       const cs = list.filter(([, n]) => n.kind === 'confirm' && n.value === row.dataset.hash);
-      const last = cs.length ? cs[cs.length - 1][1] : null;
-      row.classList.toggle('btsr-sent', !!last);
-      $('.btsr-cstate', row).textContent = !last ? '' : last.status === 'applied' ? 'Confirmed. ' + (last.reply || '') : last.status === 'declined' ? 'Not recorded. ' + (last.reply || '') : 'Sent. Waiting for Claude.';
+      const latest = cs.length ? cs[cs.length - 1][1] : null;
+      // A confirmation whose round was never written was not sent.
+      const lost = !!latest && isStranded(latest), last = lost ? null : latest;
+      const unseen = !!last && last.status === 'submitted' && unattended(last.round != null ? S.rounds.get('r-' + last.round) : null, S.can);
+      row.classList.toggle('btsr-sent', !!last && !unseen);
+      row.classList.toggle('btsr-unattended', unseen || lost);
+      $('.btsr-cstate', row).textContent = !last ? (lost ? 'Not sent: the review server did not take it. Confirm again.' : '') : last.status === 'applied' ? 'Confirmed. ' + (last.reply || '') : last.status === 'declined' ? 'Not recorded. ' + (last.reply || '')
+        : unseen ? 'Sent ' + ago(last.submitted || last.created) + ' ago. ' + UNSEEN : 'Sent. Waiting for Claude.';
     });
     renderTray(list); renderProgress(); renderProposals(); schedulePins();
   }
   function item(id, n, k) {
     const b = el('button', 'btsr-tn'); b.type = 'button';
     const top = el('div', 'btsr-tn-top');
-    top.append(el('span', 'btsr-dot s-' + n.status, n.kind === 'confirm' ? '✓' : String(k)), el('span', 'btsr-tn-where', n.label),
-      el('span', 'btsr-st s-' + n.status, isWorking(n) ? 'Working' : (STATUS[n.status] || n.status)));
+    const st = shownStatus(n);
+    top.append(el('span', 'btsr-dot s-' + st, n.kind === 'confirm' ? '✓' : String(k)), el('span', 'btsr-tn-where', n.label),
+      el('span', 'btsr-st s-' + st, isWorking(n) ? 'Working' : (STATUS[st] || st)));
     b.append(top, el('div', 'btsr-tn-txt', n.text));
     if (n.reply) b.append(el('div', 'btsr-tn-reply', n.reply));
     b.addEventListener('click', () => { const t = elFor(n.label); if (t) t.scrollIntoView({ block: 'center', behavior: reduced ? 'auto' : 'smooth' }); setTimeout(() => openEditor({ id }), reduced ? 0 : 380); });
@@ -421,12 +477,14 @@
   function renderTray(list) {
     trayList.replaceChildren();
     const num = new Map(list.map(([id], i) => [id, i + 1]));
-    const dr = list.filter(([, n]) => n.status === 'draft');
+    // A stranded confirmation is neither a draft to send with the notes nor
+    // a sent one: its row asks for it again.
+    const dr = list.filter(([, n]) => n.status === 'draft' || (isStranded(n) && n.kind !== 'confirm'));
     trayList.append(el('div', 'btsr-tray-h', 'Ready to send' + (dr.length ? ' · ' + dr.length : '')));
     if (!dr.length) trayList.append(el('p', 'btsr-muted', 'No draft notes. Press N, then click any spot on the page to add one.'));
     dr.forEach(([id, n]) => trayList.append(item(id, n, num.get(id))));
     const byRound = new Map();
-    list.filter(([, n]) => n.status !== 'draft').forEach(([id, n]) => { const k = n.round || 0; if (!byRound.has(k)) byRound.set(k, []); byRound.get(k).push([id, n]); });
+    list.filter(([, n]) => !unsent(n)).forEach(([id, n]) => { const k = n.round || 0; if (!byRound.has(k)) byRound.set(k, []); byRound.get(k).push([id, n]); });
     [...byRound.keys()].sort((a, b) => b - a).forEach((k) => {
       const r = S.rounds.get('r-' + k), h = el('div', 'btsr-tray-h', 'Round ' + k); h.dataset.round = String(k);
       trayList.append(h);
@@ -493,9 +551,10 @@
       const t = elFor(label); if (!t) return;
       const r = t.getBoundingClientRect(); if (!r.width && !r.height) return;
       arr.forEach(([id, n], k) => {
-        const b = el('button', 'btsr-pin s-' + n.status + (isWorking(n) ? ' btsr-pulse' : ''), String(num.get(id))); b.type = 'button';
-        b.setAttribute('aria-label', 'Note ' + num.get(id) + ', ' + (STATUS[n.status] || n.status) + ', on ' + n.label);
-        b.title = (STATUS[n.status] || n.status) + ': ' + String(n.text || '').slice(0, 80);
+        const st = shownStatus(n);
+        const b = el('button', 'btsr-pin s-' + st + (isWorking(n) ? ' btsr-pulse' : ''), String(num.get(id))); b.type = 'button';
+        b.setAttribute('aria-label', 'Note ' + num.get(id) + ', ' + (STATUS[st] || st) + ', on ' + n.label);
+        b.title = (STATUS[st] || st) + ': ' + String(n.text || '').slice(0, 80);
         b.style.left = Math.max(4, Math.min(docW - 34, r.right + window.scrollX - 16 - k * 28)) + 'px';
         b.style.top = Math.max(0, r.top + window.scrollY - 13) + 'px';
         b.addEventListener('click', (ev) => { ev.stopPropagation(); openEditor({ id, at: ev }); });
@@ -577,7 +636,11 @@
       const row = conf.closest('.btsr-crow'), d = drafts().length, p = pendingRound();
       const open = [...S.proposals.values()].filter((x) => x.status === 'proposed' || x.status === 'accepted').length;
       if (d) { toast('Send or delete your ' + d + ' draft note' + (d > 1 ? 's' : '') + ' first.'); openTray(true); return; }
-      if (p) { toast('Claude is still working on round ' + p + '. Confirm once it answers.'); openTray(true); return; }
+      if (p) {
+        toast(unattended(S.rounds.get('r-' + p), S.can) ? 'Round ' + p + ' is still on this page: no Claude session has seen it. Ask the session to check the page, then confirm once it answers.'
+          : 'Claude is still working on round ' + p + '. Confirm once it answers.');
+        openTray(true); return;
+      }
       if (open) { toast('Decide and apply the ' + open + ' open proposal' + (open > 1 ? 's' : '') + ' first.'); scrollTo(props); return; }
       let preset = 'CONFIRM ' + row.dataset.doc + ' ' + row.dataset.ver + ' (' + row.dataset.hash + ')';
       $$('[data-bts-decision]').forEach((dec) => { preset += '\nDecision ' + dec.dataset.btsDecision + ': ' + (chosen(dec.dataset.btsDecision) || 'not picked'); });

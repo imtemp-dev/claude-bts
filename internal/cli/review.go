@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -513,47 +514,87 @@ var reviewStatusCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		s, err := review.Load(sub)
-		if err != nil {
-			return err
-		}
-		url := s.URL
-		if url == "" {
-			url = "not published"
-		}
-		fmt.Printf("Review page: %s (kit v%s, points: %s)\n", url, s.Kit, joinOr(s.Points))
-		docs := sub.Docs
-		if sub.Bundle != "" {
-			docs = append(append([]string{}, docs...), sub.Bundle)
-		}
-		for _, doc := range docs {
-			if d := s.Docs[doc]; d != nil {
-				cur, _ := review.CurrentHash(sub, doc)
-				drift := ""
-				if cur != d.Hash {
-					drift = fmt.Sprintf(" (now %s: run `bts review page`)", cur)
-				}
-				fmt.Printf("  %s v%d %s%s\n", doc, d.Version, d.Hash, drift)
-			}
-		}
-		rounds, err := review.Rounds(sub)
-		if err != nil {
-			return err
-		}
-		for _, r := range rounds {
-			st := "processed"
-			if r.Processed == "" {
-				st = "open"
-			}
-			fmt.Printf("  round %d %s, %s: %d notes, %d proposals, %d revisions\n", r.Round, r.Kind, st, len(r.Items), len(r.Proposals), len(r.Revisions))
-		}
-		open, err := review.OpenWork(sub, "")
-		if err != nil {
-			return err
-		}
-		for _, o := range open {
-			fmt.Printf("  open: %s\n", o)
-		}
-		return nil
+		return writeReviewStatus(os.Stdout, sub)
 	},
+}
+
+// writeReviewStatus prints `bts review status`: the page, the document
+// versions, the rounds and what is still open.
+func writeReviewStatus(w io.Writer, sub review.Subject) error {
+	s, err := review.Load(sub)
+	if err != nil {
+		return err
+	}
+	url := s.URL
+	if url == "" {
+		url = "not published"
+	}
+	fmt.Fprintf(w, "Review page: %s (kit v%s, points: %s)\n", url, s.Kit, joinOr(s.Points))
+	docs := sub.Docs
+	if sub.Bundle != "" {
+		docs = append(append([]string{}, docs...), sub.Bundle)
+	}
+	for _, doc := range docs {
+		if d := s.Docs[doc]; d != nil {
+			cur, _ := review.CurrentHash(sub, doc)
+			drift := ""
+			if cur != d.Hash {
+				drift = fmt.Sprintf(" (now %s: run `bts review page`)", cur)
+			}
+			fmt.Fprintf(w, "  %s v%d %s%s\n", doc, d.Version, d.Hash, drift)
+		}
+	}
+	rounds, err := review.Rounds(sub)
+	if err != nil {
+		return err
+	}
+	for _, r := range rounds {
+		st := "processed"
+		if r.Processed == "" {
+			st = "open"
+		}
+		fmt.Fprintf(w, "  round %d %s, %s: %d notes, %d proposals, %d revisions\n", r.Round, r.Kind, st, len(r.Items), len(r.Proposals), len(r.Revisions))
+	}
+	// A round the user sent that no session took sits on the page until one
+	// checks; the user may believe the work is moving (bts #208).
+	switch {
+	case s.Surface == review.SurfaceLocal:
+		pending, err := review.PendingRounds(sub)
+		if err != nil {
+			return err
+		}
+		for _, p := range pending {
+			fmt.Fprintf(w, "  round %d %s, sent from the page %s, not taken: `bts review import %s` takes it\n", p.Round, p.Kind, sentAgo(p.Submitted), sub.Arg())
+		}
+	case s.URL != "":
+		fmt.Fprintln(w, "  rounds sent from the page are not visible to bts: read the page's rounds whose status is submitted (ArtifactData query)")
+	}
+	open, err := review.OpenWork(sub, "")
+	if err != nil {
+		return err
+	}
+	for _, o := range open {
+		fmt.Fprintf(w, "  open: %s\n", o)
+	}
+	return nil
+}
+
+// sentAgo says how long ago a page round was sent, with the time it
+// carries: "3h12m ago (2026-12-10T23:15:37Z)".
+func sentAgo(submitted string) string {
+	at, err := time.Parse(time.RFC3339, submitted)
+	if err != nil {
+		if submitted == "" {
+			return "at an unknown time"
+		}
+		return "at " + submitted
+	}
+	age := time.Since(at)
+	switch {
+	case age < time.Minute:
+		return fmt.Sprintf("just now (%s)", submitted)
+	case age < time.Hour:
+		return fmt.Sprintf("%dm ago (%s)", int(age.Minutes()), submitted)
+	}
+	return fmt.Sprintf("%dh%dm ago (%s)", int(age.Hours()), int(age.Minutes())%60, submitted)
 }
