@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -231,32 +232,300 @@ func TestMutateRerun_DoesNotPutARunOnAMutationRecordedAnew(t *testing.T) {
 	}
 }
 
-// A stored patch can differ from its record without a new record: edited
-// by hand, or replaced by a `mutate --patch` that did not apply.  The
-// rerun is judged by the record it started from, not by the patch it read,
-// so such a patch does not make every later rerun read as "recorded
-// again" (whether it should be checked again is another question).
-func TestMutateRerun_AStoredPatchThatDiffersFromItsRecordIsStillRerun(t *testing.T) {
+// bts #286: a stored patch can differ from its record: edited, taken
+// from another branch, or left by a `mutate --patch` that bts refused
+// before #268.  The rerun runs only the patch its run recorded, which
+// `mutate --patch` checked: one changed since runs nothing (no setup, no
+// falsifier, no teardown), keeps the earlier run, and the command the
+// refusal names records it with a first run's checks.  In #286's probe the
+// stored patch gained a hunk on a test, and the rerun recorded it as killed
+// with the old record's files.
+func TestMutateRerun_AStoredPatchThatDiffersFromItsRecordIsNotRerun(t *testing.T) {
 	root, id := newMutateFixture(t)
+	// The run's own setup and teardown, which the project does not set:
+	// the command the refusal names carries them.  Each leaves a mark
+	// outside the copy, so a refused patch shows it ran nothing.
+	marks := t.TempDir()
+	setup, teardown := "touch "+filepath.Join(marks, "setup"), "touch "+filepath.Join(marks, "teardown")
+	if _, err := executeFalsifierMutate(root, id, mutateOptions{
+		Inv: "INV-001", PatchFile: writePatch(t, root, breakGuardPatch), Expect: inv001TestID, Setup: setup, Teardown: teardown, TimeoutSec: 30,
+	}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := state.LoadBuildEvidence(root, id)
+	kept := *ev.Falsifiers["INV-001"].Mutation
+	stored := filepath.Join(state.RecipeDir(root, id), filepath.FromSlash(kept.Patch))
+	rel, _ := filepath.Rel(root, stored)
+	record := func() (*state.MutationRun, error) {
+		return executeFalsifierMutate(root, id, mutateOptions{
+			Inv: "INV-001", PatchFile: stored, Expect: inv001TestID, Setup: setup, Teardown: teardown, TimeoutSec: 30,
+		}, io.Discard)
+	}
+	refusal := func(setupTeardown string) string {
+		return "the stored patch " + filepath.ToSlash(rel) + " is not the patch its run recorded (its hash is not the record's patch_hash), " +
+			"so the file or the record changed outside that run, and a rerun runs only the patch its run recorded.  " +
+			"If it is the mutation you mean, record it from the project root with " +
+			"`bts falsifier mutate " + id + " --inv INV-001 --patch " + filepath.ToSlash(rel) + " --expect " + inv001TestID + setupTeardown + "`, " +
+			"which checks it as a first run does; else put back the patch its run recorded and rerun, or break the guard again in a new patch"
+	}
+	carried := " --setup '" + setup + "' --teardown '" + teardown + "'"
+	withTest := breakGuardPatch + editTestDiff
+	edited := strings.Replace(breakGuardPatch, "+    return True\n", "+    return 1 > 0\n", 1)
+	for _, c := range []struct{ name, patch, recorded string }{
+		{"a hunk on a test added", withTest, "a test"},
+		{"the code's change edited", edited, ""},
+	} {
+		if err := os.WriteFile(stored, []byte(c.patch), 0644); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.Remove(filepath.Join(marks, "setup"))
+		_ = os.Remove(filepath.Join(marks, "teardown"))
+		var out bytes.Buffer
+		_, err := executeMutateRerun(root, id, "", 30, &out)
+		var nr *notRerunError
+		if !errors.As(err, &nr) || nr.reasons["INV-001"] != refusal(carried) {
+			t.Fatalf("%s: the rerun must refuse a stored patch its run did not record: %v", c.name, err)
+		}
+		if !strings.Contains(out.String(), "[bts] INV-001 not rerun: the stored patch "+filepath.ToSlash(rel)+" is not the patch its run recorded") {
+			t.Errorf("%s: the rerun must say as it goes that INV-001 is not rerun:\n%s", c.name, out.String())
+		}
+		if !strings.HasPrefix(err.Error(), "1 stored mutation(s) could not be rerun, and each keeps its earlier run:") ||
+			!strings.Contains(err.Error(), "\nWhere a patch no longer applies, break its guard again in a new patch against the current code: ") {
+			t.Errorf("%s: the rerun's error must say the earlier run is kept, and scope its advice: %v", c.name, err)
+		}
+		for _, mark := range []string{"setup", "teardown"} {
+			if _, err := os.Stat(filepath.Join(marks, mark)); err == nil {
+				t.Errorf("%s: the refused patch's %s ran", c.name, mark)
+			}
+		}
+		if ev, _ := state.LoadBuildEvidence(root, id); !reflect.DeepEqual(*ev.Falsifiers["INV-001"].Mutation, kept) {
+			t.Errorf("%s: a refused rerun replaced the earlier run: %+v", c.name, ev.Falsifiers["INV-001"].Mutation)
+		}
+		// The command carries the setup and teardown the rerun would use:
+		// --rerun --setup's, not the record's.
+		_, err = executeMutateRerunWith(root, id, "echo 'it is'", "", 30, io.Discard)
+		if !errors.As(err, &nr) || nr.reasons["INV-001"] != refusal(` --setup 'echo '\''it is'\''' --teardown '`+teardown+`'`) {
+			t.Errorf("%s: the command must carry --rerun --setup: %v", c.name, err)
+		}
+		m, err := record()
+		if c.recorded != "" {
+			if err == nil || !strings.Contains(err.Error(), c.recorded) {
+				t.Errorf("%s: recording it must refuse it as a first run does, naming %q: %v", c.name, c.recorded, err)
+			}
+			continue
+		}
+		if err != nil || m == nil || !m.Killed() || m.PatchHash != state.ContentHash([]byte(c.patch)) || !reflect.DeepEqual(m.Files, []string{"src/relay.py"}) {
+			t.Fatalf("%s: recording it must run it and record its hash and files: %+v %v", c.name, m, err)
+		}
+		if results, err := executeMutateRerun(root, id, "", 30, io.Discard); err != nil || results["INV-001"] == nil {
+			t.Fatalf("%s: once recorded, it is rerun: %+v %v", c.name, results, err)
+		}
+	}
+
+	// A setup and teardown the project gives every copy are not repeated.
+	settings := filepath.Join(root, ".bts", "config", "settings.yaml")
+	_ = os.MkdirAll(filepath.Dir(settings), 0755)
+	if err := os.WriteFile(settings, []byte("implement:\n  setup_cmd: \""+setup+"\"\n  teardown_cmd: \""+teardown+"\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ = state.LoadBuildEvidence(root, id)
+	kept = *ev.Falsifiers["INV-001"].Mutation
+	if err := os.WriteFile(stored, []byte(withTest), 0644); err != nil {
+		t.Fatal(err)
+	}
+	_, err := executeMutateRerun(root, id, "", 30, io.Discard)
+	var nr *notRerunError
+	if !errors.As(err, &nr) || nr.reasons["INV-001"] != refusal("") {
+		t.Errorf("the project's own setup and teardown are not repeated in the command: %v", err)
+	}
+}
+
+// The command a changed stored patch's refusal names quotes what the shell
+// would split, and names a patch outside the project by its full path.
+func TestStoredPatchChanged_QuotesTheCommand(t *testing.T) {
+	root := t.TempDir()
+	for _, c := range []struct{ stored, want string }{
+		{filepath.Join(root, "my recipe", "INV-001.patch"), "--patch 'my recipe/INV-001.patch' --expect 'test one'`"},
+		{"/elsewhere/INV-001.patch", "--patch /elsewhere/INV-001.patch --expect 'test one'`"},
+	} {
+		if got := storedPatchChanged(root, "r1", "INV-001", c.stored, "test one", "", ""); !strings.Contains(got, "`bts falsifier mutate r1 --inv INV-001 "+c.want) {
+			t.Errorf("want %q in %q", c.want, got)
+		}
+	}
+}
+
+// bts #286 review: a mutation recorded anew, with another patch, while an
+// earlier mutation of the same rerun ran has its new patch stored at the
+// path the rerun reads.  That is no changed patch: the rerun leaves it as
+// it is now and exits cleanly, as it did before #286.
+func TestMutateRerun_AMutationRecordedAnewBeforeItsTurnIsNotRefused(t *testing.T) {
+	edited := strings.Replace(breakGuardPatch, "+    return True\n", "+    return 1 > 0\n", 1)
+	for _, c := range []struct {
+		name, how string
+		// meanwhile changes INV-002 while INV-001's run goes on.
+		meanwhile func(root, id, stored string) error
+	}{
+		{"recorded anew with another patch", "recorded again", func(root, id, _ string) error {
+			_, err := executeFalsifierMutate(root, id, mutateOptions{Inv: "INV-002", PatchFile: writePatch(t, root, edited), Expect: inv001TestID, TimeoutSec: 30}, io.Discard)
+			return err
+		}},
+		{"retired, and its patch changed", "retired", func(root, id, stored string) error {
+			if _, err := executeFalsifierRetire(root, id, "INV-002", "the test moved to another suite", "retire it"); err != nil {
+				return err
+			}
+			return os.WriteFile(stored, []byte(edited), 0644)
+		}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, id := newMutateFixture(t)
+			path := state.BuildEvidencePath(root, id)
+			ev, _ := state.LoadBuildEvidence(root, id)
+			ev.Falsifiers["INV-002"] = &state.Falsifier{Command: fixtureFalsifier}
+			if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+				t.Fatal(err)
+			}
+			for _, inv := range []string{"INV-001", "INV-002"} {
+				if _, err := executeFalsifierMutate(root, id, mutateOptions{
+					Inv: inv, PatchFile: writePatch(t, root, breakGuardPatch), Expect: inv001TestID, TimeoutSec: 30,
+				}, io.Discard); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// What the other command writes, evidence and stored patch, is
+			// kept aside.
+			stored := filepath.Join(state.RecipeDir(root, id), "mutations", "INV-002.patch")
+			otherEv, otherPatch := filepath.Join(t.TempDir(), "ev.json"), filepath.Join(t.TempDir(), "p.patch")
+			before, _ := os.ReadFile(stored)
+			recordedMeanwhile(t, path, otherEv, func() error { return c.meanwhile(root, id, stored) })
+			after, _ := os.ReadFile(stored)
+			if err := os.WriteFile(otherPatch, after, 0644); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stored, before, 0644); err != nil {
+				t.Fatal(err)
+			}
+			// INV-001's run brings both in, as the other command wrote them
+			// while it ran.
+			ev, _ = state.LoadBuildEvidence(root, id)
+			ev.Falsifiers["INV-001"].Command = cpOver(otherEv, path) + cpOver(otherPatch, stored) + fixtureFalsifier
+			ev.Falsifiers["INV-001"].Mutation.Command = ev.Falsifiers["INV-001"].Command
+			if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+				t.Fatal(err)
+			}
+			var o state.BuildEvidence
+			if err := state.ReadJSON(otherEv, &o); err != nil {
+				t.Fatal(err)
+			}
+			now := *o.Falsifiers["INV-002"].Mutation
+			o.Falsifiers["INV-001"] = ev.Falsifiers["INV-001"]
+			if err := state.WriteJSON(otherEv, &o); err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			results, err := executeMutateRerun(root, id, "", 30, &out)
+			if err != nil {
+				t.Fatalf("a falsifier changed before its turn is no changed patch: %v", err)
+			}
+			if !strings.Contains(out.String(), "[bts] INV-002 "+c.how+" while the mutations ran; not rerun, it keeps what it has now") {
+				t.Errorf("the rerun must say INV-002 was %s:\n%s", c.how, out.String())
+			}
+			if results["INV-001"] == nil || results["INV-002"] != nil {
+				t.Errorf("INV-001 is rerun and INV-002 is not: %+v", results)
+			}
+			ev, _ = state.LoadBuildEvidence(root, id)
+			if m := ev.Falsifiers["INV-002"].Mutation; m == nil || !reflect.DeepEqual(*m, now) {
+				t.Fatalf("INV-002 keeps what it has now:\n got %+v\nwant %+v", m, now)
+			}
+			log, _ := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "changelog.jsonl"))
+			if !strings.Contains(string(log), "rerun: 1 of 1 killed; changed before its turn, not rerun: INV-002") {
+				t.Errorf("the changelog must name INV-002:\n%s", log)
+			}
+		})
+	}
+}
+
+// bts #286 review: `falsifier check` has the same gap as the rerun: a
+// falsifier retired while the check ran keeps its runs as they were.
+func TestFalsifierCheck_DoesNotPutARunOnAFalsifierRetiredMeanwhile(t *testing.T) {
+	root, id := newMutateFixture(t)
+	other := filepath.Join(t.TempDir(), "build-evidence.json")
+	path := evidenceWithTwo(t, root, id, other)
+	if _, err := executeFalsifierCheck(root, id, false, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	// A run time no check can stamp, so a write always shows.
+	ev, _ := state.LoadBuildEvidence(root, id)
+	ev.Falsifiers["INV-001"].Green.RunAt = "2000-01-01T00:00:00Z"
+	if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+		t.Fatal(err)
+	}
+	kept := *ev.Falsifiers["INV-001"].Green
+	recordedMeanwhile(t, path, other, func() error {
+		_, err := executeFalsifierRetire(root, id, "INV-001", "the test moved to another suite", "retire it")
+		return err
+	})
+	var out bytes.Buffer
+	results, err := executeFalsifierCheck(root, id, false, 30, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := results["INV-001"]; ok {
+		t.Fatalf("a run on a falsifier retired meanwhile is not a result of this check: %+v", r)
+	}
+	if !strings.Contains(out.String(), "[bts] INV-001 retired while the check ran; the runs here were not recorded, and each keeps its runs as they were") {
+		t.Errorf("the check must say it did not record INV-001:\n%s", out.String())
+	}
+	ev, _ = state.LoadBuildEvidence(root, id)
+	if f := ev.Falsifiers["INV-001"]; !f.IsRetired() || f.Green == nil || !reflect.DeepEqual(*f.Green, kept) {
+		t.Fatalf("the retired falsifier's run must stay as it was:\n got %+v\nwant %+v", f.Green, kept)
+	}
+	log, _ := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "changelog.jsonl"))
+	if !strings.Contains(string(log), "expect green: 1 of 1 passed; retired while it ran, not recorded: INV-001") {
+		t.Errorf("the changelog must name the falsifier retired while the check ran:\n%s", log)
+	}
+}
+
+// bts #286: a falsifier retired while the rerun ran keeps its mutation run
+// as it was, as one retired before the rerun does.
+func TestMutateRerun_DoesNotPutARunOnAFalsifierRetiredMeanwhile(t *testing.T) {
+	root, id := newMutateFixture(t)
+	other := filepath.Join(t.TempDir(), "build-evidence.json")
+	path := evidenceWithTwo(t, root, id, other)
+	// The first mutation's copy finds no file to copy yet and runs on.
 	if _, err := executeFalsifierMutate(root, id, mutateOptions{
 		Inv: "INV-001", PatchFile: writePatch(t, root, breakGuardPatch), Expect: inv001TestID, TimeoutSec: 30,
 	}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+	// A run time no rerun can stamp, so a write always shows.
 	ev, _ := state.LoadBuildEvidence(root, id)
-	stored := filepath.Join(state.RecipeDir(root, id), filepath.FromSlash(ev.Falsifiers["INV-001"].Mutation.Patch))
-	edited := []byte(strings.Replace(breakGuardPatch, "+    return True\n", "+    return 1 > 0\n", 1))
-	if err := os.WriteFile(stored, edited, 0644); err != nil {
+	ev.Falsifiers["INV-001"].Mutation.RunAt = "2000-01-01T00:00:00Z"
+	if err := state.SaveBuildEvidence(root, id, ev); err != nil {
 		t.Fatal(err)
 	}
-	results, err := executeMutateRerun(root, id, "", 30, io.Discard)
+	kept := *ev.Falsifiers["INV-001"].Mutation
+	recordedMeanwhile(t, path, other, func() error {
+		_, err := executeFalsifierRetire(root, id, "INV-001", "the test moved to another suite", "retire it")
+		return err
+	})
+	var out bytes.Buffer
+	results, err := executeMutateRerun(root, id, "", 30, &out)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if m, ok := results["INV-001"]; ok {
+		t.Fatalf("a run on a falsifier retired meanwhile is not a result of this rerun: %+v", m)
+	}
+	if !strings.Contains(out.String(), "INV-001 retired while the mutations ran; the runs here were not recorded, and each keeps its mutation run as it was") {
+		t.Errorf("the rerun must say it did not record INV-001:\n%s", out.String())
+	}
 	ev, _ = state.LoadBuildEvidence(root, id)
-	m := ev.Falsifiers["INV-001"].Mutation
-	if results["INV-001"] == nil || m == nil || !m.Killed() || m.PatchHash != state.ContentHash(edited) {
-		t.Fatalf("the rerun of the stored patch must be recorded with its hash: %+v (results %+v)", m, results)
+	if f := ev.Falsifiers["INV-001"]; !f.IsRetired() || f.Mutation == nil || !reflect.DeepEqual(*f.Mutation, kept) {
+		t.Fatalf("the retired falsifier's mutation run must stay as it was:\n got %+v\nwant %+v", f.Mutation, kept)
+	}
+	log, _ := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "changelog.jsonl"))
+	if !strings.Contains(string(log), "rerun: 0 of 0 killed; retired while it ran, not recorded: INV-001") {
+		t.Errorf("the changelog must name the falsifier retired while the rerun ran:\n%s", log)
 	}
 }
 

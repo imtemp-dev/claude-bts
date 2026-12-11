@@ -298,13 +298,16 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	// rerunOf is the record each rerun started from.
 	rerunOf := map[string]*state.MutationRun{}
 	// A stored patch stops applying when the code it broke changes, which
-	// is what the rerun is for.  One that cannot run is set aside, and the
-	// rest still run and are recorded: on cool-crow the first stale patch
-	// ended the rerun and seven finished reruns were lost (trial problem
-	// #127).
+	// is what the rerun is for, and one that changed outside its run is
+	// not run (bts #286).  One that cannot run is set aside, and the rest
+	// still run and are recorded: on cool-crow the first stale patch ended
+	// the rerun and seven finished reruns were lost (trial problem #127).
 	notRerun := map[string]string{}
 	var stopped []stoppedRun
 	var retired []string
+	// meanwhile: recorded anew, retired or marked not mutable after the
+	// rerun loaded the evidence and before its turn came.
+	var meanwhile []string
 	var torn []error // teardowns that failed
 	// An interrupt stops the run in flight and the rerun with it; the runs
 	// that finished are still recorded (bts #78).
@@ -328,7 +331,8 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 			continue
 		}
 		prev := f.Mutation
-		patch, err := os.ReadFile(filepath.Join(state.RecipeDir(root, recipeID), filepath.FromSlash(prev.Patch)))
+		stored := filepath.Join(state.RecipeDir(root, recipeID), filepath.FromSlash(prev.Patch))
+		patch, err := os.ReadFile(stored)
 		if err != nil {
 			notRerun[inv] = "read stored patch: " + err.Error()
 			continue
@@ -347,6 +351,24 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		}
 		if teardown == "" {
 			teardown = copyTeardown(root, recipeID, "")
+		}
+		// A rerun runs the patch its run recorded, which `mutate --patch`
+		// checked when it recorded it.  One that changed since is recorded
+		// anew that way, with the files it changes; it is never rerun
+		// unchecked under the old record's files (bts #286).  But a
+		// mutation recorded anew while an earlier one of this rerun ran has
+		// its new patch stored at the same path (bts #269): that is no
+		// changed patch, and it keeps what it has now.
+		if state.ContentHash(patch) != prev.PatchHash {
+			if how := changedMeanwhile(root, recipeID, inv, f.Command, prev); how != "" {
+				fmt.Fprintf(sink, "[bts] %s %s while the mutations ran; not rerun, it keeps what it has now\n", inv, how)
+				meanwhile = append(meanwhile, inv)
+				continue
+			}
+			why := storedPatchChanged(root, recipeID, inv, stored, prev.Expect, setup, teardown)
+			fmt.Fprintf(sink, "[bts] %s not rerun: %s\n", inv, why)
+			notRerun[inv] = why
+			continue
 		}
 		res, err := runMutation(ctx, root, recipeID, mutationSpec{
 			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: prev.Files,
@@ -386,7 +408,7 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	if interrupted != nil {
 		interrupted = fmt.Errorf("the rerun stopped there; the runs that finished before it are recorded, the rest were not run: %w", interrupted)
 	}
-	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 && len(retired) == 0 && interrupted == nil {
+	if len(results) == 0 && len(notRerun) == 0 && len(stopped) == 0 && len(retired) == 0 && len(meanwhile) == 0 && interrupted == nil {
 		return nil, fmt.Errorf("no mutations recorded; record each with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<test id>\"`", recipeID)
 	}
 	if len(results) == 0 {
@@ -394,11 +416,17 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	}
 	// Read again after the runs (trial problem #117): a falsifier recorded
 	// anew, given another patch or marked not mutable meanwhile keeps what
-	// it has now.
-	var changed []string
+	// it has now, and one retired meanwhile keeps its mutation run as it
+	// was, as one retired before the rerun does (bts #286).
+	var changed, retiredMeanwhile []string
 	err = state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
 		for _, inv := range order {
 			m, f := results[inv], ev.Falsifiers[inv]
+			if f.IsRetired() {
+				retiredMeanwhile = append(retiredMeanwhile, inv)
+				delete(results, inv)
+				continue
+			}
 			if f == nil || f.Command != m.Command || f.NotMutable != "" || !sameMutationRecord(f.Mutation, rerunOf[inv]) {
 				changed = append(changed, inv)
 				delete(results, inv)
@@ -413,6 +441,9 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	}
 	if len(changed) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the mutations ran; the runs here were not recorded\n", strings.Join(changed, ", "))
+	}
+	if len(retiredMeanwhile) > 0 {
+		fmt.Fprintf(sink, "\n[bts] %s retired while the mutations ran; the runs here were not recorded, and each keeps its mutation run as it was\n", strings.Join(retiredMeanwhile, ", "))
 	}
 	killed, timedOut := 0, 0
 	for _, m := range results {
@@ -437,6 +468,12 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	if len(retired) > 0 {
 		summary += fmt.Sprintf("; retired, not rerun: %s", strings.Join(retired, ", "))
 	}
+	if len(retiredMeanwhile) > 0 {
+		summary += fmt.Sprintf("; retired while it ran, not recorded: %s", strings.Join(retiredMeanwhile, ", "))
+	}
+	if len(meanwhile) > 0 {
+		summary += fmt.Sprintf("; changed before its turn, not rerun: %s", strings.Join(meanwhile, ", "))
+	}
 	if len(torn) > 0 {
 		var ids []string
 		for _, e := range torn {
@@ -459,15 +496,61 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 // mutations/<INV>.patch, so its path did not tell a mutation recorded anew
 // with another patch from the old one (bts #269); every command that
 // records a mutation anew stamps another run time, and a repoint changes
-// its expect.  It is the record the rerun started from that is compared,
-// not the patch it read: a stored patch can differ from its record without
-// a new record, and comparing the bytes would refuse every later rerun.
+// its expect.  It is the record the rerun started from that is compared:
+// the patch the rerun read was checked against that record's hash before
+// the run (bts #286).
 func sameMutationRecord(cur, was *state.MutationRun) bool {
 	return cur != nil && was != nil && reflect.DeepEqual(*cur, *was)
 }
 
-// rerunErrors is what a rerun could not record, or nil: patches that no
-// longer apply, and runs that stopped before their test.
+// changedMeanwhile reads the evidence again and says how inv's falsifier
+// changed since the rerun loaded it with command and record was:
+// "retired", "recorded again", or "" when it did not.
+func changedMeanwhile(root, recipeID, inv, command string, was *state.MutationRun) string {
+	ev, err := state.LoadBuildEvidence(root, recipeID)
+	if err != nil {
+		return ""
+	}
+	f := ev.Falsifiers[inv]
+	switch {
+	case f.IsRetired():
+		return "retired"
+	case f == nil || f.Command != command || f.NotMutable != "" || !sameMutationRecord(f.Mutation, was):
+		return "recorded again"
+	}
+	return ""
+}
+
+// storedPatchChanged is why a rerun does not run a stored patch that is
+// not the one its run recorded (bts #286), and the command that records
+// it, with the setup and teardown the rerun would have used where a first
+// run would not use them by default.  It says what bts knows, a hash that
+// differs, not why: an edit, a checkout or merge that took the record or
+// the patch from elsewhere, or a `mutate --patch` before bts #268, which
+// stored a patch it then refused.
+func storedPatchChanged(root, recipeID, inv, stored, expect, setup, teardown string) string {
+	path := stored
+	if rel, err := filepath.Rel(root, stored); err == nil && filepath.IsLocal(rel) {
+		path = rel
+	}
+	path = filepath.ToSlash(path)
+	cmd := fmt.Sprintf("bts falsifier mutate %s --inv %s --patch %s --expect %s", recipeID, inv, shellWord(path), shellWord(expect))
+	if setup != "" && setup != copySetup(root, recipeID, "") {
+		cmd += " --setup " + shellWord(setup)
+	}
+	if teardown != "" && teardown != copyTeardown(root, recipeID, "") {
+		cmd += " --teardown " + shellWord(teardown)
+	}
+	return fmt.Sprintf("the stored patch %s is not the patch its run recorded (its hash is not the record's patch_hash), "+
+		"so the file or the record changed outside that run, and a rerun runs only the patch its run recorded.  "+
+		"If it is the mutation you mean, record it from the project root with `%s`, which checks it as a first run does; "+
+		"else put back the patch its run recorded and rerun, or break the guard again in a new patch",
+		path, cmd)
+}
+
+// rerunErrors is what a rerun could not record, or nil: patches it did not
+// run (they no longer apply, or changed outside their run), and runs that
+// stopped before their test.
 func rerunErrors(recipeID string, notRerun map[string]string, stopped []stoppedRun) error {
 	var errs []error
 	if len(notRerun) > 0 {
@@ -491,11 +574,11 @@ type notRerunError struct {
 
 func (e *notRerunError) Error() string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%d stored mutation(s) could not be rerun on the current code; the reruns that ran are recorded:", len(e.reasons))
+	fmt.Fprintf(&b, "%d stored mutation(s) could not be rerun, and each keeps its earlier run:", len(e.reasons))
 	for _, inv := range sortedReasonKeys(e.reasons) {
 		fmt.Fprintf(&b, "\n  %s: %s", inv, e.reasons[inv])
 	}
-	fmt.Fprintf(&b, "\nFor each, break its guard again in a new patch against the current code: "+
+	fmt.Fprintf(&b, "\nWhere a patch no longer applies, break its guard again in a new patch against the current code: "+
 		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`, "+
 		"or record `--not-mutable \"<reason>\"` if the guard is gone.  "+
 		"A patch applies only as written, and only where it stands once (bts #268, #284): where a reason names places that hold a patch's lines, "+
