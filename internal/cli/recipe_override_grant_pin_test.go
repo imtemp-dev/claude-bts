@@ -74,6 +74,36 @@ func TestOverrideGrant_RefusesADocumentTheGateDoesNotRead(t *testing.T) {
 	}
 }
 
+// Issue #195: deferred_minors_declared reads the spec file's Known
+// Uncertainties, final.md once it exists.  A grant on draft.md is refused
+// naming final.md, and without --doc the grant is pinned to final.md as
+// it is.
+func TestOverrideGrant_DeferredMinorsIsPinnedToTheSpecFile(t *testing.T) {
+	root, id := overrideRecipe(t, "blueprint", "verify")
+	verifyRoundOn(t, root, id, "draft.md", true)
+	args := func(doc string) []string {
+		a := []string{"recipe", "override", "grant", id, "--gate", "deferred_minors_declared", "--finding", "F-00000001", "--reason", "the user decided"}
+		if doc != "" {
+			a = append(a, "--doc", doc)
+		}
+		return a
+	}
+	err := runQuiet(t, recipeOverrideGrantCmd, args("draft.md")...)
+	if err == nil || !strings.Contains(err.Error(), "reads final.md") {
+		t.Fatalf("the gate reads final.md, so a grant on draft.md must be refused naming it; got %v", err)
+	}
+	if err := runQuiet(t, recipeOverrideGrantCmd, args("")...); err != nil {
+		t.Fatalf("without --doc the grant takes the file the gate reads: %v", err)
+	}
+	h, ok, herr := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "final.md"))
+	if herr != nil || !ok {
+		t.Fatalf("hash final.md: %v %v", ok, herr)
+	}
+	if recs, _ := state.ReadOverrides(root, id); len(recs) != 1 || recs[0].Doc != "final.md" || recs[0].DocHash != h {
+		t.Fatalf("the grant must be pinned to final.md as it is (%s), got %+v", h, recs)
+	}
+}
+
 // A gate about the verify round judges the text the round read.  Edited
 // since, the grant is refused and names the ways out; with no round, it has
 // nothing to judge.

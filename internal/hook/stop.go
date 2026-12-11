@@ -566,7 +566,8 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 						"`bts recipe assess-precheck %s` prints says, then re-emit DONE.",
 					lastEntry.MinorDeferred, filepath.Base(specPath), lastEntry.Doc, recipe.ID)
 			}
-			// Pinned to the round, though it reads the spec file: issue #195.
+			// Pinned to the spec file it reads, as falsifier_assigned is
+			// (engine.GateReadsSpecFile, issue #195).
 			if out, blocked := h.gateBlock(root, recipe.ID, "deferred_minors_declared", body); blocked {
 				return out, nil
 			}
@@ -593,9 +594,8 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 				// every later edit to final.md, which is the text it
 				// excused. The subject is the spec as it stands, which is
 				// the question the pin asks (engine.GateReadsSpecFile, so
-				// SubjectOf gives engine.SpecFileSubject). (Step 2c has the
-				// same shape and the same gap; it is left alone here
-				// rather than changed unmeasured: issue #195.)
+				// SubjectOf gives engine.SpecFileSubject), as for step 2c
+				// (issue #195).
 				body := fmt.Sprintf(
 					"%s declares %d invariant(s) with no falsifier: %s. Add a row in %s naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify %s (the edit is a modification — rule 3), copy it to final.md again, and re-emit DONE.",
 					filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "), roundDoc, roundDoc)
