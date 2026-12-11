@@ -373,17 +373,22 @@ func Propose(sub Subject, n int, p Proposal) (*Proposal, string, error) {
 	if err := SaveRound(sub, r); err != nil {
 		return nil, "", err
 	}
+	path, err := writeUpload(sub, "proposals", p.ID, proposalDoc(p), true)
+	return &p, path, err
+}
+
+// proposalDoc is the page's document for a proposal.
+func proposalDoc(p Proposal) map[string]interface{} {
 	doc := map[string]interface{}{
 		"round": p.Round, "note": p.Note, "anchor": p.Anchor, "kind": p.Kind, "target": p.Target,
 		"status": p.Status, "created": p.Created, "summary": p.Summary,
 	}
-	for k, v := range map[string]string{"before": p.Before, "after": p.After, "why": p.Why, "to_lane": p.ToLane, "to_label": p.ToLabel} {
+	for k, v := range map[string]string{"before": p.Before, "after": p.After, "why": p.Why, "to_lane": p.ToLane, "to_label": p.ToLabel, "applied": p.Applied} {
 		if v != "" {
 			doc[k] = v
 		}
 	}
-	path, err := writeUpload(sub, "proposals", p.ID, doc, true)
-	return &p, path, err
+	return doc
 }
 
 // findProposal finds a proposal by id across the rounds.

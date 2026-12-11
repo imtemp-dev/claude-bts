@@ -144,7 +144,109 @@ func SyncPage(sub Subject) (map[int]int, error) {
 			return nil, err
 		}
 	}
+	if err := seedNotesAndProposals(sub, recs, notes); err != nil {
+		return nil, err
+	}
 	return moved, nil
+}
+
+// seedNotesAndProposals brings the recorded rounds' notes and proposals to
+// the page (bts #275): a proposal with no document gets one, so the user
+// can decide it here; a note the page lacks, or holds only a session's
+// reply for, is written from the record; and a sent note of a round the
+// session finished shows its outcome.  notes is the page's notes, read
+// under the lock the caller holds.
+func seedNotesAndProposals(sub Subject, recs []*Round, notes map[string]map[string]interface{}) error {
+	proposals, err := ReadCollection(sub, "proposals")
+	if err != nil {
+		return err
+	}
+	// A proposal the user accepted or rejected in an apply round the
+	// session has not finished is decided, not open again.
+	decided := map[string]string{}
+	for _, r := range recs {
+		if r.Kind != KindApply || r.Processed != "" {
+			continue
+		}
+		for _, id := range r.Accepted {
+			decided[id] = PStatusAccepted
+		}
+		for _, id := range r.Rejected {
+			decided[id] = PStatusRejected
+		}
+	}
+	for _, r := range recs {
+		for _, p := range r.Proposals {
+			if proposals[p.ID] != nil {
+				continue
+			}
+			if s := decided[p.ID]; s != "" && p.Status == PStatusProposed {
+				p.Status = s
+			}
+			if err := writeDoc(sub, "proposals", p.ID, proposalDoc(p)); err != nil {
+				return err
+			}
+		}
+		for _, it := range r.Items {
+			if !ValidDocID(it.Note) {
+				continue
+			}
+			status := "submitted"
+			if r.Processed != "" && it.Disposition != "" {
+				status = it.Disposition // the page's status for a note is its disposition
+			}
+			nd := notes[it.Note]
+			switch {
+			case nd == nil:
+				// A confirmation the session finished needs no pin: its
+				// document's status line says it.
+				if it.Kind == "confirm" && r.Processed != "" {
+					continue
+				}
+				if err := writeDoc(sub, "notes", it.Note, recordedNote(r, it, status)); err != nil {
+					return err
+				}
+			case str(nd, "label") == "" && str(nd, "text") == "":
+				// Only a session's reply: the recorded note under it.
+				doc := recordedNote(r, it, status)
+				for k, v := range nd {
+					doc[k] = v
+				}
+				if err := writeDoc(sub, "notes", it.Note, doc); err != nil {
+					return err
+				}
+			case status != "submitted" && str(nd, "status") == "submitted" && num(nd, "round") == r.Round:
+				nd["status"] = status
+				if str(nd, "reply") == "" && it.Why != "" {
+					nd["reply"] = it.Why
+				}
+				if err := writeDoc(sub, "notes", it.Note, nd); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// recordedNote is the page's document for a note bts recorded in round r.
+// An outcome carries the recorded reason as its reply, which the page
+// shows on the pin.
+func recordedNote(r *Round, it Item, status string) map[string]interface{} {
+	doc := map[string]interface{}{
+		"label": it.Anchor, "anchor": it.Anchor, "text": it.Text, "kind": it.Kind,
+		"status": status, "round": r.Round, "page": r.Page,
+		"created": r.Submitted, "updated": r.Submitted, "submitted": r.Submitted,
+	}
+	if status != "submitted" && it.Why != "" {
+		doc["reply"] = it.Why
+	}
+	for k, v := range map[string]string{"excerpt": it.Excerpt, "value": it.Value, "decision": it.Decision, "doc": it.Doc} {
+		if v != "" {
+			doc[k] = v
+		}
+	}
+	return doc
 }
 
 // seedDoc is the page's round document for a round bts recorded.
