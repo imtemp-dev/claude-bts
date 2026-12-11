@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -294,6 +295,8 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	}
 	results := map[string]*state.MutationRun{}
 	var order []string
+	// rerunOf is the record each rerun started from.
+	rerunOf := map[string]*state.MutationRun{}
 	// A stored patch stops applying when the code it broke changes, which
 	// is what the rerun is for.  One that cannot run is set aside, and the
 	// rest still run and are recorded: on cool-crow the first stale patch
@@ -377,7 +380,7 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 			stopped = append(stopped, stoppedRun{id: inv, why: why, tail: lastLines(out, 3)})
 			continue
 		}
-		results[inv] = m
+		results[inv], rerunOf[inv] = m, prev
 		order = append(order, inv)
 	}
 	if interrupted != nil {
@@ -396,7 +399,7 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	err = state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
 		for _, inv := range order {
 			m, f := results[inv], ev.Falsifiers[inv]
-			if f == nil || f.Command != m.Command || f.Mutation == nil || f.Mutation.Patch != m.Patch || f.NotMutable != "" {
+			if f == nil || f.Command != m.Command || f.NotMutable != "" || !sameMutationRecord(f.Mutation, rerunOf[inv]) {
 				changed = append(changed, inv)
 				delete(results, inv)
 				continue
@@ -449,6 +452,18 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	}
 	appendEvidenceChangelog(root, recipeID, "mutate", summary, hash)
 	return results, errors.Join(interrupted, rerunErrors(recipeID, notRerun, stopped), errors.Join(torn...))
+}
+
+// sameMutationRecord reports whether cur is still, field for field, the
+// record a rerun started from (was).  The stored patch is always at
+// mutations/<INV>.patch, so its path did not tell a mutation recorded anew
+// with another patch from the old one (bts #269); every command that
+// records a mutation anew stamps another run time, and a repoint changes
+// its expect.  It is the record the rerun started from that is compared,
+// not the patch it read: a stored patch can differ from its record without
+// a new record, and comparing the bytes would refuse every later rerun.
+func sameMutationRecord(cur, was *state.MutationRun) bool {
+	return cur != nil && was != nil && reflect.DeepEqual(*cur, *was)
 }
 
 // rerunErrors is what a rerun could not record, or nil: patches that no

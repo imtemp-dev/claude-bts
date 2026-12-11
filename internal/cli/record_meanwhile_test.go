@@ -6,6 +6,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -172,6 +174,89 @@ func TestMutateRerun_KeepsWhatWasRecordedWhileItRan(t *testing.T) {
 	ev, _ := state.LoadBuildEvidence(root, id)
 	if ev.Falsifiers["INV-002"].NotMutable == "" {
 		t.Fatal("the not-mutable reason recorded while the rerun ran was lost")
+	}
+}
+
+// bts #269: the stored patch is always at mutations/<INV>.patch, so a
+// mutation recorded anew while the rerun ran has the path the rerun has.
+// The rerun's run of the old record must not land on it.
+func TestMutateRerun_DoesNotPutARunOnAMutationRecordedAnew(t *testing.T) {
+	const later = "2099-01-01T00:00:00Z"
+	for _, c := range []struct {
+		name   string
+		change func(m *state.MutationRun)
+	}{
+		// Within the second the old one was recorded: only the hash differs.
+		{"another patch", func(m *state.MutationRun) {
+			m.PatchHash, m.ExitCode, m.Matched = state.ContentHash([]byte("another patch")), 0, false
+		}},
+		{"the same patch, run again", func(m *state.MutationRun) { m.RunAt = later }},
+		{"another expect, by a repoint", func(m *state.MutationRun) { m.Expect = "tests/test_relay.py::test_renamed" }},
+		{"another setup, within the same second", func(m *state.MutationRun) { m.Setup = "pip install -e ." }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			root, id := newMutateFixture(t)
+			other := filepath.Join(t.TempDir(), "build-evidence.json")
+			path := evidenceWithTwo(t, root, id, other)
+			// The first mutation's copy finds no file to copy yet and runs on.
+			if _, err := executeFalsifierMutate(root, id, mutateOptions{
+				Inv: "INV-001", PatchFile: writePatch(t, root, breakGuardPatch), Expect: inv001TestID, TimeoutSec: 30,
+			}, io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			var anew state.MutationRun
+			recordedMeanwhile(t, path, other, func() error {
+				ev, _ := state.LoadBuildEvidence(root, id)
+				anew = *ev.Falsifiers["INV-001"].Mutation
+				c.change(&anew)
+				ev.Falsifiers["INV-001"].Mutation = &anew
+				return state.SaveBuildEvidence(root, id, ev)
+			})
+			var out bytes.Buffer
+			results, err := executeMutateRerun(root, id, "", 30, &out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m, ok := results["INV-001"]; ok {
+				t.Fatalf("the old record's run is not a result of this rerun: %+v", m)
+			}
+			if !strings.Contains(out.String(), "INV-001 recorded again while the mutations ran; the runs here were not recorded") {
+				t.Errorf("the rerun must say it did not record INV-001:\n%s", out.String())
+			}
+			ev, _ := state.LoadBuildEvidence(root, id)
+			if m := ev.Falsifiers["INV-001"].Mutation; m == nil || !reflect.DeepEqual(*m, anew) {
+				t.Fatalf("the mutation recorded while the rerun ran was replaced:\n got %+v\nwant %+v", m, anew)
+			}
+		})
+	}
+}
+
+// A stored patch can differ from its record without a new record: edited
+// by hand, or replaced by a `mutate --patch` that did not apply.  The
+// rerun is judged by the record it started from, not by the patch it read,
+// so such a patch does not make every later rerun read as "recorded
+// again" (whether it should be checked again is another question).
+func TestMutateRerun_AStoredPatchThatDiffersFromItsRecordIsStillRerun(t *testing.T) {
+	root, id := newMutateFixture(t)
+	if _, err := executeFalsifierMutate(root, id, mutateOptions{
+		Inv: "INV-001", PatchFile: writePatch(t, root, breakGuardPatch), Expect: inv001TestID, TimeoutSec: 30,
+	}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	ev, _ := state.LoadBuildEvidence(root, id)
+	stored := filepath.Join(state.RecipeDir(root, id), filepath.FromSlash(ev.Falsifiers["INV-001"].Mutation.Patch))
+	edited := []byte(strings.Replace(breakGuardPatch, "+    return True\n", "+    return 1 > 0\n", 1))
+	if err := os.WriteFile(stored, edited, 0644); err != nil {
+		t.Fatal(err)
+	}
+	results, err := executeMutateRerun(root, id, "", 30, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev, _ = state.LoadBuildEvidence(root, id)
+	m := ev.Falsifiers["INV-001"].Mutation
+	if results["INV-001"] == nil || m == nil || !m.Killed() || m.PatchHash != state.ContentHash(edited) {
+		t.Fatalf("the rerun of the stored patch must be recorded with its hash: %+v (results %+v)", m, results)
 	}
 }
 
