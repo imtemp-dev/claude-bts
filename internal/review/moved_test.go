@@ -266,6 +266,43 @@ func TestSyncPage_MovesAboveNoteRoundsAndIsIdempotent(t *testing.T) {
 	}
 }
 
+// A move a crash left half done (the copy written, the note and the old
+// document not yet) is finished, not made a second time.
+func TestSyncPage_FinishesAHalfDoneMove(t *testing.T) {
+	sub := claudeReview(t, true, false, true)
+	sendLocally(t, sub, 1, "n-b")
+	if err := PutDoc(sub, "rounds", "r-2", map[string]interface{}{"round": 2, "ids": []string{"n-b"}, "count": 1, "status": "submitted", "kind": "review", "submitted": sentLocally}); err != nil {
+		t.Fatal(err)
+	}
+	moved, err := SyncPage(sub)
+	if err != nil || moved[1] != 2 {
+		t.Fatalf("round 1 is finished moving to its copy at 2: %v %v", moved, err)
+	}
+	if d, _ := ReadDoc(sub, "rounds", "r-3"); d != nil {
+		t.Fatalf("no second copy: %v", d)
+	}
+	if n, _ := ReadDoc(sub, "notes", "n-b"); n == nil || n["round"] != float64(2) {
+		t.Fatalf("the note follows to round 2: %v", n)
+	}
+	if d, _ := ReadDoc(sub, "rounds", "r-1"); d == nil || d["submitted"] != sentOnClaude {
+		t.Fatalf("r-1 is the recorded round again: %v", d)
+	}
+}
+
+// A record bts cannot read stops the move to a local page before the
+// review's state names the page.
+func TestAttachLocal_LeavesTheStateWhenTheRoundsCannotBeRead(t *testing.T) {
+	sub := claudeReview(t, true, false, false)
+	write(t, RoundPath(sub, 1), "not json")
+	_, err := AttachLocal(sub, "http://127.0.0.1:1/r/p-000000/"+rid+"/", "intent")
+	if err == nil || !strings.Contains(err.Error(), "recorded rounds") {
+		t.Fatalf("the error says what it was doing: %v", err)
+	}
+	if s, _ := Load(sub); s == nil || s.Surface == SurfaceLocal || !strings.HasPrefix(s.URL, "https://claude.ai/") {
+		t.Fatalf("the review stays on its claude.ai page: %+v", s)
+	}
+}
+
 // A record with no submitted time cannot tell sends apart, and counts as
 // the round on the page.
 func TestPendingRounds_UnknownRecordedTimeCountsAsTheSameSend(t *testing.T) {

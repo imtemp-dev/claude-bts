@@ -87,7 +87,7 @@ func SyncPage(sub Subject) (map[int]int, error) {
 		}
 		m := 0
 		for oid, o := range rounds {
-			if oid != id && num(o, "round") != n && sendKey(o) == sendKey(d) {
+			if oid != id && num(o, "round") != n && len(strs(d, "ids")) > 0 && sendKey(o) == sendKey(d) {
 				m = num(o, "round")
 			}
 		}

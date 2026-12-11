@@ -138,9 +138,23 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		status := str(d.Data, "status")
 		return n, status == "submitted" || status == "picked"
 	}
+	// In round order, so two documents under one number resolve the same
+	// way every time.
+	order := make([]string, 0, len(rounds))
+	for id := range rounds {
+		order = append(order, id)
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := num(rounds[order[i]].Data, "round"), num(rounds[order[j]].Data, "round")
+		if a != b {
+			return a < b
+		}
+		return order[i] < order[j]
+	})
 	// Another send under a recorded number would overwrite that record,
 	// so it is refused before any round is written (bts #222).
-	for _, d := range rounds {
+	for _, id := range order {
+		d := rounds[id]
 		n, ok := takes(d)
 		if !ok {
 			continue
@@ -150,7 +164,8 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		}
 	}
 	var out []*Round
-	for _, d := range rounds {
+	for _, id := range order {
+		d := rounds[id]
 		n, ok := takes(d)
 		if !ok {
 			continue
