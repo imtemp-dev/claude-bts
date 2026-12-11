@@ -30,6 +30,10 @@ type RecipeState struct {
 	// records answer for the files it touched, and the original's drift
 	// clears for them (trial problem #90).
 	Amends string `json:"amends,omitempty"`
+	// AmendsAlso are the other completed recipes it changes, for a fix
+	// across several (bts #279).  Amends stays the first, as a string, so
+	// a binary from before this reads the recipe and sees one target.
+	AmendsAlso []string `json:"amends_also,omitempty"`
 	// OwnerSession is the Claude Code session that works the recipe: the
 	// one that ran `bts recipe create`, or later `bts recipe claim`. Only a
 	// hook knows a session id, so the PostToolUse hook records it. Other
@@ -74,6 +78,15 @@ const (
 	ExpressMaxInScope    = 3
 	ExpressMaxInvariants = 8
 )
+
+// AmendedRecipes are the completed recipes this fix recipe changes:
+// Amends, then AmendsAlso.
+func (r *RecipeState) AmendedRecipes() []string {
+	if r == nil || r.Amends == "" {
+		return nil
+	}
+	return append([]string{r.Amends}, r.AmendsAlso...)
+}
 
 // IsExpress reports whether the recipe runs the express build recipe.
 func (r *RecipeState) IsExpress() bool {
