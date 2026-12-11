@@ -134,7 +134,10 @@ shows.
   confirmed and breaks no contract, reply
   `Scope confirmed within confirmation <n>: <one line on why>` (or
   `Spec confirmed ...`): the worker records those words.  Otherwise put the
-  point to the user here, and reply with their decision in their words.
+  point to the user here.  When they confirm it as written, reply
+  `Scope confirmed by the user: <their words>` (or `Spec confirmed by the
+  user: ...`), which the worker records as theirs; when they want a
+  change, reply with the change in their words.
 - **Any other question.**  Answer it only when the confirmed intent and
   contracts answer it: reply `Decided within confirmation <n>: <the
   answer, citing them>`, which the worker records as yours.  Otherwise ask

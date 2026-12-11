@@ -42,7 +42,7 @@ func TestRecipeConfirmBy(t *testing.T) {
 		t.Fatalf("confirm intent --by feature: %v", err)
 	}
 	resetFlags(recipeConfirmCmd)
-	rootCmd.SetArgs([]string{"recipe", "confirm", id, "scope", "--by", "manager", "--answer", "fits i1 and the 404 contract"})
+	rootCmd.SetArgs([]string{"recipe", "confirm", id, "scope", "--by", "manager", "--answer", "Scope confirmed within confirmation 1: fits i1 and the 404 contract"})
 	if err := rootCmd.Execute(); err != nil {
 		t.Fatalf("confirm scope --by manager: %v", err)
 	}

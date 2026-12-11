@@ -210,7 +210,13 @@ func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
 	}
 	switch by {
 	case "user":
-		return answer, nil
+		kind := "decided"
+		if key == codeEditGoKey {
+			kind = key
+		} else if which := confirmedDoc(key); which != "" {
+			kind = which
+		}
+		return checkMark(answer, by, kind, 0)
 	case "manager":
 	default:
 		return "", fmt.Errorf("--by takes user or manager, got %q (a feature's confirmation answers no decision of its own: the manager answers from it with --by manager)", by)
@@ -236,6 +242,11 @@ func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
 	if strings.HasPrefix(answer, prefix) {
 		return answer, nil
 	}
+	// The coordinator's mark is said once, by the prefix, after its
+	// confirmation number is checked (bts #282).
+	if answer, err = checkMark(answer, by, "decided", c.N); err != nil {
+		return "", err
+	}
 	return prefix + answer, nil
 }
 
@@ -247,9 +258,9 @@ func byRequired(r *state.RecipeState, key string) error {
 	case key == codeEditGoKey:
 		return fmt.Errorf("%s: %s is the user's go-ahead to write code, so pass --by user with their words.  Nothing was recorded", who, key)
 	case which == "intent":
-		return fmt.Errorf("%s: %s is a confirmation; record it with `bts recipe confirm %s intent --by feature`, or the user's own words with `bts recipe confirm %s intent --answer \"...\"`.  Nothing was recorded", who, key, r.ID, r.ID)
+		return fmt.Errorf("%s: %s is a confirmation; record it with `bts recipe confirm %s intent --by feature`, or the user's own words with `bts recipe confirm %s intent --by user --answer \"...\"`.  Nothing was recorded", who, key, r.ID, r.ID)
 	case which != "":
-		return fmt.Errorf("%s: %s is a confirmation; record the manager's with `bts recipe confirm %s %s --by manager --answer \"...\"`, or the user's own words with `bts recipe confirm %s %s --answer \"...\"`, which also sets the Status line.  Nothing was recorded", who, key, r.ID, which, r.ID, which)
+		return fmt.Errorf("%s: %s is a confirmation; record the manager's with `bts recipe confirm %s %s --by manager --answer \"...\"`, or the user's own words with `bts recipe confirm %s %s --by user --answer \"...\"`, which also sets the Status line.  Nothing was recorded", who, key, r.ID, which, r.ID, which)
 	}
 	return fmt.Errorf("%s: say whose answer this is.  --by user when --answer is the user's own words; --by manager when the feature manager (the coordinator) decided it from the confirmed intent and contracts, marked \"Decided within confirmation <n>:\".  Nothing was recorded; run it again with --by", who)
 }

@@ -54,7 +54,7 @@ func confirmTarget(root, recipeID, arg string) (which, doc string, err error) {
 func init() {
 	recipeCmd.AddCommand(recipeConfirmCmd)
 	recipeConfirmCmd.Flags().String("answer", "", "The user's confirmation, in their words and in the project's record language")
-	recipeConfirmCmd.Flags().String("by", "user", "Who confirms: user (the default; --answer is their words); feature (intent of a feature item: the feature's confirmation is the user's, recorded with its number and words); manager (a feature item's scope or spec: the feature manager's words, within the feature's confirmation)")
+	recipeConfirmCmd.Flags().String("by", "", "Who confirms, required on a feature item's recipe (elsewhere the user): user (--answer is their words); feature (intent of a feature item: the feature's confirmation is the user's, recorded with its number and words); manager (a feature item's scope or spec: the feature manager's words, within the feature's confirmation)")
 	recipeConfirmCmd.Flags().String("via", "", "review: the user confirmed on the review page; needs --hash, the fingerprint they confirmed")
 	recipeConfirmCmd.Flags().String("hash", "", "With --via review: the document fingerprint on the confirm row the user pressed")
 }
@@ -88,12 +88,21 @@ func reviewConfirmAnswer(root, recipeID, doc, by, hash, answer string) (string, 
 // it came from.  Only the user's own words are recorded bare.
 func confirmAnswer(root, recipeID, which, by, answer string) (string, error) {
 	answer = strings.TrimSpace(answer)
+	if by == "" {
+		// On a feature item's recipe the confirmation may be the user's,
+		// the feature's or the manager's, and a resolved one cannot be
+		// relabelled, so it is said first (bts #282).
+		if r, err := state.LoadRecipeState(root, recipeID); err == nil && r.Feature != "" {
+			return "", confirmByRequired(r, which)
+		}
+		by = "user"
+	}
 	switch by {
-	case "", "user":
+	case "user":
 		if answer == "" {
 			return "", errors.New("--answer is required: the user's confirmation, in their words")
 		}
-		return answer, nil
+		return checkMark(answer, by, which, 0)
 	case "feature", "manager":
 	default:
 		return "", fmt.Errorf("--by takes user, feature or manager, got %q", by)
@@ -114,7 +123,26 @@ func confirmAnswer(root, recipeID, which, by, answer string) (string, error) {
 	if answer == "" {
 		return "", errors.New("--by manager needs --answer: the manager's words")
 	}
-	return fmt.Sprintf("Confirmed by the feature manager within feature %s, confirmation %d: %s", f.ID, c.N, answer), nil
+	prefix := fmt.Sprintf("Confirmed by the feature manager within feature %s, confirmation %d: ", f.ID, c.N)
+	if strings.HasPrefix(answer, prefix) {
+		return answer, nil
+	}
+	// The coordinator's "Scope confirmed within confirmation N:" is said
+	// once, by the prefix, after N is checked (bts #282).
+	if answer, err = checkMark(answer, by, which, c.N); err != nil {
+		return "", err
+	}
+	return prefix + answer, nil
+}
+
+// confirmByRequired is confirm's refusal on a feature item's recipe with no
+// --by: it names the --by that fits the document (bts #282).
+func confirmByRequired(r *state.RecipeState, which string) error {
+	who := fmt.Sprintf("%s is item %s of feature %s", r.ID, r.FeatureItem, r.Feature)
+	if which == "intent" {
+		return fmt.Errorf("%s: its intent is confirmed through the feature, `bts recipe confirm %s intent --by feature`, or with the user's own words, --by user.  Nothing was recorded", who, r.ID)
+	}
+	return fmt.Errorf("%s: say whose confirmation this is.  --by manager when the coordinator confirmed the %s, marked \"%s confirmed within confirmation <n>:\"; --by user when --answer is the user's own words, marked \"%s confirmed by the user:\" when the coordinator relays them.  With neither, ask the coordinator.  Nothing was recorded", who, which, strings.ToUpper(which[:1])+which[1:], strings.ToUpper(which[:1])+which[1:])
 }
 
 // featureConfirmation is the feature confirmation a feature item's recipe
