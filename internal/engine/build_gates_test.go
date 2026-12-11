@@ -21,6 +21,9 @@ func TestCheckSkeletonBuilds(t *testing.T) {
 	}{
 		{"nothing recorded", &state.BuildEvidence{}, "No skeleton build"},
 		{"failed", &state.BuildEvidence{Skeleton: run(2, "h1")}, "failed (exit 2)"},
+		// A build the timeout killed did not fail; it never finished (bts #191).
+		{"timed out", &state.BuildEvidence{Skeleton: &state.CommandRun{Command: "x", ExitCode: 137, TimedOut: true, CodeHash: "h1"}},
+			"timed out (killed while still running, exit 137)"},
 		{"stale", &state.BuildEvidence{Skeleton: run(0, "old")}, "changed after"},
 		{"passes", &state.BuildEvidence{Skeleton: run(0, "h1")}, ""},
 	}
@@ -31,6 +34,23 @@ func TestCheckSkeletonBuilds(t *testing.T) {
 				t.Fatalf("got %q, want %q", got, c.want)
 			}
 		})
+	}
+}
+
+// A carried test the timeout killed did not fail on the skeleton; it never
+// finished, so the gate does not send the agent after a skeleton that broke
+// it (bts #191).  It still does not count as green.
+func TestCheckCarriedGreen_ATimeoutIsReportedAsOne(t *testing.T) {
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-002": {Command: "t2", Green: &state.CommandRun{Command: "t2", ExitCode: 137, TimedOut: true, CodeHash: "h1"}},
+		"INV-003": {Command: "t3", Green: run(1, "h1")},
+	}}
+	got := CheckCarriedGreen(ev, []string{"INV-002", "INV-003"}, "h1", "r-1")
+	if !strings.Contains(got, "INV-002 timed out on the skeleton (killed while still running)") {
+		t.Errorf("a timeout must read as one: %q", got)
+	}
+	if !strings.Contains(got, "INV-003 failed on the skeleton") || strings.Contains(got, "INV-002, INV-003 failed") {
+		t.Errorf("only the test that failed reads as failed: %q", got)
 	}
 }
 

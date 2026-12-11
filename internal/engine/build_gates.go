@@ -21,6 +21,9 @@ func CheckSkeletonBuilds(ev *state.BuildEvidence, currentHash, recipeID string) 
 	switch {
 	case run == nil:
 		return fmt.Sprintf("No skeleton build is recorded. Write the skeleton, then run `bts check build %s --cmd \"<typecheck or build command>\"`.", recipeID)
+	case run.TimedOut:
+		// It never finished, so it says nothing about the skeleton (bts #191).
+		return fmt.Sprintf("The last skeleton build timed out (killed while still running, exit %d). Rerun `bts check build %s --cmd %q`, with a larger --timeout if it needs one.", run.ExitCode, recipeID, run.Command)
 	case !run.Passed():
 		return fmt.Sprintf("The last skeleton build failed (exit %d). Fix the skeleton until `bts check build %s --cmd %q` passes.", run.ExitCode, recipeID, run.Command)
 	case currentHash != "" && run.CodeHash != currentHash:
@@ -103,7 +106,7 @@ func RetiredInvariants(ev *state.BuildEvidence) []string {
 // existing bodies alone, so a carried test that fails on it means the
 // skeleton broke what the change must keep.
 func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, recipeID string) string {
-	var missing, failing, stale, noTest, retired []string
+	var missing, failing, timedOut, stale, noTest, retired []string
 	for _, id := range carried {
 		f := ev.Falsifiers[id]
 		switch {
@@ -114,6 +117,9 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 		case f.Green != nil && f.Green.NoTests != "":
 			// jest's exit 0 with every test skipped is not a pass (bts #28).
 			noTest = append(noTest, id)
+		case f.Green != nil && f.Green.TimedOut:
+			// It never finished, so it says nothing about the skeleton (bts #191).
+			timedOut = append(timedOut, id)
 		case f.Green == nil || !f.Green.Passed():
 			failing = append(failing, id)
 		case currentHash != "" && f.Green.CodeHash != currentHash:
@@ -130,6 +136,9 @@ func CheckCarriedGreen(ev *state.BuildEvidence, carried []string, currentHash, r
 	}
 	if len(failing) > 0 {
 		parts = append(parts, fmt.Sprintf("%s failed on the skeleton, so the skeleton broke what the change must keep: restore the existing behaviour, then run `bts falsifier check %s --red`", strings.Join(failing, ", "), recipeID))
+	}
+	if len(timedOut) > 0 {
+		parts = append(parts, fmt.Sprintf("%s timed out on the skeleton (killed while still running), so it did not pass: rerun `bts falsifier check %s --red`, with a larger --timeout if it needs one", strings.Join(timedOut, ", "), recipeID))
 	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the skeleton changed after %s last passed: run `bts falsifier check %s --red`", strings.Join(stale, ", "), recipeID))
