@@ -82,8 +82,6 @@ type CommandRun struct {
 	NoTests string `json:"no_tests,omitempty"`
 }
 
-// Passed reports whether the run exited 0 without timing out.  It reads
-// the exit code only; a run with NoTests set passed nothing either way.
 // TimedOutText names a run the timeout killed wherever bts reports one: it
 // was still running, so it neither passed nor failed on its own (bts #107,
 // #191, #224).
@@ -98,6 +96,8 @@ func ExitText(exitCode int, timedOut bool) string {
 	return fmt.Sprintf("exit=%d", exitCode)
 }
 
+// Passed reports whether the run exited 0 without timing out.  It reads
+// the exit code only; a run with NoTests set passed nothing either way.
 func (r *CommandRun) Passed() bool { return r != nil && r.ExitCode == 0 && !r.TimedOut }
 
 // Falsifier is one invariant's test: the command that runs it, its run on

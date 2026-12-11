@@ -54,11 +54,12 @@ func TestAbleToFail_ATimedOutMutationIsReportedAsOne(t *testing.T) {
 	}
 }
 
-func TestExitText(t *testing.T) {
-	if got := state.ExitText(137, true); got != "exit=137 (timed out)" {
-		t.Errorf("timed out: %q", got)
-	}
-	if got := state.ExitText(1, false); got != "exit=1" {
-		t.Errorf("ended: %q", got)
+// The gate around a generator the timeout stopped says it did not finish,
+// not to fix the generator.
+func TestGeneratedCurrent_ATimeoutIsNotAFaultyGenerator(t *testing.T) {
+	g := &state.GeneratedRun{Runs: []*state.CommandRun{timedOutRun("make gen", "h1")}, Files: []string{"api.json"}}
+	got := CheckGeneratedCurrent(g, []GenerateRow{{Path: "api.json", Command: "make gen"}}, "h1", nil, "", "r-1")
+	if !strings.Contains(got, "did not finish") || strings.Contains(got, "Fix the generator") {
+		t.Errorf("a generator the timeout stopped must not read as faulty: %q", got)
 	}
 }

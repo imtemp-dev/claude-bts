@@ -212,6 +212,9 @@ func renderTestDetail(root, recipeID string) string {
 		return "test"
 	}
 
+	if tr.TimedOut {
+		return "test timed out"
+	}
 	return fmt.Sprintf("test %d/%d %s", tr.Passed, tr.Total, tr.Status)
 }
 

@@ -388,10 +388,7 @@ func redByTimeoutNote(timeoutSec int) string {
 // changelogExit is the exit part of a changelog result, which says when the
 // run timed out.
 func changelogExit(run *state.CommandRun) string {
-	if run.TimedOut {
-		return fmt.Sprintf("exit=%d (timed out)", run.ExitCode)
-	}
-	return fmt.Sprintf("exit=%d", run.ExitCode)
+	return state.ExitText(run.ExitCode, run.TimedOut)
 }
 
 // skeletonBuildLine is the line `bts check build` prints for the run it

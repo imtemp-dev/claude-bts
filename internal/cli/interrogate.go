@@ -277,6 +277,10 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if err != nil {
 		return nil, err
 	}
+	if cr.TimedOut {
+		return nil, fmt.Errorf("%s: the regression test %s on the current code after %ds, so it shows nothing yet; pin it again with a larger --timeout if it needs one",
+			f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	}
 	if !cr.Passed() {
 		return nil, fmt.Errorf("%s: the regression test fails on the current code (exit %d); pin a test that passes with the fix in place", f.ID, cr.ExitCode)
 	}
@@ -293,7 +297,8 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	m := res.Run
 	switch {
 	case m.TimedOut:
-		return nil, fmt.Errorf("%s: the regression test timed out with the fix reverted; it must fail, not hang", f.ID)
+		return nil, fmt.Errorf("%s: the regression test %s with the fix reverted after %ds; it must fail, not hang (a larger --timeout helps only if it was still on its way to the assertion)",
+			f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
 	case m.ExitCode == 0:
 		return nil, fmt.Errorf("%s: the regression test still passes with the fix reverted, so it does not pin this fix", f.ID)
 	case !m.Matched:
@@ -912,7 +917,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		ids := strings.Join(timedOut, ", ")
 		summary += fmt.Sprintf("; %s timed out, not recorded", ids)
 		notRun = errors.Join(notRun, fmt.Errorf("%s %s after %ds, so not recorded: each keeps its status and its last recheck. "+
-			"Run `bts interrogate verify %s --recheck --timeout <larger>` to give it longer",
+			"Run `bts interrogate verify %s --recheck --timeout <larger>` to give them longer; if one times out again, run its command by hand, since a hang may be the defect itself",
 			ids, state.TimedOutText, runTimeout(timeoutSec), recipeID))
 	}
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)

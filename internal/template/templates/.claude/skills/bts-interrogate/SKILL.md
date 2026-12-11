@@ -113,7 +113,10 @@ stops before its assertion (no `expect` text, or a pinned test's id, in
 the failing output) is not recorded: the finding keeps its status, and the
 recheck names it with the end of its output.  Run the recheck again once
 whatever failed first (a dev server, a shared database, machine load)
-settles; never pin or waive a finding for it.
+settles; never pin or waive a finding for it.  A rerun the timeout stopped
+is not recorded either: rerun the recheck with a larger `--timeout`, and
+if it times out again run its command by hand, since a hang may be the
+defect itself.
 
 A fix may refuse the input another way than the finding's command asserts
 (a 400 where the repro wants a narrowed result or another error code), so

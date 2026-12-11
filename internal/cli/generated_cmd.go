@@ -61,7 +61,14 @@ files the generators rewrote, so their diff can be reviewed.`,
 			fmt.Printf("[bts] not written: %s\n", strings.Join(g.Missing, ", "))
 		}
 		if !g.Passed() {
-			fmt.Println("[bts] generated check failed → build-evidence.json")
+			failed := "failed"
+			for _, r := range g.Runs {
+				if r.TimedOut {
+					failed = "did not finish: a generator " + state.TimedOutText
+					break
+				}
+			}
+			fmt.Printf("[bts] generated check %s → build-evidence.json\n", failed)
 			os.Exit(1)
 		}
 		fmt.Printf("[bts] generated check recorded: %d file(s) current → build-evidence.json\n", len(g.Files))
@@ -151,6 +158,11 @@ func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer
 		return nil, fmt.Errorf("save build evidence: %w", err)
 	}
 	result := fmt.Sprintf("%d generator(s), passed=%t, rewrote %d of %d", len(g.Runs), g.Passed(), len(g.Changed), len(paths))
+	for _, r := range g.Runs {
+		if r.TimedOut {
+			result += fmt.Sprintf("; %q timed out", r.Command)
+		}
+	}
 	appendEvidenceChangelog(root, recipeID, "generated", result, g.CodeHash)
 	return g, nil
 }

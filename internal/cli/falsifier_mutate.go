@@ -85,14 +85,19 @@ var falsifierMutateCmd = &cobra.Command{
 			if err != nil && !errors.As(err, &notRerun) && !errors.As(err, &stopped) && !errors.As(err, &torn) && !errors.Is(err, errMutationInterrupted) {
 				return err
 			}
-			bad := 0
+			bad, timedOut := 0, 0
 			if len(results) > 0 || stopped != nil {
 				fmt.Println("\n[bts] mutations, rerun on the current code:")
 			}
 			for _, inv := range sortedMutationKeys(results) {
 				r := results[inv]
 				mark := "killed"
-				if !r.Killed() {
+				switch {
+				case r.TimedOut:
+					// Neither killed nor survived (bts #224).
+					mark = "TIMED OUT"
+					timedOut++
+				case !r.Killed():
 					mark = "NOT KILLED"
 					bad++
 				}
@@ -108,6 +113,9 @@ var falsifierMutateCmd = &cobra.Command{
 			}
 			if bad > 0 {
 				fmt.Printf("[bts] %d of %d falsifiers did not fail with their guard broken\n", bad, len(results))
+			}
+			if timedOut > 0 {
+				fmt.Printf("[bts] %d of %d mutation runs %s, so they show nothing yet\n", timedOut, len(results), state.TimedOutText)
 			}
 			exitIfInterrupted(err)
 			if err != nil {
@@ -170,7 +178,8 @@ var (
 		"make the test assert the invariant's outcome, rerun `bts falsifier check`, then mutate again")
 	errMutationUnmatched = errors.New("the run failed, but the --expect text was not in its output; it may have failed at import or in another test. " +
 		"Break only the guard, or name the test that should fail with --expect")
-	errMutationTimedOut = errors.New("the run timed out; a broken guard must make the falsifier fail, not hang")
+	errMutationTimedOut = errors.New("the run " + state.TimedOutText + ", so it shows nothing yet; a broken guard must make the falsifier fail, not hang, " +
+		"so rerun it with a larger --timeout only if it was still on its way to the assertion")
 	// errMutationInterrupted: an interrupt stopped the run in the copy;
 	// its teardown ran and nothing was recorded for it (bts #78).
 	errMutationInterrupted = errors.New("interrupted: the run in the copy was stopped, its teardown ran, and nothing was recorded for it")
@@ -402,14 +411,20 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	if len(changed) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the mutations ran; the runs here were not recorded\n", strings.Join(changed, ", "))
 	}
-	killed := 0
+	killed, timedOut := 0, 0
 	for _, m := range results {
-		if m.Killed() {
+		switch {
+		case m.TimedOut:
+			timedOut++
+		case m.Killed():
 			killed++
 		}
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	summary := fmt.Sprintf("rerun: %d of %d killed", killed, len(results))
+	if timedOut > 0 {
+		summary += fmt.Sprintf(", %d timed out", timedOut)
+	}
 	if len(notRerun) > 0 {
 		summary += fmt.Sprintf("; not rerun: %s", strings.Join(sortedReasonKeys(notRerun), ", "))
 	}

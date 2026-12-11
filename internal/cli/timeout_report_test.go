@@ -140,3 +140,16 @@ func TestInterrogateRecheck_ATimeoutIsNoVerdict(t *testing.T) {
 		t.Error("the changelog must say the recheck timed out")
 	}
 }
+
+// A control run the timeout stopped shows nothing either way, so it does
+// not say the recipe's tests fail in the copy too.
+func TestControlCopyRun_ATimeoutIsNoDiagnosis(t *testing.T) {
+	root, id := newBuildFixture(t)
+	if err := state.SaveTestResults(root, id, &state.TestResults{RecipeID: id, Status: "pass", Command: "sleep 5", RecordedBy: "bts"}); err != nil {
+		t.Fatal(err)
+	}
+	passed, detail, ok := controlCopyRun(root, id, "", 1)
+	if passed || !ok || !strings.Contains(detail, "timed out (killed while still running) in such a copy after 1s") || strings.Contains(detail, "fail in such a copy too") {
+		t.Errorf("a control run the timeout stopped must read as timed out: %v %q %v", passed, detail, ok)
+	}
+}

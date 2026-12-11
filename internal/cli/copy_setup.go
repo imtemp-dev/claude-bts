@@ -153,38 +153,43 @@ type suspectRun struct {
 // them, in a fresh copy with the same setup.  It tells a copy that lacks
 // the project's environment (the tests fail there too) from a finding whose
 // own scenario needs what is missing (the tests pass).  ok is false when
-// there is no recorded test command to run.
+// there is no recorded test command to run.  detail is a sentence on what
+// the control run showed.
 func controlCopyRun(root, recipeID, setup string, timeoutSec int) (passed bool, detail string, ok bool) {
+	failsToo := func(s string) string { return "The recipe's own tests fail in such a copy too: " + s + "." }
 	tr, err := state.LoadTestResults(root, recipeID)
 	if err != nil || tr == nil || strings.TrimSpace(tr.Command) == "" {
 		return false, "", false
 	}
 	dir, err := os.MkdirTemp("", "bts-control-*")
 	if err != nil {
-		return false, err.Error(), true
+		return false, failsToo(err.Error()), true
 	}
 	defer os.RemoveAll(dir)
 	if _, err := copyProjectTo(root, dir); err != nil {
-		return false, "copy project: " + err.Error(), true
+		return false, failsToo("copy project: " + err.Error()), true
 	}
 	if err := runCopySetup(dir, setup, timeoutSec, io.Discard); err != nil {
-		return false, err.Error(), true
+		return false, failsToo(err.Error()), true
 	}
 	run, err := runShellCommand(dir, tr.Command, timeoutSec, io.Discard)
 	if err != nil {
-		return false, err.Error(), true
+		return false, failsToo(err.Error()), true
 	}
 	if run.ExitCode == 0 && !run.TimedOut {
 		return true, "", true
 	}
 	if run.TimedOut {
-		return false, fmt.Sprintf("`%s` timed out there after %ds (killed while still running)", tr.Command, runTimeout(timeoutSec)), true
+		// A control the timeout stopped shows nothing either way, so it
+		// does not say the tests fail there too (bts #224).
+		return false, fmt.Sprintf("The recipe's own tests, `%s`, %s in such a copy after %ds, so the control run could not tell whether the copy lacks the environment; a larger --timeout lets it finish.",
+			tr.Command, state.TimedOutText, runTimeout(timeoutSec)), true
 	}
 	detail = fmt.Sprintf("`%s` exits %d there", tr.Command, run.ExitCode)
 	if why := engine.MissingDependency(run.Output, run.ExitCode); why != "" {
 		detail += " (" + why + ")"
 	}
-	return false, detail, true
+	return false, failsToo(detail), true
 }
 
 // couldNotRunError names findings whose reruns could not run in a copy, and
@@ -196,7 +201,7 @@ func couldNotRunError(recipeID, setup, control string, suspects []suspectRun, re
 		fmt.Fprintf(&b, "\n  %s: %s", s.id, s.why)
 	}
 	if control != "" {
-		fmt.Fprintf(&b, "\nThe recipe's own tests fail in such a copy too: %s.", control)
+		b.WriteString("\n" + control)
 	}
 	if setup == "" {
 		b.WriteString("\nThe copies ran no setup, and a copy holds only what git lists (no ignored virtualenv or node_modules).  " +

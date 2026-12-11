@@ -300,9 +300,12 @@ func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
 		exit += fmt.Sprintf(" TIMED OUT after %ds (killed while still running; pass a larger --timeout if the drive waits for a device or lane)", runTimeout(timeoutSec))
 	}
 	l := fmt.Sprintf("[bts] %s FAILED: %s, checks %d, failed %v, evidence missing %v", journey, exit, j.Checks, j.ChecksFailed, j.EvidenceMissing)
-	if j.VerdictError != "" {
+	// A verdict file the drive never finished writing says nothing.
+	switch {
+	case j.Run.TimedOut:
+	case j.VerdictError != "":
 		l += ", verdict: " + j.VerdictError
-	} else if j.Checks == 0 {
+	case j.Checks == 0:
 		l += ", verdict: no checks recorded"
 	}
 	return l + " → prove.json"
@@ -468,6 +471,8 @@ func printProveStatus(rec *state.ProveRecord) {
 		case j.Run != nil:
 			status = "failed"
 			switch {
+			case j.Run.TimedOut:
+				status += ": the drive " + state.TimedOutText
 			case j.VerdictError != "":
 				status += ": " + j.VerdictError
 			case len(j.ChecksFailed) > 0:

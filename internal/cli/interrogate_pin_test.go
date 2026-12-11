@@ -61,6 +61,11 @@ func TestInterrogatePin_ClosesAFindingFixedAnotherWay(t *testing.T) {
 			t.Errorf("%s: want an error naming %q, got %v", c.name, c.want, err)
 		}
 	}
+	// A test the timeout stops reads as timed out, not as failing (bts #224).
+	_, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: "sleep 5", RevertFile: patch(revertFixDiff), Expect: pinTestID, TimeoutSec: 1}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "timed out (killed while still running) on the current code after 1s") || strings.Contains(err.Error(), "exit 137") {
+		t.Errorf("a pin test the timeout stopped must read as timed out: %v", err)
+	}
 	if r, _ := state.LoadInterrogateRun(root, id); r.Findings[0].Status != state.InterrogateReproduced || r.Findings[0].Pin != nil {
 		t.Fatalf("a refused pin must change nothing: %+v", r.Findings[0])
 	}
