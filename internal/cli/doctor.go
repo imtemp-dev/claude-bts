@@ -653,8 +653,20 @@ func checkTestFile(recipeDir string) []doctorIssue {
 	if err := json.Unmarshal(data, &tr); err != nil {
 		return issues
 	}
-	fmt.Printf("   · tests: %d/%d %s\n", tr.Passed, tr.Total, tr.Status)
-	if tr.Status != "pass" {
+	switch {
+	case tr.Status != "pass" && tr.TimedOut:
+		// Not "0/0 fail": the run was stopped (#230's review).
+		fmt.Printf("   · tests: timed out, %d/%d passed before it stopped\n", tr.Passed, tr.Total)
+	default:
+		fmt.Printf("   · tests: %d/%d %s\n", tr.Passed, tr.Total, tr.Status)
+	}
+	switch {
+	case tr.Status == "pass":
+	case tr.TimedOut:
+		what, remedy := tr.TimedOutParts()
+		issues = append(issues, doctorIssue{"warning", "documents",
+			"tests — " + what, strings.ToUpper(remedy[:1]) + remedy[1:]})
+	default:
 		issues = append(issues, doctorIssue{"warning", "documents",
 			fmt.Sprintf("tests — %d/%d failed", tr.Failed, tr.Total),
 			"Fix failing tests and re-run /bts-test"})

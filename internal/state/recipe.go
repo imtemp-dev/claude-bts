@@ -272,6 +272,41 @@ func LoadTaskState(root, recipeID string) (*TaskState, error) {
 	return &ts, nil
 }
 
+// NotPassing says why tests that did not pass did not, as the completion
+// gates, doctor and the phase warning report it: for a run the timeout
+// stopped, TimedOutText and its remedy (bts #230); otherwise the failure
+// counts, whose fix each reader states.
+func (tr *TestResults) NotPassing() string {
+	if !tr.TimedOut {
+		return fmt.Sprintf("%d failed out of %d", tr.Failed, tr.Total)
+	}
+	what, remedy := tr.TimedOutParts()
+	return what + ": " + remedy
+}
+
+// TimedOutParts is NotPassing for a run the timeout stopped, in two parts:
+// how it ended, and what to do.  With nothing failed it says nothing about
+// the tests, so the remedy runs the recorded command again, with a larger
+// --timeout only if the tests need longer, since a test that hangs is a
+// failure to fix.  Tests it recorded failing before it was stopped come
+// first (#230's review).
+func (tr *TestResults) TimedOutParts() (what, remedy string) {
+	cmd := "bts test run"
+	if tr.RecipeID != "" {
+		cmd += " " + tr.RecipeID
+	}
+	if tr.Command != "" {
+		cmd += fmt.Sprintf(" --cmd %q", tr.Command)
+	}
+	again := "run `" + cmd + "` again, with a larger --timeout if the tests need longer"
+	if tr.Failed > 0 {
+		return fmt.Sprintf("the test run %s before it finished, with %d of %d test(s) already failed", TimedOutText, tr.Failed, tr.Total),
+			"fix those, then " + again
+	}
+	return "the test run " + TimedOutText + " before the tests finished, so it says nothing about them",
+		again + "; a test that hangs is a failure to fix"
+}
+
 // LoadTestResults reads test-results.json from a recipe directory.
 func LoadTestResults(root, recipeID string) (*TestResults, error) {
 	path := filepath.Join(RecipeDir(root, recipeID), "test-results.json")

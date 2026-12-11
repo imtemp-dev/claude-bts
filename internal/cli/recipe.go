@@ -1481,7 +1481,11 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 			data, _ := os.ReadFile(filepath.Join(recipeDir, "test-results.json"))
 			var tr state.TestResults
 			if json.Unmarshal(data, &tr) == nil && tr.Status != "pass" {
-				warn("tests not passing — fix before review")
+				if tr.TimedOut {
+					warn("tests not passing — " + tr.NotPassing())
+				} else {
+					warn("tests not passing — fix before review")
+				}
 			}
 		}
 
