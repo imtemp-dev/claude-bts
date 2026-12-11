@@ -24,36 +24,66 @@ import (
 //
 // It returns "" when no task names a file.
 func ImplHash(root string, tasks []Task) (string, error) {
-	seen := make(map[string]bool, len(tasks))
-	lines := make([]string, 0, len(tasks))
+	files, err := ImplFiles(root, tasks)
+	if err != nil {
+		return "", err
+	}
+	return ImplHashOf(files), nil
+}
+
+// ImplFiles is what ImplHash fingerprints: each distinct task file, by
+// its clean slash path, with its content hash, or "absent" when it does
+// not exist.  nil when no task names a file.
+func ImplFiles(root string, tasks []Task) (map[string]string, error) {
+	var files map[string]string
 	for _, t := range tasks {
 		if strings.TrimSpace(t.File) == "" {
 			continue
 		}
 		rel := filepath.ToSlash(filepath.Clean(t.File))
-		if seen[rel] {
+		if _, seen := files[rel]; seen {
 			continue
 		}
-		seen[rel] = true
-
-		full := t.File
-		if !filepath.IsAbs(full) {
-			full = filepath.Join(root, full)
-		}
-		h, ok, err := FileContentHash(full)
+		h, err := FileHashAt(root, rel)
 		if err != nil {
-			return "", fmt.Errorf("hash %s: %w", rel, err)
+			return nil, err
 		}
-		if !ok {
-			h = "absent"
+		if files == nil {
+			files = make(map[string]string, len(tasks))
 		}
+		files[rel] = h
+	}
+	return files, nil
+}
+
+// FileHashAt is the content hash of the file at rel under root, as
+// ImplFiles records it: "absent" when it does not exist.
+func FileHashAt(root, rel string) (string, error) {
+	full := filepath.FromSlash(rel)
+	if !filepath.IsAbs(full) {
+		full = filepath.Join(root, full)
+	}
+	h, ok, err := FileContentHash(full)
+	if err != nil {
+		return "", fmt.Errorf("hash %s: %w", rel, err)
+	}
+	if !ok {
+		h = "absent"
+	}
+	return h, nil
+}
+
+// ImplHashOf is ImplHash over files as ImplFiles gives them: "" for none.
+func ImplHashOf(files map[string]string) string {
+	if len(files) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(files))
+	for rel, h := range files {
 		lines = append(lines, rel+"\x00"+h)
 	}
-	if len(lines) == 0 {
-		return "", nil
-	}
 	sort.Strings(lines)
-	return ContentHash([]byte(strings.Join(lines, "\n"))), nil
+	return ContentHash([]byte(strings.Join(lines, "\n")))
 }
 
 // RecipeImplHash is ImplHash over the recipe's tasks.json. When the recipe

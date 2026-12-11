@@ -279,7 +279,7 @@ func TestCheckInterrogateClean_PinRemedyTakesAFile(t *testing.T) {
 	run := &state.InterrogateRun{VerifiedAt: "2026-12-11T00:00:00Z", Findings: []*state.InterrogateFinding{
 		{ID: "F-001", Status: state.InterrogateReproduced},
 	}}
-	got := CheckInterrogateClean(run, "h1", "r-1")
+	got := CheckInterrogateClean("", run, "h1", "r-1")
 	if !strings.Contains(got, "--revert <file>") || strings.Contains(got, "--revert <patch>") {
 		t.Errorf("the pin remedy must say --revert takes a file: %q", got)
 	}

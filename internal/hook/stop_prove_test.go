@@ -137,7 +137,7 @@ func TestFixDone_RunsGoStaleWhenTheTreeChanges(t *testing.T) {
 		t.Fatalf("an edit after the test run must block, got %q %q", out.Decision, out.Reason)
 	}
 	recordTests()
-	if out := done(); out.Decision != "block" || !strings.Contains(out.Reason, "the code changed after F-001 was rechecked") {
+	if out := done(); out.Decision != "block" || !strings.Contains(out.Reason, "changed after F-001 was rechecked") {
 		t.Fatalf("an edit after the recheck must block, got %q %q", out.Decision, out.Reason)
 	}
 	recordRecheck()

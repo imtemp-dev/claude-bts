@@ -505,7 +505,7 @@ func interrogateClean(root, recipeID string) *HookOutput {
 	if herr != nil {
 		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
-	if reason := engine.CheckInterrogateClean(run, hash, recipeID); reason != "" {
+	if reason := engine.CheckInterrogateClean(root, run, hash, recipeID); reason != "" {
 		return blockOutput(reason)
 	}
 	v, ok, derr := engine.InterrogateRescope(root, recipeID, run)
