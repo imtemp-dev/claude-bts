@@ -490,7 +490,7 @@ func Dispatch(dir string) ([]Action, error) {
 				}
 				// Recorded before the calls: once the issue is todo, a later
 				// dispatch never sets the base again.
-				mi.Base, mi.BaseItem = base, baseItem
+				mi.Base, mi.BaseItem, mi.BriefBase = base, baseItem, ""
 				changed = true
 				if err := multica.UpdateDescription(ctx, child.ID, workerBrief(f, p, st[p.ID], base, baseItem)); err != nil {
 					return fail(err)
@@ -507,16 +507,22 @@ func Dispatch(dir string) ([]Action, error) {
 				mi.BriefBase != f.BaseBranch && reachedBase(f, mi.BaseItem):
 				// Stacked and set to todo, and the item under it reached
 				// the base branch before any worker began it: its first
-				// checkout starts there.  The record stays stacked, so a
-				// run that began on the old brief can still restack, and
-				// feature pr still checks (bts #214).
-				if n, err := multica.ActiveRuns(ctx, child.ID); err != nil || n > 0 {
-					continue
-				}
+				// checkout starts there.  Moving the issue to todo started
+				// its worker, so a run is usually queued: it reads the
+				// brief when it starts.  The record stays stacked, so a
+				// run that already began on the old brief can still
+				// restack and feature pr still checks for the merged
+				// item's old commits; only with no run active is the
+				// restack ask settled, since none can have begun on the
+				// old base (bts #214).
+				n, runsErr := multica.ActiveRuns(ctx, child.ID)
 				if err := multica.UpdateDescription(ctx, child.ID, workerBrief(f, p, st[p.ID], f.BaseBranch, "")); err != nil {
 					return fail(err)
 				}
 				mi.BriefBase = f.BaseBranch
+				if runsErr == nil && n == 0 {
+					mi.RestackFor = mi.BaseItem
+				}
 				changed = true
 				actions = append(actions, Action{Item: p.ID, Issue: child.Identifier,
 					What: fmt.Sprintf("brief moved to %s: %s merged before a worker began it", f.BaseBranch, mi.BaseItem)})

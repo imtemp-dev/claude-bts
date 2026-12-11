@@ -261,9 +261,12 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 				// on reached it keeps the stacked record, as Multica's does:
 				// if Orca gives it the old worktree, restack still runs
 				// there and feature pr still checks for that item's
-				// commits from before its merge (bts #214).
+				// commits from before its merge (bts #214).  The worker
+				// starts on the base, so it is not asked to restack: an old
+				// worktree is still caught by feature pr's check.
 				if baseItem == "" && prev.BaseItem != "" && reachedBase(f, prev.BaseItem) {
 					oi.ItemBranch = prev.ItemBranch
+					oi.RestackFor = prev.BaseItem
 				}
 			}
 			link.Items[p.ID] = oi
