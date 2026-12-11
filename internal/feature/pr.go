@@ -758,10 +758,15 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 
 	// A fix-forward pushes to the pull request an earlier attempt opened.
 	existing := readPR(pc.ad)
+	// held: the attempt whose record holds the head bts last pushed ran in
+	// this worktree, and bts pushed that head from it (bts #214).
+	held := existing != nil
 	if existing == nil {
 		if it := pc.f.Item(item); it != nil {
-			if p, _ := itemPR(pc.dir, it); p != nil {
+			if p, a := itemPR(pc.dir, it); p != nil {
 				existing = p
+				held = a != nil && a.Claim != nil && a.Claim.Worktree != "" && pc.claim.Worktree != "" &&
+					samePath(a.Claim.Worktree, pc.claim.Worktree)
 			}
 		}
 	}
@@ -808,7 +813,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 				prFork = f
 			}
 		}
-		newFork, err := pushItem(root, existing.Branch, existing.HeadSHA, prFork, pc.claim.StartSHA, false)
+		newFork, err := pushItem(root, existing.Branch, existing.HeadSHA, prFork, "origin/"+base, held, false)
 		if err != nil {
 			return nil, false, fmt.Errorf("the item's open pull request: %w", err)
 		}
@@ -861,7 +866,8 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			leaseFork = f
 		}
 	}
-	newFork, err := pushItem(root, cur, lease, leaseFork, pc.claim.StartSHA, true)
+	// The lease is this attempt's own record, pushed from this worktree.
+	newFork, err := pushItem(root, cur, lease, leaseFork, "origin/"+base, true, true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -918,11 +924,13 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 // that HEAD lacks must have a rebased copy in HEAD (same author, author
 // time and subject).  A stale worktree, a reset or a squash cannot drop
 // commits from the pull request.  newFork is where the item's commits
-// begin after a forced rebase that moved them, else "".  start is where
-// this attempt began in this worktree: a reflog that still holds it covers
-// the attempt, so one without lease means the worktree never held it; a
-// reflog without it (expired, or pruned by gc) cannot tell (bts #214).
-func pushItem(root, dest, lease, fork, start string, upstream bool) (newFork string, err error) {
+// begin after a forced rebase that moved them, else "".  held says bts's
+// records show this worktree pushed lease: the attempt that recorded it
+// ran here.  Otherwise the worktree's reflog must hold lease, as in a
+// fix-forward's fresh worktree; the reflog alone misread an expired entry
+// as another worktree's push (bts #214).  baseRef is the base branch's
+// remote ref, whose commits are never the item's.
+func pushItem(root, dest, lease, fork, baseRef string, held, upstream bool) (newFork string, err error) {
 	args := []string{"push"}
 	if upstream {
 		args = append(args, "-u")
@@ -939,16 +947,10 @@ func pushItem(root, dest, lease, fork, start string, upstream bool) (newFork str
 	if lease == "" {
 		return "", fmt.Errorf("push to %s refused: origin's branch has commits this branch lacks (git log HEAD..origin/%s), and bts has no record of pushing there from this attempt; bring them into this branch, then run bts feature pr again: %w", dest, dest, err)
 	}
-	if !inReflog(root, lease) {
-		if start == "" || !inReflog(root, start) {
-			return "", fmt.Errorf("push to %s refused: bts cannot tell whether this worktree held %s, the head bts last pushed there: its reflog no longer reaches back to where this attempt started (as after git gc or git reflog expire).  "+
-				"If another worktree pushed it, bring this branch up to date with origin/%s, then run bts feature pr again.  "+
-				"If this worktree pushed it, check that HEAD keeps every change of it (git diff %s HEAD), then push by hand, leased on it: git push --force-with-lease=%s:%s origin HEAD:%s, and run bts feature pr again",
-				dest, short(lease), dest, short(lease), dest, lease, dest)
-		}
+	if !held && !inReflog(root, lease) {
 		return "", fmt.Errorf("push to %s refused: this worktree never held %s, the head bts last pushed there (another worktree pushed it); bring this branch up to date with origin/%s, then run bts feature pr again", dest, short(lease), dest)
 	}
-	lost, newFork, lerr := rebaseOf(root, lease, fork)
+	lost, newFork, lerr := rebaseOf(root, lease, fork, baseRef)
 	if lerr != nil {
 		return "", fmt.Errorf("push to %s refused: %w", dest, lerr)
 	}
@@ -1000,7 +1002,7 @@ func inReflog(root, sha string) bool {
 // conflicts or not.  Merge commits are left out.  newFork is the parent of
 // the oldest copy when HEAD shares none of the item's commits with old,
 // else "": the fork has not moved.
-func rebaseOf(root, old, fork string) (lost []string, newFork string, err error) {
+func rebaseOf(root, old, fork, baseRef string) (lost []string, newFork string, err error) {
 	const format = "--format=%H%x00%ae%x00%at%x00%s"
 	missingArgs := []string{"log", "--no-merges", "--topo-order", format, old, "^HEAD"}
 	if fork != "" && gitCmd(root, "merge-base", "--is-ancestor", fork, old).Run() == nil {
@@ -1047,11 +1049,16 @@ func rebaseOf(root, old, fork string) (lost []string, newFork string, err error)
 	}
 	// Item commits HEAD still shares with old (an amend of the last one)
 	// keep the fork where it was.  The item's commits are old's own line
-	// above fork (first parents, no merges): base commits a merge brought
-	// in are not the item's, and sharing them does not hold the fork after
-	// the item is rebased onto that base (bts #214).
+	// above fork (first parents, no merges) that the base branch lacks:
+	// base commits a merge brought in are not the item's, whichever side of
+	// the merge they came from, and sharing them does not hold the fork
+	// after the item is rebased onto that base (bts #214).
 	if fork != "" && gitCmd(root, "merge-base", "--is-ancestor", fork, old).Run() == nil {
-		own, err := gitRun(root, "rev-list", "--first-parent", "--no-merges", old, "^"+fork)
+		ownArgs := []string{"rev-list", "--first-parent", "--no-merges", old, "^" + fork}
+		if baseRef != "" && gitCmd(root, "rev-parse", "--verify", "-q", baseRef+"^{commit}").Run() == nil {
+			ownArgs = append(ownArgs, "^"+baseRef)
+		}
+		own, err := gitRun(root, ownArgs...)
 		if err != nil {
 			return nil, "", err
 		}
