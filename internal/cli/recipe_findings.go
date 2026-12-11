@@ -341,6 +341,12 @@ first gate not met and what it asks for.`,
 		// re-verified before anything else can be decided (rule 3).
 		dirty, derr := state.DirtyVerifiedDocs(root, recipeID)
 		if derr == nil {
+			// A verified document that is gone is put back, not verified
+			// (issue #199): a judgement round reads the way back.
+			if missing := state.MissingVerifiedDocs(root, recipeID, dirty); len(missing) > 0 {
+				return precheckUndecided(state.DescribeDirty(root, recipeID, missing) + " (rule 3)." +
+					engine.RestoreMissingDocs(root, recipeID, missing))
+			}
 			for _, d := range dirty {
 				if d == docBase {
 					emitDecision("VERIFY", "verify", verdict.Latest.String(),

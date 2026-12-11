@@ -238,7 +238,19 @@ func checkDirtyVerifiedDocs(root, recipeID string) []doctorIssue {
 	if err != nil || len(dirty) == 0 {
 		return nil
 	}
-	fix := "run /bts-verify on the modified doc(s), then `bts recipe log " + recipeID + " --from-verification ... --doc <path>`"
+	// The way back for a doc that is gone (issue #199), and a round for one
+	// that changed: only what docs need.
+	fix := func(docs []string) string {
+		verify := "run /bts-verify on the modified doc(s), then `bts recipe log " + recipeID + " --from-verification ... --doc <path>`"
+		restore := strings.TrimSpace(engine.RestoreMissingDocs(root, recipeID, docs))
+		switch {
+		case restore == "":
+			return verify
+		case len(state.MissingVerifiedDocs(root, recipeID, docs)) == len(docs):
+			return restore
+		}
+		return restore + " For a changed doc, " + verify + "."
+	}
 	held, open := state.HeldUnverified(root, recipeID, dirty)
 	var issues []doctorIssue
 	if len(open) > 0 {
@@ -246,7 +258,7 @@ func checkDirtyVerifiedDocs(root, recipeID string) []doctorIssue {
 			level:   "warning",
 			section: "verification",
 			message: fmt.Sprintf("%s (rule 3)", state.DescribeDirty(root, recipeID, open)),
-			fix:     fix,
+			fix:     fix(open),
 		})
 	}
 	// Left unverified on purpose (bts recipe leave-unverified): still
@@ -257,7 +269,7 @@ func checkDirtyVerifiedDocs(root, recipeID string) []doctorIssue {
 			level:   "warning",
 			section: "verification",
 			message: fmt.Sprintf("%s (rule 3), left unverified on purpose: %s", state.DescribeDirty(root, recipeID, []string{l.Doc}), l.Reason),
-			fix:     fix,
+			fix:     fix([]string{l.Doc}),
 		})
 	}
 	return issues

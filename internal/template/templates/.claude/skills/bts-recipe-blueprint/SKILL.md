@@ -657,6 +657,8 @@ or a stopped loop's order has reached this step:
    - draft.md's own last verify entry: critical=0, major=0, no resolvable minors
    - that entry is a full pass, not a scoped delta pass
    - that entry is not `status: failed` (convergence budget exhausted)
+   - draft.md is there and unchanged since that entry, and final.md is
+     that text, differing only under `## Known Uncertainties`
    - All sync checks passed
 5. Tell the user (plaintext, after the marker):
    > **Blueprint complete** — `{id}` spec finalized.

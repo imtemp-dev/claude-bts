@@ -243,31 +243,29 @@ func TestOverrideLiveness_FalsifierGrantFollowsTheDocumentTheGateReads(t *testin
 	}
 }
 
-// A falsifier_assigned grant on draft.md that DONE passed under stays on
-// the record when Finalization copies draft.md to final.md: the gate now
-// reads final.md, but the marker is behind the recipe, so the grant is
+// A falsifier_assigned grant that DONE passed under stays on the record
+// when final.md changes after DONE: the grant no longer matches the text
+// the gate reads, but the marker is behind the recipe, so the grant is
 // history, not a stale grant.  This pins a note of the plan (D3) on the
-// record #174 added; it passes on the code before this change too.
-func TestOverrideLiveness_AFalsifierGrantDonePassedUnderSurvivesTheFinalizeCopy(t *testing.T) {
-	root, id := setupStopRoot(t)
-	dir := state.RecipeDir(root, id)
-	spec := "# draft\n\n## Invariants\n\n| INV-001 | a stored cover is https | `src/cover.ts` |\n"
-	h := writeAndHash(t, filepath.Join(dir, "draft.md"), spec)
-	round := func(i int) state.VerifyLogEntry {
-		return state.VerifyLogEntry{
-			Iteration: i, Doc: "draft.md", FullPass: true, Dimensions: []string{"audit", "simulate", "verify"},
-			DocHash: h, VerificationHash: "sha256:v" + string(rune('0'+i)), Status: "converged",
-		}
+// record #174 added.  The change was once the Finalize copy after DONE,
+// with the grant on draft.md; since #194 DONE needs final.md copied first,
+// so the grant is on final.md, and the change is a later edit of it, such
+// as /bts-sync after implementation.
+func TestOverrideLiveness_AFalsifierGrantDonePassedUnderSurvivesALaterFinalEdit(t *testing.T) {
+	root, id := falsifierGateFixture(t)
+	final := filepath.Join(state.RecipeDir(root, id), "final.md")
+	h, ok, err := state.FileContentHash(final)
+	if err != nil || !ok {
+		t.Fatalf("hash final.md: %v %v", ok, err)
 	}
-	writeVerifyLog(t, root, id, []state.VerifyLogEntry{round(1), round(2)})
-	livenessGrant(t, root, id, "falsifier_assigned", "draft.md", h)
+	livenessGrant(t, root, id, "falsifier_assigned", "final.md", h)
 	if gate := doneBlockedBy(t, root); gate != "" {
-		t.Fatalf("DONE must pass under the grant on draft.md, blocked by %q", gate)
+		t.Fatalf("DONE must pass under the grant on final.md, blocked by %q", gate)
 	}
 	if r, _ := state.LoadRecipeState(root, id); r.Phase != "finalize" {
 		t.Fatalf("DONE must move the recipe to finalize, got %q", r.Phase)
 	}
-	writeAndHash(t, filepath.Join(dir, "final.md"), spec)
+	writeAndHash(t, final, "## Invariants\n\n| INV-001 | a stored cover is https, synced | `src/cover.ts` |\n")
 	v := livenessView(t, root, id)
 	if len(v.Stale) != 0 || len(v.InForce) != 0 {
 		t.Errorf("the grant DONE passed under is history, neither stale nor in force: %+v", v)

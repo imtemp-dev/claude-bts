@@ -284,10 +284,16 @@ func TestOverrideAwareReaders_AStepSkippedWithNoOverrideIsReported(t *testing.T)
 	}
 }
 
-// passDoneUnderGrants ends turns with DONE, granting each gate the block
+// passDoneUnderGrants copies draft.md to final.md, as the Finalize step
+// does first, then ends turns with DONE, granting each gate the block
 // names as the block says, until DONE passes.
 func passDoneUnderGrants(t *testing.T, root, id string) {
 	t.Helper()
+	draft, err := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeDoc(t, root, id, "final.md", string(draft))
 	for i := 0; i < 8; i++ {
 		reason := specDoneBlock(t, root)
 		if reason == "" {

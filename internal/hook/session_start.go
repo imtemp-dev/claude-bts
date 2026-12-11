@@ -308,9 +308,14 @@ func dirtyDocWarning(root string, recipe *state.RecipeState) string {
 	if err != nil || len(dirty) == 0 {
 		return ""
 	}
+	restore := engine.RestoreMissingDocs(root, recipe.ID, dirty)
+	if len(state.MissingVerifiedDocs(root, recipe.ID, dirty)) == len(dirty) {
+		// Only missing: put back, nothing to verify (issue #199).
+		return fmt.Sprintf("\n⚠ %s (rule 3).%s", state.DescribeDirty(root, recipe.ID, dirty), restore)
+	}
 	return fmt.Sprintf(
-		"\n⚠ %s — run /bts-verify before continuing (rule 3).",
-		state.DescribeDirty(root, recipe.ID, dirty))
+		"\n⚠ %s — run /bts-verify before continuing (rule 3).%s",
+		state.DescribeDirty(root, recipe.ID, dirty), restore)
 }
 
 // buildHint chooses the most actionable next-step description.

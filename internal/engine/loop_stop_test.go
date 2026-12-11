@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -379,6 +380,83 @@ func TestLoopStop_FalsifierAndOtherBlockersAreListed(t *testing.T) {
 		if !strings.Contains(remedy, want) {
 			t.Errorf("want %q before the marker:\n%s", want, remedy)
 		}
+	}
+}
+
+// Issue #199 review S4: another verified document that is gone is put
+// back or written again, not verified as it is.
+func TestLoopStop_AnotherDocumentThatIsGoneIsPutBack(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	wf := filepath.Join(state.RecipeDir(root, id), "wireframe.md")
+	hw := writeHashed(t, wf, "# Wireframe\n")
+	if err := state.SaveVerifySnapshot(root, id, wf); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{Iteration: 1, Doc: "wireframe.md", FullPass: true,
+		DocHash: hw, Status: "converged"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(wf); err != nil {
+		t.Fatal(err)
+	}
+	s := readStop(t, root, id)
+	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "wireframe.md"))
+	want := "wireframe.md is missing: put back the text its last full pass read with `cp " + filepath.ToSlash(snap) +
+		" .bts/specs/recipes/" + id + "/wireframe.md`, run from the project root, or write it again and run a full verify round on it"
+	if remedy := s.Remedy(); !strings.Contains(remedy, want) || strings.Contains(remedy, "run a full verify round on wireframe.md") {
+		t.Errorf("want %q before the marker, and no round on the file as it is:\n%s", want, remedy)
+	}
+	if left := strings.Join(s.left(), ", "); !strings.Contains(left, "wireframe.md put back") {
+		t.Errorf("what is left names wireframe.md put back: %s", left)
+	}
+}
+
+// Issue #199 review S4: with the round's document gone and the text the
+// round read not restorable, the summary says to write it again, not to
+// run a round on a current text there is not.
+func TestLoopStop_TheRoundsDocumentGoneIsWrittenAgain(t *testing.T) {
+	root, id := deltaCappedFixture(t)
+	if err := os.Remove(filepath.Join(state.RecipeDir(root, id), "draft.md")); err != nil {
+		t.Fatal(err)
+	}
+	if sum := readStop(t, root, id).Summary(); !strings.Contains(sum, "write draft.md again and run one more full verify round on it") ||
+		strings.Contains(sum, "current text") {
+		t.Errorf("the summary must say to write draft.md again: %s", sum)
+	}
+}
+
+// The refusal for a round whose document is gone names its way back:
+// the snapshot's copy when it holds the round's text, else putting the
+// text back by other means, or a new document and a full round.
+func TestOverridePinFor_AMissingDocumentsWayBack(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	draft := filepath.Join(state.RecipeDir(root, id), "draft.md")
+	if err := os.Remove(draft); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := state.ReadVerifyLog(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remedy := func() string {
+		t.Helper()
+		_, err := OverridePinFor(root, id, "verification_not_passed", RoundSubject(root, id, &entries[len(entries)-1]))
+		var refusal *PinRefusal
+		if !errors.As(err, &refusal) {
+			t.Fatalf("a round whose document is gone takes no grant, got %v", err)
+		}
+		return refusal.Remedy
+	}
+	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "draft.md"))
+	if got, want := remedy(), "Put back the text the round read with `cp "+filepath.ToSlash(snap)+" .bts/specs/recipes/"+id+
+		"/draft.md`, run from the project root, or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
+		t.Errorf("with the snapshot:\n got  %q\n want %q", got, want)
+	}
+	if err := os.Remove(state.VerifySnapshotPath(root, id, "draft.md")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := remedy(), "Put back the text the round read, or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
+		t.Errorf("without it:\n got  %q\n want %q", got, want)
 	}
 }
 

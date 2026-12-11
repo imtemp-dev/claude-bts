@@ -107,6 +107,12 @@ type LoopStop struct {
 	// restorable: with Refusal, putting back the text the round read is a
 	// way out (RoundTextRestorable).
 	restorable bool
+	// missing: with Refusal, the round's document is gone, so there is
+	// no current text to run a round on (issue #199).
+	missing bool
+	// otherMissing: the documents of OtherDirty that are gone, which are
+	// put back or written again, not verified as they are.
+	otherMissing map[string]bool
 	// noRevision: with Refusal, the round recorded no revision an
 	// override could be pinned to, and recording it again is refused as
 	// the same content, so the way out is one more full round with --doc.
@@ -186,6 +192,7 @@ func LoopStopAt(root string, r *state.RecipeState, e state.VerifyLogEntry) LoopS
 			s.Refusal = refusal
 			s.noRevision = subject.Rev == ""
 			s.restorable = subject.Changed && RoundTextRestorable(root, r.ID, subject)
+			s.missing = subject.Missing
 		}
 	}
 
@@ -241,6 +248,12 @@ func LoopStopAt(root string, r *state.RecipeState, e state.VerifyLogEntry) LoopS
 				s.fullRound = true
 			} else if d != "draft.md" {
 				s.OtherDirty = append(s.OtherDirty, d)
+				if len(state.MissingVerifiedDocs(root, r.ID, []string{d})) > 0 {
+					if s.otherMissing == nil {
+						s.otherMissing = map[string]bool{}
+					}
+					s.otherMissing[d] = true
+				}
 				if cmd, own := otherRestoreCommand(root, r.ID, entries, d); own {
 					if s.otherRestore == nil {
 						s.otherRestore = map[string]string{}
@@ -257,7 +270,8 @@ func LoopStopAt(root string, r *state.RecipeState, e state.VerifyLogEntry) LoopS
 // revision rule 3 counts) from the local snapshot, "" when the snapshot
 // does not hold that text.  own is false when doc's own text is that
 // revision: it is stale because a document its round read changed, and
-// only a full round clears it.
+// only a full round clears it.  A doc that is gone is not that revision
+// (issue #199).
 func otherRestoreCommand(root, recipeID string, entries []state.VerifyLogEntry, doc string) (cmd string, own bool) {
 	want := state.VerifiedRevision(root, recipeID, entries, doc)
 	if want == "" {
@@ -267,7 +281,7 @@ func otherRestoreCommand(root, recipeID string, entries []state.VerifyLogEntry, 
 	if p := state.LastFullPassPaths(entries)[doc]; p != "" {
 		path = filepath.Join(root, p)
 	}
-	if h, ok, err := state.FileContentHash(path); err != nil || !ok || h == want {
+	if h, ok, err := state.VerifiedDocHash(path); err != nil || (ok && h == want) {
 		return "", false
 	}
 	rel, err := filepath.Rel(root, path)
@@ -327,18 +341,48 @@ func finalState(root, recipeID string, subject GateSubject) FinalState {
 	return FinalFromDraft
 }
 
-var level2Heading = regexp.MustCompile(`^##\s`)
+var (
+	// The section's heading, as CheckKnownUncertainties reads it: any
+	// case, a trailing colon, space between the words, up to three
+	// leading spaces.
+	kuHeading = regexp.MustCompile(`(?i)^ {0,3}##[ \t]+Known[ \t]+Uncertainties[ \t]*:?[ \t]*#*[ \t]*$`)
+	// An ATX heading and its level.
+	atxHeading = regexp.MustCompile(`^ {0,3}(#{1,6})(?:[ \t]|$)`)
+	// A setext heading's underline: level 1 with =, level 2 with -.
+	setextUnderline = regexp.MustCompile(`^ {0,3}(?:=+|-+)[ \t]*$`)
+	// A code fence opens or closes: a heading inside one is code.
+	fenceLine = regexp.MustCompile("^ {0,3}(```|~~~)")
+)
 
 // withoutKnownUncertainties is a document with its '## Known
 // Uncertainties' section left out, line endings normalised and
-// surrounding space trimmed.
+// surrounding space trimmed.  The section ends at the next heading of
+// level 1 or 2, ATX or setext, outside a code fence: a new top-level
+// section written under it, as `# Replacement spec` or an underlined
+// title, is outside it, since /bts-implement reads final.md whole and
+// final_is_verified_draft must see it (issue #194).
 func withoutKnownUncertainties(doc string) string {
 	lines := strings.Split(strings.ReplaceAll(doc, "\r\n", "\n"), "\n")
 	var out []string
-	skipping := false
-	for _, l := range lines {
-		if level2Heading.MatchString(l) {
-			skipping = strings.EqualFold(strings.TrimSpace(strings.TrimPrefix(l, "##")), "Known Uncertainties")
+	skipping, fence := false, ""
+	for i, l := range lines {
+		if m := fenceLine.FindStringSubmatch(l); m != nil {
+			if fence == "" {
+				fence = m[1]
+			} else if m[1] == fence {
+				fence = ""
+			}
+		} else if fence == "" {
+			switch {
+			case kuHeading.MatchString(l):
+				skipping = true
+			case atxHeading.MatchString(l):
+				if len(atxHeading.FindStringSubmatch(l)[1]) <= 2 {
+					skipping = false
+				}
+			case strings.TrimSpace(l) != "" && i+1 < len(lines) && setextUnderline.MatchString(lines[i+1]):
+				skipping = false
+			}
 		}
 		if !skipping {
 			out = append(out, strings.TrimRight(l, " \t"))
@@ -550,6 +594,15 @@ func (s LoopStop) steps(indent, reason string) string {
 		before = append(before, fmt.Sprintf("resolve the open decision %s: `bts recipe decision resolve %s %s --answer \"...\"`", k, s.RecipeID, k))
 	}
 	for _, d := range s.OtherDirty {
+		if s.otherMissing[d] {
+			// Gone: nothing to verify as it is (issue #199).
+			way := fmt.Sprintf("%s is missing: put back the text its last full pass read", d)
+			if cmd := s.otherRestore[d]; cmd != "" {
+				way += fmt.Sprintf(" with `%s`, run from the project root", cmd)
+			}
+			before = append(before, way+", or write it again and run a full verify round on it (rule 3 takes no override)")
+			continue
+		}
 		// Rule 3 takes no override, and only a full pass moves the text
 		// it counts as verified, so a delta round does not clear it.
 		way := fmt.Sprintf("run a full verify round on %s (rule 3 takes no override, and a delta round does not clear it)", d)
@@ -635,6 +688,8 @@ func (s LoopStop) Summary() string {
 		switch {
 		case s.restorable:
 			way = "restore its text or run one more full verify round"
+		case s.missing:
+			way = "write " + s.docName() + " again and run one more full verify round on it"
 		case s.noRevision:
 			way = "run one more full verify round recorded with --doc"
 		}
@@ -674,6 +729,10 @@ func (s LoopStop) left() []string {
 		out = append(out, "resolve decision "+k)
 	}
 	for _, d := range s.OtherDirty {
+		if s.otherMissing[d] {
+			out = append(out, d+" put back")
+			continue
+		}
 		out = append(out, "a full verify round on "+d)
 	}
 	if s.SyncCheckOwed {

@@ -101,6 +101,17 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 		switch {
 		case GatePinsCode(gate):
 			remedy = "An override that is not pinned would keep applying after the code changes."
+		case s.Missing:
+			// Nothing to edit or to verify as it is: put the round's text
+			// back, or write the document again (issue #199).
+			remedy = "Write " + s.Doc + " again, run a full verify round on it, then grant on its findings."
+			if RoundTextRestorable(root, recipeID, s) {
+				remedy = "Put back the text the round read, or write " + s.Doc + " again, run a full verify round on it and grant on its findings."
+				if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
+					remedy = "Put back the text the round read with `" + cmd + "`, run from the project root, " +
+						"or write " + s.Doc + " again, run a full verify round on it and grant on its findings."
+				}
+			}
 		case s.Changed:
 			// Restoring is offered only where it clears rule 3 too; after a
 			// delta round on edited text it lands on the rule-3 refusal.

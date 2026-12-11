@@ -130,7 +130,7 @@ func TestDirtyVerifiedDocs_MultipleDocsSortedAndPartial(t *testing.T) {
 	}
 }
 
-func TestDirtyVerifiedDocs_MissingCurrentDocSkipped(t *testing.T) {
+func TestDirtyVerifiedDocs_AGoneDocKnownOnlyFromASnapshotIsSkipped(t *testing.T) {
 	root := t.TempDir()
 	recipeDir := filepath.Join(root, ".bts", "specs", "recipes", "r-001")
 	if err := os.MkdirAll(recipeDir, 0755); err != nil {
@@ -148,7 +148,7 @@ func TestDirtyVerifiedDocs_MissingCurrentDocSkipped(t *testing.T) {
 	}
 	dirty, err := DirtyVerifiedDocs(root, "r-001")
 	if err != nil || len(dirty) != 0 {
-		t.Fatalf("deleted doc must be skipped (other gates own it): dirty=%v err=%v", dirty, err)
+		t.Fatalf("a deleted doc with a snapshot and no recorded revision is a legacy one rule 3 does not hold (a recorded one is, issue #199): dirty=%v err=%v", dirty, err)
 	}
 }
 

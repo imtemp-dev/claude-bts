@@ -168,6 +168,51 @@ func TestCheckDirtyVerifiedDocsDoctor(t *testing.T) {
 	}
 }
 
+// Issue #199: a verified document that is gone is a rule-3 warning that
+// names it missing, with the way back as the fix.
+func TestCheckDirtyVerifiedDocs_ADeletedDocumentIsNamedMissing(t *testing.T) {
+	root := t.TempDir()
+	id := "r-103-gone"
+	writeProjectFile(t, root, ".bts/specs/recipes/"+id+"/draft.md", "# Draft\n")
+	h, _, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{
+		Iteration: 1, Doc: "draft.md", DocHash: h, FullPass: true, Status: "converged",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if issues := checkDirtyVerifiedDocs(root, id); len(issues) != 0 {
+		t.Fatalf("draft.md is there: %v", issues)
+	}
+	if err := os.Remove(filepath.Join(state.RecipeDir(root, id), "draft.md")); err != nil {
+		t.Fatal(err)
+	}
+	issues := checkDirtyVerifiedDocs(root, id)
+	restore := "Put draft.md back as its rounds verified it (from git if it is tracked, from the project root: " +
+		"`git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md`, which rule 3 then compares with the verified text), " +
+		"or write it again and run a full verify round on it."
+	if len(issues) != 1 || !strings.Contains(issues[0].message, "draft.md is missing") || issues[0].fix != restore {
+		t.Fatalf("doctor must name draft.md missing with the way back, and only that, as the fix, got %+v", issues)
+	}
+
+	// An edited document beside it: the fix names the round as well.
+	writeProjectFile(t, root, ".bts/specs/recipes/"+id+"/wireframe.md", "# Wireframe\n")
+	hw, _, _ := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "wireframe.md"))
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{
+		Iteration: 2, Doc: "wireframe.md", DocHash: hw, FullPass: true, Status: "converged",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	writeProjectFile(t, root, ".bts/specs/recipes/"+id+"/wireframe.md", "# Wireframe, edited\n")
+	issues = checkDirtyVerifiedDocs(root, id)
+	want := restore + " For a changed doc, run /bts-verify on the modified doc(s), then `bts recipe log " + id + " --from-verification ... --doc <path>`."
+	if len(issues) != 1 || issues[0].fix != want {
+		t.Fatalf("with wireframe.md edited too, want the fix\n %q\ngot %+v", want, issues)
+	}
+}
+
 // A recipe verified before content hashes existed, then opened in a
 // worktree or fresh clone, has no way to enforce rule 3 — and a gate
 // that cannot fire looks exactly like a gate that passed. doctor is
