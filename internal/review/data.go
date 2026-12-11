@@ -334,7 +334,7 @@ func PendingRounds(sub Subject) ([]PendingRound, error) {
 			continue
 		}
 		submitted := str(d, "submitted")
-		if rec, err := LoadRound(sub, n); err == nil && rec.Submitted == submitted {
+		if rec, err := LoadRound(sub, n); err == nil && sameSend(submitted, rec.Submitted) {
 			continue
 		}
 		kind := str(d, "kind")
