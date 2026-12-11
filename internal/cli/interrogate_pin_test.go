@@ -176,3 +176,133 @@ func TestInterrogatePin_RevertTakesAFilePath(t *testing.T) {
 		t.Fatalf("a refused pin must change nothing: %+v", r.Findings[0])
 	}
 }
+
+// bts #109 (swingwork f-002 i5): a fixed finding's repro drove a screen
+// mode a later refactor removed, so the recheck could not run it, and pin
+// refused it as not reproduced.  A fixed finding can be pinned too: the
+// regression test, shown to fail with the fix reverted, replaces the repro
+// in later rechecks.
+func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "zero.sh"), []byte(reproScript), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/zero.sh", "repro_files": []string{"repro/zero.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	if r, _ := executeInterrogateRecheck(root, id, 30, io.Discard); r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("F-001 is fixed: %s", r.Findings[0].Status)
+	}
+
+	pin := func() (*state.InterrogateFinding, error) {
+		return executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	}
+	setCommand := func(c, expect string) {
+		t.Helper()
+		if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+			r.Findings[0].Command, r.Findings[0].Expect = c, expect
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Its repro still runs and passes: no pin is needed.
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "needs no pin") {
+		t.Fatalf("a fixed finding whose recheck still passes is not pinned: %v", err)
+	}
+	// Its repro fails at its assertion: the fix regressed, and a pin must
+	// not hide it.
+	setCommand(`echo 'FAILED test_zero_is_refused'; exit 1`, "test_zero_is_refused")
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "the fix regressed") {
+		t.Fatalf("a fixed finding whose repro fails at its assertion is not pinned: %v", err)
+	}
+	// It fails and names no expect text: bts cannot tell, and says how on.
+	setCommand(`echo 'FAILED test_zero_is_refused'; exit 1`, "")
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "cannot tell a regression from a target that is gone") {
+		t.Fatalf("with no expect text the pin is refused with the way on: %v", err)
+	}
+
+	// The repro ran no test (its test was removed), exiting 0: a stop, so
+	// it can be pinned; checked here before the pin, then reset.
+	setCommand(`printf 'ok  \texample.com/relay\t0.01s [no tests to run]\n'`, "")
+	if err := checkCannotRecheck(root, id, mustFinding(t, root, id), pinOptions{TimeoutSec: 30}, io.Discard); err != nil {
+		t.Fatalf("a repro that ran no test can no longer run: %v", err)
+	}
+
+	// The repro's runner is gone (exit 127 in every shell): the regression
+	// test replaces it.
+	setCommand("missing-repro-runner repro/gone.sh", "")
+	f, err := pin()
+	if err != nil {
+		t.Fatalf("a fixed finding whose repro can no longer run can be pinned: %v", err)
+	}
+	if f.Status != state.InterrogateFixed || f.Pin == nil || f.Pin.Command != pinTest {
+		t.Fatalf("the finding stays fixed, pinned by the regression test: %+v", f)
+	}
+	if r, err := executeInterrogateRecheck(root, id, 30, io.Discard); err != nil || r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("the recheck runs the pinned test: %+v %v", r.Findings[0], err)
+	}
+
+	// A dropped or waived finding is still refused.
+	err = state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Status, r.Findings[0].Pin = state.InterrogateDropped, nil
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard); err == nil || !strings.Contains(err.Error(), "only a reproduced or fixed finding") {
+		t.Errorf("a dropped finding cannot be pinned: %v", err)
+	}
+}
+
+// mustFinding is the first finding of the recipe's interrogate run.
+func mustFinding(t *testing.T, root, id string) *state.InterrogateFinding {
+	t.Helper()
+	r, err := state.LoadInterrogateRun(root, id)
+	if err != nil || r == nil || len(r.Findings) == 0 {
+		t.Fatalf("no finding: %v", err)
+	}
+	return r.Findings[0]
+}
+
+// A fixed finding whose repro misses a dependency in a fresh copy, where
+// the recipe's own tests fail too: the copy lacks setup, so the stop says
+// nothing about the target, and the pin is refused with the way on.
+func TestInterrogatePin_AFixedFindingInACopyWithoutSetupIsNotPinned(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "zero.sh"), []byte(reproScript), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/zero.sh", "repro_files": []string{"repro/zero.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	if r, _ := executeInterrogateRecheck(root, id, 30, io.Discard); r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("F-001 is fixed: %s", r.Findings[0].Status)
+	}
+	// Both the repro and the recipe's tests need a tool no copy has.
+	if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Command = "./env/bin/depcli repro"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveTestResults(root, id, &state.TestResults{RecipeID: id, Status: "pass", Command: "./env/bin/depcli", RecordedBy: "bts"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "give the copies a setup") {
+		t.Fatalf("a stop the copy's missing setup explains is not a pin: %v", err)
+	}
+}

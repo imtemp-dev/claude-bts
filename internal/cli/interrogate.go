@@ -200,7 +200,7 @@ var interrogateWaiveCmd = &cobra.Command{
 
 var interrogatePinCmd = &cobra.Command{
 	Use:          "pin <recipe-id>",
-	Short:        "Close a reproduced finding whose fix refuses it another way: a regression test passes now and fails with the fix reverted",
+	Short:        "Close a finding by a regression test that passes now and fails with the fix reverted: one whose fix refuses it another way, or a fixed one whose repro can no longer run",
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -232,7 +232,8 @@ type pinOptions struct {
 
 // executeInterrogatePin closes a reproduced finding whose fix refuses the
 // input another way than the adversary's command asserts, so that command
-// keeps failing (trial problem #83).  The regression test must pass on the
+// keeps failing (trial problem #83), or re-points a fixed finding whose
+// command can no longer run (bts #109, checkCannotRecheck).  The regression test must pass on the
 // current code and, in a copy with the revert patch applied, fail and print
 // its own id: that is what shows it pins this fix, not merely passes.  The
 // patch changes code files only, never a test.  A refused pin writes
@@ -258,8 +259,17 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if f == nil {
 		return nil, fmt.Errorf("no finding %s in %s's interrogate run", o.Finding, recipeID)
 	}
-	if f.Status != state.InterrogateReproduced {
-		return nil, fmt.Errorf("%s is %s; only a reproduced finding can be pinned", f.ID, f.Status)
+	// A fixed finding can be pinned too: its repro may no longer run (a
+	// refactor removed what it drove), and the regression test then
+	// replaces it in later rechecks (bts #109).
+	if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
+		return nil, fmt.Errorf("%s is %s; only a reproduced or fixed finding can be pinned", f.ID, f.Status)
+	}
+	status := f.Status
+	if status == state.InterrogateFixed {
+		if err := checkCannotRecheck(root, recipeID, f, o, sink); err != nil {
+			return nil, err
+		}
 	}
 	patch, err := os.ReadFile(o.RevertFile)
 	if err != nil {
@@ -323,7 +333,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 				f = cand
 			}
 		}
-		if f == nil || f.Status != state.InterrogateReproduced {
+		if f == nil || f.Status != status {
 			return fmt.Errorf("%s changed while its pin ran; nothing was recorded", findingID)
 		}
 		f.Status, f.Recheck = state.InterrogateFixed, cr
@@ -1181,4 +1191,58 @@ func printInterrogateFindings(run *state.InterrogateRun) {
 // to an end (bts #229).
 func neverRan(f *state.InterrogateFinding) bool {
 	return f.Status == state.InterrogateReproduced && f.Pin == nil && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut
+}
+
+// checkCannotRecheck refuses to pin a fixed finding whose recheck still
+// works: its command (or its pinned test) runs to an end, so a pin would
+// only hide what a recheck says.  Passing, it needs no pin; failing at its
+// assertion, the fix regressed and a recheck must reopen it.  Only a run
+// that stops before its assertion (a refactor removed what it drove) can
+// be replaced by a regression test (bts #109).
+func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pinOptions, sink io.Writer) error {
+	var cr *state.CommandRun
+	var out []byte
+	var err error
+	expect := f.Expect
+	if f.Pin != nil {
+		fmt.Fprintf(sink, "[bts] %s is fixed: its pinned test must no longer run to be pinned again: %s\n", f.ID, f.Pin.Command)
+		cr, out, err = runRecordedOutput(root, recipeID, f.Pin.Command, o.TimeoutSec, "interrogate-pin-"+f.ID+".log", io.Discard)
+		expect = f.Pin.Expect
+	} else {
+		fmt.Fprintf(sink, "[bts] %s is fixed: its command must no longer run to be pinned: %s\n", f.ID, f.Command)
+		cr, out, err = rerunFinding(root, recipeID, f, copySetup(root, recipeID, o.Setup), o.TimeoutSec, sink)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.ID, err)
+	}
+	// The order is the recheck's: a run that ran no test, whatever its
+	// exit, is a stop, and only then does a pass count.
+	stopped := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect) != ""
+	switch {
+	case cr.TimedOut:
+		return fmt.Errorf("%s: its recheck %s after %ds, so it shows nothing; pin it again with a larger --timeout", f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	case stopped && f.Pin == nil && engine.MissingDependency(out, cr.ExitCode) != "":
+		// What it misses may be the copy's (no setup) rather than the
+		// target the code removed; the recheck's control run tells them
+		// apart, and so does this.
+		setup := copySetup(root, recipeID, o.Setup)
+		// With no recorded test command there is nothing to compare
+		// with, and the pin's own revert proof still has to hold.
+		if control := controlCopyRun(root, recipeID, setup, o.TimeoutSec); control.ok && !control.passed {
+			return fmt.Errorf("%s: its command misses a dependency in a fresh copy (%s). %s So the copy may lack setup rather than the code its target: "+
+				"give the copies a setup (`--setup`, or implement.setup_cmd) and pin again", f.ID, engine.MissingDependency(out, cr.ExitCode), control.detail)
+		}
+		return nil
+	case stopped:
+		return nil
+	case cr.Passed():
+		return fmt.Errorf("%s is fixed and its recheck still passes, so it needs no pin; run `bts interrogate verify %s --recheck` to refresh it", f.ID, recipeID)
+	case strings.TrimSpace(expect) == "":
+		// With no expect text bts cannot tell a regression from a command
+		// whose target is gone.
+		return fmt.Errorf("%s: its recheck fails (exit %d) and the finding names no expect text, so bts cannot tell a regression from a target that is gone. "+
+			"Run `bts interrogate verify %s --recheck`: it reopens the finding, which you then fix, or pin with this regression test if the fix stands",
+			f.ID, cr.ExitCode, recipeID)
+	}
+	return fmt.Errorf("%s: its recheck fails at its assertion (exit %d), so the fix regressed; run `bts interrogate verify %s --recheck` to reopen it, and fix it", f.ID, cr.ExitCode, recipeID)
 }

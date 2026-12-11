@@ -36,6 +36,10 @@ files you list, and keeps the finding only if it fails there too.
   file on the command with the config overridden.  Run the exact command
   and see it fail at your assertion before you report it: a run that found
   no test proves nothing, and bts drops it.
+- Fail only on the defect.  A script that checks its setup first checks
+  the setup itself (the server answers, the fixture exists), never a
+  result the fix may change: a repro that reads "0 uploads accepted" as a
+  setup error keeps failing once a correct fix refuses every bad upload.
 - Never edit the code under test to make a bug appear. A repro may add
   files; it may not change the code files in the scope.
 - Leave out what you did not run: style, naming, structure, and risks that
