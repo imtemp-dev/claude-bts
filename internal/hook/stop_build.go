@@ -27,10 +27,25 @@ import (
 //     #132): the mechanical `bts verify` of final.md as it is now finds no
 //     critical or major.
 //
-// None is overridable. Each remedy is to run something again, which is
-// cheap; an override could only mean "trust the prose instead".
+// Only build_review_clean takes an override, and only at what the review
+// found and the text it read (buildReviewFindings): the owner's exit for a
+// review the round cap stopped with findings open (issue #209), pinned to
+// the text final.md's last round read.  The rest are not overridable: each
+// remedy is to run something again, which is cheap, and an override could
+// only mean "trust the prose instead".
 func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState) (*HookOutput, error) {
 	gate, reason, introduced, carried := buildSpecGate(root, recipe)
+	if gate == "build_review_clean" && buildReviewFindings(root, recipe.ID) != nil {
+		out, blocked := h.reviewGateBlock(root, recipe, reason)
+		if blocked {
+			return out, nil
+		}
+		// Excused: the rest of the review gate still holds.
+		if out := buildReviewRest(root, recipe.ID); out != nil {
+			return out, nil
+		}
+		gate = ""
+	}
 	if gate != "" {
 		return blockOutput(reason), nil
 	}
@@ -47,8 +62,8 @@ func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState
 		Phase:         "finalize",
 		PreviousPhase: prevPhase,
 	})
-	// None of a build recipe's DONE gates takes an override, so the
-	// record says none applied.
+	// The record names the build_review_clean override it passed under,
+	// or says none applied.
 	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerBuildDone))
 	fmt.Fprintf(errW(), "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", introduced, carried, recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
@@ -266,37 +281,65 @@ func buildUnmutatedInvariants(root string, recipe *state.RecipeState) int {
 // now absorbs a fix; a delta that finds a critical or major does not, and
 // sends final.md back to a full pass (state.DeltaChain).
 func buildReviewClean(root, recipeID string) *HookOutput {
+	out, _ := buildReviewCheck(root, recipeID, false)
+	return out
+}
+
+// buildReviewFindings is build_review_clean's block when it is about what
+// the review found or the text it read (findings left open, or final.md
+// not the text a clean review covers), the part an override of the gate
+// excuses (issue #209); nil when the gate holds or blocks on the record.
+func buildReviewFindings(root, recipeID string) *HookOutput {
+	if out, findings := buildReviewCheck(root, recipeID, false); findings {
+		return out
+	}
+	return nil
+}
+
+// buildReviewRest is build_review_clean with its findings excused by an
+// override: what still holds is the record (a review, a full one, a
+// revision the last delta read) and the documents the review read beside
+// final.md, which the grant on final.md's text does not cover.
+func buildReviewRest(root, recipeID string) *HookOutput {
+	out, _ := buildReviewCheck(root, recipeID, true)
+	return out
+}
+
+// buildReviewCheck runs build_review_clean in order and returns its first
+// block, and whether that block is about the findings or final.md's text.
+// excused skips those checks.
+func buildReviewCheck(root, recipeID string, excused bool) (out *HookOutput, findings bool) {
 	e, err := state.LastVerifyEntryForDoc(root, recipeID, "final.md")
 	if err != nil || e == nil || !strings.EqualFold(e.Doc, "final.md") {
 		return blockOutput(fmt.Sprintf(
 			"No review of final.md is recorded. Run /bts-verify on final.md once, and record it with "+
-				"`bts recipe log %s --doc final.md --dimension verify --scope full --from-verification <verification.md>`.", recipeID))
+				"`bts recipe log %s --doc final.md --dimension verify --scope full --from-verification <verification.md>`.", recipeID)), false
 	}
 	entries, err := state.ReadVerifyLog(root, recipeID)
 	if err != nil {
-		return blockOutput(fmt.Sprintf("verify-log.jsonl is unreadable (%v).", err))
+		return blockOutput(fmt.Sprintf("verify-log.jsonl is unreadable (%v).", err)), false
 	}
 	chain := state.LastDeltaChain(state.VerifyEntriesForDoc(entries, "final.md"))
 	if chain.Full == nil {
-		return blockOutput("final.md has only delta reviews. Review it once at full scope: a delta pass counts only after a full one.")
+		return blockOutput("final.md has only delta reviews. Review it once at full scope: a delta pass counts only after a full one."), false
 	}
-	if b := chain.Breach(); b != nil {
+	if b := chain.Breach(); b != nil && !excused {
 		return blockOutput(fmt.Sprintf(
 			"The delta review of final.md (round %d) found %d critical and %d major, so the fix reached past the sections it changed. "+
 				"Fix each where it lives, rerun what the fix touched, and review final.md again at full scope.",
-			b.Iteration, b.Critical, b.Major))
+			b.Iteration, b.Critical, b.Major)), true
 	}
-	if len(chain.Deltas) == 0 && (chain.Full.Critical > 0 || chain.Full.Major > 0) {
+	if len(chain.Deltas) == 0 && (chain.Full.Critical > 0 || chain.Full.Major > 0) && !excused {
 		return blockOutput(fmt.Sprintf(
 			"The review of final.md left %d critical and %d major. Fix each where it lives (the skeleton, a falsifier, or final.md), "+
 				"rerun what the fix touched (`bts check build`, `bts falsifier check --red`), then review the changes with /bts-verify "+
 				"at delta scope and record it with `bts recipe log %s --doc final.md --dimension verify --scope delta --from-verification <verification.md>`.",
-			chain.Full.Critical, chain.Full.Major, recipeID))
+			chain.Full.Critical, chain.Full.Major, recipeID)), true
 	}
 	if n := len(chain.Deltas); n > 0 && chain.Deltas[n-1].DocHash == "" {
 		return blockOutput(fmt.Sprintf(
 			"The delta review of final.md recorded no revision, so nothing shows it read the final.md on disk. "+
-				"Record it again with a --doc path that resolves: `bts recipe log %s --doc final.md --scope delta ...`.", recipeID))
+				"Record it again with a --doc path that resolves: `bts recipe log %s --doc final.md --scope delta ...`.", recipeID)), false
 	}
 	if dirty, derr := state.DirtyVerifiedDocs(root, recipeID); derr == nil {
 		for _, d := range dirty {
@@ -307,14 +350,38 @@ func buildReviewClean(root, recipeID string) *HookOutput {
 				if cited := state.CitedDocsChanged(root, recipeID, "final.md"); len(cited) > 0 {
 					return blockOutput(fmt.Sprintf("final.md's review read %s, which changed after it. "+
 						"Review the change with /bts-verify on final.md at delta scope (`--scope delta`), or revert it.",
-						strings.Join(cited, ", ")))
+						strings.Join(cited, ", "))), false
 				}
-				return blockOutput("final.md changed after its review. Review the changed sections with /bts-verify at delta scope " +
-					"(`--scope delta`), or revert the change.")
+				if !excused {
+					return blockOutput("final.md changed after its review. Review the changed sections with /bts-verify at delta scope " +
+						"(`--scope delta`), or revert the change."), true
+				}
 			}
 		}
 	}
-	return nil
+	return nil, false
+}
+
+// reviewGateBlock is build_review_clean's block on what the review found,
+// with the override that excuses it applied when one is in force on the
+// text final.md's last round read.  At a stop of that review by the round
+// cap, the block is the stop's order, which names the grant (issue #209);
+// otherwise it is the gate's own advice to fix and review again, and names
+// no grant: the exit is the cap's, as the owner decided.
+func (h *stopHandler) reviewGateBlock(root string, recipe *state.RecipeState, reason string) (*HookOutput, bool) {
+	if stop, stopped := engine.ReadLoopStop(root, recipe); stopped && stop.Lifted == "" && stop.ByCap &&
+		strings.EqualFold(stop.Round.Doc, "final.md") {
+		head := fmt.Sprintf("DONE is held by build_review_clean: final.md's review stopped at round %d with %d critical, %d major open, "+
+			"and no override of the gate is in force.\n", stop.Round.Iteration, stop.Round.Critical, stop.Round.Major)
+		return h.gateBlockAs(root, recipe.ID, "build_review_clean", head+stop.Remedy())
+	}
+	subject := engine.SubjectOf(root, recipe.ID, "build_review_clean")
+	if rec, note := overrideAllows(root, recipe.ID, "build_review_clean", subject); rec != nil {
+		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		h.apply(*rec)
+		return nil, false
+	}
+	return blockOutput(reason), true
 }
 
 // buildFalsifiersGreen is gate falsifiers_green at IMPLEMENT DONE: every

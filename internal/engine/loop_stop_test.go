@@ -112,7 +112,7 @@ func printedGrants(remedy string) []string {
 func TestLoopStop_TheCapRemedyFitsTheRecipeType(t *testing.T) {
 	for typ, tail := range map[string]string{
 		"blueprint": "`/bts-implement r-stop`", "debug": "`/bts-implement r-stop`", "": "`/bts-implement r-stop`",
-		"design": "A design recipe has no implement phase", "analyze": "A analyze recipe has no implement phase",
+		"design": "A design recipe has no implement phase", "analyze": "An analyze recipe has no implement phase",
 	} {
 		root, id := loopStopFixture(t, typ)
 		s := readStop(t, root, id)
@@ -148,16 +148,122 @@ func TestLoopStop_TheCapRemedyFitsTheRecipeType(t *testing.T) {
 	}
 }
 
-// A build or fix recipe's DONE does not read the round's status: no grant
-// of a round gate gets it through, and its remedy stays as it was.
-func TestLoopStop_BuildAndFixGrantNothing(t *testing.T) {
+// A build or fix recipe's loop capped on a document its marker does not
+// read (here draft.md): no grant, and the remedy goes on with the
+// recipe's steps, not "start implementing", which the implement phases
+// refuse before the marker (#217, #219).
+func TestLoopStop_BuildAndFixCappedOnAnotherDocumentGrantNothing(t *testing.T) {
 	for _, typ := range []string{"build", "fix"} {
 		root, id := loopStopFixture(t, typ)
 		s := readStop(t, root, id)
 		remedy := s.Remedy()
-		if s.Spec || len(printedGrants(remedy)) > 0 || !strings.Contains(remedy, "start implementing") {
-			t.Errorf("%q: want today's remedy with no grant, got:\n%s", typ, remedy)
+		if s.Spec || len(printedGrants(remedy)) > 0 || strings.Contains(remedy, "start implementing") ||
+			!strings.Contains(remedy, "go on with the recipe's steps to its completion marker") {
+			t.Errorf("%q: want no grant and the recipe's steps, got:\n%s", typ, remedy)
 		}
+	}
+}
+
+// cappedOn is a recipe of type typ whose loop on doc the round cap
+// stopped at round 3, each round with the same two majors in the ledger.
+func cappedOn(t *testing.T, typ, doc string) (root, id string) {
+	t.Helper()
+	root, id = t.TempDir(), "r-stop"
+	dir := state.RecipeDir(root, id)
+	for _, d := range []string{dir, filepath.Join(root, ".bts", "config")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(t, root, 3)
+	h := writeHashed(t, filepath.Join(dir, doc), "# "+doc+"\n\nText.\n")
+	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: typ, Phase: "falsify"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		logLoopRound(t, root, id, &state.VerifyLogEntry{Iteration: i, Major: 2, Doc: doc, FullPass: i == 1, DocHash: h,
+			Dimensions: []string{"verify"}, Status: "continue"}, i == 3)
+	}
+	return root, id
+}
+
+// Issue #209: a build recipe whose review of final.md stopped at the cap
+// had no exit.  The order grants build_review_clean on the text the last
+// round read, naming the ledger's open findings, says the grant is the
+// session's own, then DONE and implementing; once granted, it is in force.
+func TestLoopStop_ABuildRecipeCappedOnFinalMdGrantsTheReviewGate(t *testing.T) {
+	root, id := cappedOn(t, "build", "final.md")
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	if got := strings.Join(printedGrants(remedy), ","); got != "build_review_clean" {
+		t.Fatalf("want one grant of build_review_clean, got %q:\n%s", got, remedy)
+	}
+	states, _ := state.LoadFindings(root, id, "final.md")
+	for _, st := range states {
+		if !strings.Contains(remedy, "--finding "+st.ID) {
+			t.Errorf("the grant must name open finding %s:\n%s", st.ID, remedy)
+		}
+	}
+	for _, want := range []string{
+		"Leave final.md as round 3 read it",
+		"--reason \"the round cap stopped final.md's review at round 3\"",
+		"nobody approved it", "stay open in the findings ledger",
+		"Emit the DONE marker", "`/bts-implement r-stop`",
+	} {
+		if !strings.Contains(remedy, want) {
+			t.Errorf("want %q in:\n%s", want, remedy)
+		}
+	}
+	for _, never := range []string{"Known Uncertainties", "start implementing"} {
+		if strings.Contains(remedy, never) {
+			t.Errorf("%q: the findings stay in the ledger and implementing starts at DONE:\n%s", never, remedy)
+		}
+	}
+	if !strings.Contains(s.Summary(), "grant build_review_clean") {
+		t.Errorf("the summary names the grant: %s", s.Summary())
+	}
+	if strings.Index(remedy, "bts recipe override grant") > strings.Index(remedy, "Emit the DONE marker") {
+		t.Errorf("the grant comes before the marker:\n%s", remedy)
+	}
+
+	// Granted as printed, it is in force and the order says so.
+	h, _, _ := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "final.md"))
+	var ids []string
+	for _, st := range states {
+		ids = append(ids, st.ID)
+	}
+	if err := state.AppendOverride(root, id, &state.OverrideRecord{Gate: "build_review_clean", Doc: "final.md", DocHash: h,
+		Findings: ids, Reason: "the round cap stopped final.md's review at round 3"}); err != nil {
+		t.Fatal(err)
+	}
+	s = readStop(t, root, id)
+	if len(s.InForce) != 1 || len(printedGrants(s.Remedy())) != 0 || !strings.Contains(s.Remedy(), "Recorded: build_review_clean") {
+		t.Errorf("granted, it is in force and the order names no grant:\n%s", s.Remedy())
+	}
+}
+
+// A fix recipe whose review of fix-spec.md stopped at the cap: FIX DONE
+// reads no round's findings, so nothing is granted; the order leaves
+// fix-spec.md as the round read it, since rule 3 holds an edit at FIX DONE,
+// and goes on with the recipe's steps.
+func TestLoopStop_AFixRecipeCappedOnFixSpecLeavesItAndGoesOn(t *testing.T) {
+	root, id := cappedOn(t, "fix", "fix-spec.md")
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	if len(printedGrants(remedy)) != 0 {
+		t.Errorf("nothing is granted:\n%s", remedy)
+	}
+	for _, want := range []string{"Leave fix-spec.md as round 3 read it", "rule 3", "stay in the findings ledger",
+		"`bts recipe findings list r-stop --doc fix-spec.md --open`", "implementing, testing and FIX DONE"} {
+		if !strings.Contains(remedy, want) {
+			t.Errorf("want %q in:\n%s", want, remedy)
+		}
+	}
+	if strings.Contains(remedy, "Known Uncertainties") {
+		t.Errorf("an entry in fix-spec.md is an edit rule 3 holds:\n%s", remedy)
+	}
+	if !strings.Contains(s.Summary(), "leave fix-spec.md as round 3 read it") {
+		t.Errorf("the summary leaves fix-spec.md alone: %s", s.Summary())
 	}
 }
 

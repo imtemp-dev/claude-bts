@@ -81,6 +81,9 @@ type LoopStop struct {
 	// InForce are the gates of that list whose override is in force on
 	// Round: the decision to finish with the findings open is recorded.
 	InForce []string
+	// buildFinal: a build recipe's review of final.md stopped at the round
+	// cap, so the stop's order is buildCapRemedy's (issue #209).
+	buildFinal bool
 	// FalsifierOwed: a blueprint's spec file declares an invariant with no
 	// falsifier and no falsifier_assigned override is in force on it.  Its
 	// grant goes on final.md, so it comes after step 2.
@@ -172,6 +175,9 @@ func LoopStopAt(root string, r *state.RecipeState, e state.VerifyLogEntry) LoopS
 		}
 	}
 	if !finishesOpen(r.Type) {
+		if s.ByCap && r.Type == "build" && strings.EqualFold(e.Doc, "final.md") {
+			s.buildCap(root, r.ID)
+		}
 		return s
 	}
 	spec, _ := SpecRound(root, r.ID)
@@ -264,6 +270,39 @@ func LoopStopAt(root string, r *state.RecipeState, e state.VerifyLogEntry) LoopS
 		}
 	}
 	return s
+}
+
+// buildCap fills in a build recipe's stop at the round cap on final.md's
+// review (issue #209): build_review_clean's grant on the round, with the
+// open findings the ledger holds on final.md, or the grant in force.  It
+// is the one gate of DONE build that reads the review's findings.
+func (s *LoopStop) buildCap(root, recipeID string) {
+	s.buildFinal = true
+	sub := FinalReviewSubject(root, recipeID)
+	// final.md edited (or gone) since the round read it takes no grant:
+	// the remedy names the ways out instead, as for draft.md's stop.
+	if _, err := OverridePinFor(root, recipeID, "build_review_clean", sub); err != nil {
+		var refusal *PinRefusal
+		if errors.As(err, &refusal) {
+			s.Refusal = refusal
+		}
+		return
+	}
+	records, _ := state.ReadOverrides(root, recipeID)
+	if state.ActiveOverride(records, "build_review_clean", sub.Doc, sub.Rev).Active {
+		s.InForce = append(s.InForce, "build_review_clean")
+		return
+	}
+	g := CapGrant{Gate: "build_review_clean", Findings: []string{}}
+	if states, err := state.LoadFindings(root, recipeID, "final.md"); err == nil {
+		for _, st := range states {
+			if state.NotClosed(st.Status) {
+				g.Findings = append(g.Findings, st.ID)
+			}
+		}
+	}
+	s.noLedger = len(g.Findings) == 0
+	s.Grants = append(s.Grants, g)
 }
 
 // otherRestoreCommand is the `cp` that puts back doc's verified text (the
@@ -415,6 +454,10 @@ func (s LoopStop) openCounts() string {
 // Remedy is what to do next, as every printer prints it.
 func (s LoopStop) Remedy() string {
 	switch {
+	case s.buildFinal:
+		return s.buildCapRemedy()
+	case s.fixSpecCapped():
+		return s.fixCapRemedy()
 	case !finishesOpen(s.Type):
 		return s.otherRemedy("the spec's")
 	case !s.Spec && s.specStopped:
@@ -428,6 +471,73 @@ func (s LoopStop) Remedy() string {
 	default:
 		return s.budgetRemedy()
 	}
+}
+
+// article is "An" before a recipe type that starts with a vowel, else "A".
+func article(word string) string {
+	if word != "" && strings.ContainsRune("aeiou", rune(word[0])) {
+		return "An"
+	}
+	return "A"
+}
+
+// fixSpecCapped reports whether the round cap stopped a fix recipe's loop
+// on fix-spec.md.
+func (s LoopStop) fixSpecCapped() bool {
+	return s.ByCap && s.Type == "fix" && strings.EqualFold(s.Round.Doc, "fix-spec.md")
+}
+
+// buildCapGrantNotice is CapGrantNotice for a build recipe, whose open
+// findings stay in the ledger: its final.md is the reviewed text, and an
+// entry added to it would take it off the text the round read.
+func buildCapGrantNotice(recipeID string) string {
+	return fmt.Sprintf("In your message to the user, say plainly that you granted build_review_clean yourself because the round "+
+		"cap was reached, that nobody approved it, and that the review's findings stay open in the findings ledger "+
+		"(`bts recipe findings list %s --doc final.md --open`).  Do not call them approved.  (If the user granted it, or told "+
+		"you to, say that instead.)", recipeID)
+}
+
+// buildCapRemedy is the order for a build recipe whose review of final.md
+// stopped at the round cap (issue #209).  DONE build reads the review's
+// findings in build_review_clean alone, so one grant on the text the last
+// round read finishes with them open, as the owner decided; the findings
+// stay in the ledger.  Before, the advice was to move them into final.md
+// and start implementing: the edit held DONE (final.md changed after its
+// review), and the implement phases start at DONE (#217).
+func (s LoopStop) buildCapRemedy() string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "Stop verifying final.md: the round cap stopped its review at round %d with %s open, and another round is "+
+		"not the answer.  Finish with them open:\n", s.Round.Iteration, s.openCounts())
+	fmt.Fprintf(&b, "  1. Leave final.md as round %d read it: an edit takes it off the text that round judged, and no override "+
+		"applies to it after that.\n", s.Round.Iteration)
+	switch {
+	case s.Refusal != nil:
+		fmt.Fprintf(&b, "  2. No override can apply to round %d now: %s.  %s  Then grant build_review_clean on the round that "+
+			"reads the text, as the stop hook's block at DONE prints it.\n", s.Round.Iteration, s.Refusal.Reason, s.Refusal.Remedy)
+	case len(s.InForce) > 0:
+		fmt.Fprintf(&b, "  2. Recorded: build_review_clean is in force on the text round %d read.\n", s.Round.Iteration)
+	default:
+		reason := fmt.Sprintf("the round cap stopped final.md's review at round %d", s.Round.Iteration)
+		fmt.Fprintf(&b, "  2. Record the decision on the text round %d read:\n       %s\n", s.Round.Iteration,
+			grantCommand(s.RecipeID, s.Grants[0], reason))
+	}
+	fmt.Fprintf(&b, "  3. Emit the DONE marker (bts-recipe-build step 13).  %s\n", buildCapGrantNotice(s.RecipeID))
+	fmt.Fprintf(&b, "  4. Then `/bts-implement %s` starts implementing: a compiler and a test run settle in seconds what another "+
+		"round would argue about.\n", s.RecipeID)
+	return b.String()
+}
+
+// fixCapRemedy is the order for a fix recipe whose review of fix-spec.md
+// stopped at the round cap (issue #209).  FIX DONE does not read the
+// round's findings, so nothing is granted; an edit to fix-spec.md is what
+// would hold it, by rule 3, until a round the cap refuses.
+func (s LoopStop) fixCapRemedy() string {
+	return fmt.Sprintf("Stop verifying fix-spec.md: the round cap stopped its review at round %d with %s open, and another round "+
+		"is not the answer.  Leave fix-spec.md as round %d read it: FIX DONE holds an edit to it until a full verify round reads "+
+		"it (rule 3), which the cap refuses.  Its open findings stay in the findings ledger (`bts recipe findings list %s --doc "+
+		"fix-spec.md --open`).  Tell the user that, then go on with the recipe's steps from the user's confirmation of the fix "+
+		"spec: implementing, testing and FIX DONE, where the tests settle what another round would argue about.\n",
+		s.Round.Iteration, s.openCounts(), s.Round.Iteration, s.RecipeID)
 }
 
 // otherRemedy is the remedy where the order does not apply: a build or fix
@@ -450,8 +560,11 @@ func (s LoopStop) otherRemedy(into string) string {
 			"final.md's '## Known Uncertainties', each with the command that would settle it (Opens-with:): add them when "+
 			"that order's step 2 writes final.md, or to the final.md it wrote.", s.docName(), s.RecipeID, list)
 	}
-	next := "start implementing. A compiler and a test run answer in seconds what another round would spend a full " +
-		"document read arguing about."
+	// Not "start implementing": the implement phases start at DONE (#217),
+	// and the recipe's completion gates, not another round, decide what
+	// holds (#219).
+	next := "go on with the recipe's steps to its completion marker: a compiler and a test run answer in seconds what " +
+		"another round would spend a full document read arguing about."
 	switch {
 	case finishesOpen(s.Type):
 		next = "go on: " + into + " own verify rounds judge that edit as they judge any other."
@@ -633,7 +746,7 @@ func (s LoopStop) steps(indent, reason string) string {
 	}
 	switch s.Type {
 	case "design", "analyze":
-		finish += fmt.Sprintf("  A %s recipe has no implement phase: final.md carries the open findings on to the recipe that builds on it.", s.Type)
+		finish += fmt.Sprintf("  %s %s recipe has no implement phase: final.md carries the open findings on to the recipe that builds on it.", article(s.Type), s.Type)
 	default:
 		finish += fmt.Sprintf("  Then `/bts-implement %s` starts implementing: a compiler and a test run settle in seconds what another round would argue about.", s.RecipeID)
 	}
@@ -678,6 +791,19 @@ func (s LoopStop) Summary() string {
 	}
 	precheck := fmt.Sprintf("`bts recipe assess-precheck %s` prints the commands", s.RecipeID)
 	switch {
+	case s.buildFinal && s.Refusal != nil:
+		return fmt.Sprintf("%s: the review of final.md %s, and no override can apply to round %d now: %s; the stop hook's "+
+			"block at DONE names the way out.", s.RecipeID, stopped, s.Round.Iteration, s.Refusal.Reason)
+	case s.buildFinal && len(s.InForce) > 0:
+		return fmt.Sprintf("%s: the review of final.md %s; recorded: build_review_clean.  Left: tell the user you granted it yourself "+
+			"because the round cap was reached and nobody approved it, then the DONE marker.", s.RecipeID, stopped)
+	case s.buildFinal:
+		return fmt.Sprintf("%s: the review of final.md %s with %s open: leave final.md as round %d read it, grant build_review_clean "+
+			"with the cap as the reason (the findings stay open in the ledger), tell the user nobody approved it, then the DONE marker; "+
+			"the stop hook's block at the turn's end prints the grant command.", s.RecipeID, stopped, s.openCounts(), s.Round.Iteration)
+	case s.fixSpecCapped():
+		return fmt.Sprintf("%s: the review of fix-spec.md %s with %s open: leave fix-spec.md as round %d read it, tell the user its "+
+			"findings stay open in the ledger, and go on with implementing.", s.RecipeID, stopped, s.openCounts(), s.Round.Iteration)
 	case !finishesOpen(s.Type) || !s.Spec:
 		if s.ByCap {
 			return fmt.Sprintf("%s: the verify loop for %s %s: tell the user and carry its open findings into Known Uncertainties.",

@@ -166,7 +166,11 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 				".bts/specs/recipes/%s/verification.md --doc <doc-path>`.", recipeID, recipeID),
 		}
 	}
-	if s.Doc == "" {
+	if s.Doc == "" || GateReadsFinalReview(gate) {
+		// A build recipe's DONE has no rule-3 gate of its own: its review
+		// gate holds final.md to the text a review read, and the grant is
+		// pinned to the text the last round read (Changed refused above),
+		// so an edit since the last clean review is what it decides on.
 		return s, nil
 	}
 	// Fail open on a read error, as rule 3 itself does.

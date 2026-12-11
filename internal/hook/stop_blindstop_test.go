@@ -543,8 +543,10 @@ func writeCappedDraft(t *testing.T, root, recipeID string) string {
 // bts #53: a design or analyze recipe ends at its finalized document and
 // has no implement phase, so the round cap's remedy for it ends there,
 // not with implementing (bts #29: the remedy is engine.LoopStop's).  A
-// build recipe's DONE reads no round gate, so it keeps its remedy and is
-// given no grant.
+// build recipe's DONE reads no round of draft.md, so a cap there is given
+// no grant, and goes on with the recipe's steps rather than implementing,
+// which starts at DONE (#217, #219); its review of final.md at the cap is
+// TestBuildDone_ACappedReviewGoesOnUnderTheGrant's.
 func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
 	for _, tc := range []struct {
 		recipeType, want, never string
@@ -552,7 +554,7 @@ func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
 		{"design", "has no implement phase", "/bts-implement"},
 		{"analyze", "has no implement phase", "/bts-implement"},
 		{"blueprint", "/bts-implement r-001-test", "has no implement phase"},
-		{"build", "start implementing", "override grant"},
+		{"build", "go on with the recipe's steps to its completion marker", "override grant"},
 	} {
 		root, recipeID := setupStopRoot(t)
 		r, err := state.LoadRecipeState(root, recipeID)
