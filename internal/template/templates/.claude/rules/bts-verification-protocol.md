@@ -388,8 +388,9 @@ cap below still apply to them.
   recorded with `--doc`.
 
   A build or fix recipe is outside this order: its completion gates do
-  not read the round's status, and what `bts recipe log` prints for it
-  is unchanged.  When the owner raises
+  not read the round's status, and `bts recipe log` gives it the advice
+  it gave before: move the open findings into the spec's Known
+  Uncertainties and start implementing.  When the owner raises
   `verify.max_rounds` above the rounds recorded, or sets it to 0, the
   next round may run, and the stop hook lets the turn end for it.
 

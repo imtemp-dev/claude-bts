@@ -181,9 +181,12 @@ func TestLoopStop_ACapOnAnotherDocumentGrantsNothing(t *testing.T) {
 	}
 	r, _ := state.LoadRecipeState(root, id)
 	other := LoopStopAt(root, r, *wireframeCap).Remedy()
-	if len(printedGrants(other)) > 0 || !strings.Contains(other, "into final.md's '## Known Uncertainties'") ||
+	// The entries wait for the order's step 2: a final.md written before
+	// it is one the order deletes (Fable round 4, S-C).
+	if len(printedGrants(other)) > 0 || !strings.Contains(other, "go under final.md's '## Known Uncertainties'") ||
+		!strings.Contains(other, "add them when that order's step 2 writes final.md, or to the final.md it wrote") ||
 		!strings.Contains(other, "leaving draft.md as its round read it") {
-		t.Errorf("wireframe.md capped while draft.md's loop is stopped: want its findings into final.md, draft.md left:\n%s", other)
+		t.Errorf("wireframe.md capped while draft.md's loop is stopped: want its findings into the final.md step 2 writes, draft.md left:\n%s", other)
 	}
 
 	// draft.md's loop going again: a clean full round after the cap.
@@ -400,6 +403,35 @@ func TestLoopStop_AStaleReviewIsClearedOnlyByAFullRound(t *testing.T) {
 	}
 	if !strings.Contains(line, "run a full verify round on wireframe.md") || strings.Contains(line, "put back") {
 		t.Errorf("wireframe.md's own text is its verified text: want the full round alone, got %q in:\n%s", line, remedy)
+	}
+	// The one-line summary names the same way out.
+	if sum := readStop(t, root, id).Summary(); !strings.Contains(sum, "a full verify round on wireframe.md") {
+		t.Errorf("the summary does not name the full round on wireframe.md: %s", sum)
+	}
+}
+
+// Another document's restore writes where its last full pass read it,
+// and says it discards the edits made since.
+func TestLoopStop_AnotherDocumentIsRestoredWhereItsFullPassReadIt(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	doc := filepath.Join(root, "docs", "wireframe.md")
+	if err := os.MkdirAll(filepath.Dir(doc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hw := writeHashed(t, doc, "# Wireframe\n")
+	if err := state.SaveVerifySnapshot(root, id, doc); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{Iteration: 1, Doc: "wireframe.md", DocPath: "docs/wireframe.md",
+		FullPass: true, DocHash: hw, Status: "converged"}); err != nil {
+		t.Fatal(err)
+	}
+	writeHashed(t, doc, "# Wireframe, edited\n")
+	remedy := readStop(t, root, id).Remedy()
+	want := "`cp .bts/local/recipes/r-stop/verify-snapshots/wireframe.md docs/wireframe.md`, run from the project root, " +
+		"which discards the edits made since"
+	if !strings.Contains(remedy, want) {
+		t.Errorf("want the restore of wireframe.md where its full pass read it, %q, in:\n%s", want, remedy)
 	}
 }
 

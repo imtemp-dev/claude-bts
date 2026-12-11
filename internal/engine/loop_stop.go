@@ -395,15 +395,20 @@ func (s LoopStop) otherRemedy(into string) string {
 			"and record the question you need answered with `bts recipe decision hold %s --key <key> --question \"...\"` "+
 			"so it survives this session.", list, s.RecipeID)
 	}
+	if finishesOpen(s.Type) && s.specStopped {
+		// draft.md's loop is stopped too: an edit to draft.md would take
+		// it off the text its order grants on.  final.md, which the order
+		// writes and no round reads, takes the entries, once the order's
+		// step 2 has written it from draft.md: a final.md written before
+		// that is one the order deletes.
+		return fmt.Sprintf("Stop verifying %s: tell the user, and go on with the order draft.md's stopped loop prints "+
+			"(`bts recipe assess-precheck %s`), leaving draft.md as its round read it.  Its open findings (%s) go under "+
+			"final.md's '## Known Uncertainties', each with the command that would settle it (Opens-with:): add them when "+
+			"that order's step 2 writes final.md, or to the final.md it wrote.", s.docName(), s.RecipeID, list)
+	}
 	next := "start implementing. A compiler and a test run answer in seconds what another round would spend a full " +
 		"document read arguing about."
 	switch {
-	case finishesOpen(s.Type) && s.specStopped:
-		// draft.md's loop is stopped too: an edit to draft.md would take
-		// it off the text its order grants on.  final.md, which the order
-		// writes and no round reads, takes the entries.
-		next = fmt.Sprintf("go on with the order draft.md's stopped loop prints (`bts recipe assess-precheck %s`), "+
-			"leaving draft.md as its round read it.", s.RecipeID)
 	case finishesOpen(s.Type):
 		next = "go on: " + into + " own verify rounds judge that edit as they judge any other."
 	}
@@ -550,7 +555,8 @@ func (s LoopStop) steps(indent, reason string) string {
 		way := fmt.Sprintf("run a full verify round on %s (rule 3 takes no override, and a delta round does not clear it)", d)
 		if cmd, own := s.otherRestore[d]; own {
 			if cmd != "" {
-				way += fmt.Sprintf(", or put back the text its last full pass read with `%s`, run from the project root", cmd)
+				way += fmt.Sprintf(", or put back the text its last full pass read with `%s`, run from the project root, "+
+					"which discards the edits made since", cmd)
 			} else {
 				way += ", or put back the text its last full pass read"
 			}

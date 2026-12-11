@@ -726,6 +726,14 @@ func TestRoundCapRemedy_TheSpecFileGatesPointAtFinalMd(t *testing.T) {
 		strings.Contains(reason, "re-verify") {
 		t.Errorf("step 2c-bis at a stopped loop must name the grant, not an edit and another round:\n%s", reason)
 	}
+
+	// With the cap raised the loop runs again, and 2c-bis keeps its
+	// running-loop body (Fable round 4, N2).
+	writeProjectFile(t, root, ".bts/config/settings.yaml", "verify:\n  max_iterations: 0\n  max_rounds: 9\n")
+	reason = markDone(t, root)
+	if !strings.Contains(reason, "Then re-verify") || strings.Contains(reason, "do not edit draft.md") {
+		t.Errorf("step 2c-bis with the cap raised keeps its edit-and-reverify body:\n%s", reason)
+	}
 }
 
 // A clean round on another document logged after the cap (the order's own
