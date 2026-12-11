@@ -82,6 +82,6 @@ func TestDispatchMultica_AWorkerStartedOnTheBaseIsNotAskedToRestack(t *testing.T
 		t.Fatal(err)
 	}
 	if cs := fm.byItem(i2).Comments; len(cs) != 0 {
-		t.Fatalf("a worker started on main is not asked to restack: %v", c2.Comments)
+		t.Fatalf("a worker started on main is not asked to restack (issue %s): %v", c2.Key, cs)
 	}
 }

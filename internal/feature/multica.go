@@ -512,13 +512,13 @@ func Dispatch(dir string) ([]Action, error) {
 				// brief when it starts.  The record stays stacked, so a
 				// run that already began on the old brief can still
 				// restack and feature pr still checks for the merged
-				// item's old commits; only with no run active is the
-				// restack ask settled, since none can have begun on the
-				// old base (bts #214).
-				n, runsErr := multica.ActiveRuns(ctx, child.ID)
+				// item's old commits; only with no run active after the
+				// rewrite is the restack ask settled, since none is then
+				// running on the old base (bts #214).
 				if err := multica.UpdateDescription(ctx, child.ID, workerBrief(f, p, st[p.ID], f.BaseBranch, "")); err != nil {
 					return fail(err)
 				}
+				n, runsErr := multica.ActiveRuns(ctx, child.ID)
 				mi.BriefBase = f.BaseBranch
 				if runsErr == nil && n == 0 {
 					mi.RestackFor = mi.BaseItem
