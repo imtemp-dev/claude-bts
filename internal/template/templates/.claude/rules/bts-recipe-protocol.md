@@ -52,7 +52,7 @@ Pick by what the work must deliver, top row first; the first that fits wins.
 | a bug whose cause one reading of the code does not show (intermittent, spread across modules) | debug |
 | a feature or a behaviour change built here, where the code can be compiled and tested: new code, or a change to committed code | build |
 | a prose spec someone else builds from, or a subject nothing here can compile or run yet (a protocol between teams, a schema another service owns) | blueprint |
-| a design document, with no implementation in this recipe | design |
+| a design document, with no implementation planned (one can follow here through `/bts-implement`) | design |
 | understanding an existing system, with no change | analyze |
 
 A change that adds or alters intended behaviour is build, not fix, even when it touches only committed code.  Say the type you picked and the row that decided it.
@@ -128,8 +128,9 @@ gate registry's, and `bts recipe override list --gates` shows the ones a
 recorded override can pass.  `bts recipe override grant` refuses one for a
 gate no marker of the recipe's type lists, or whose markers the recipe is
 already past: its completion gates would never read it.  A marker the
-recipe's type does not complete with, and DONE once the recipe is past
-finalize, are refused with nothing checked or completed.
+recipe's type does not complete with, DONE once the recipe is past
+finalize, and IMPLEMENT DONE while the recipe is still in its spec loop
+are refused with nothing checked or completed.
 
 ### Spec Completion
 `<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,

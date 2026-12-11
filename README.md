@@ -114,7 +114,7 @@ For a small change, express keeps what makes a build trustworthy — confirmed i
 | `/bts-recipe-blueprint` | intent → scope → research → domain → architect → wireframe → draft ⇄ verify and audit → finalize → implement → prove → review → sync | Level 3 spec → code → tests |
 | `/bts-recipe-fix` | diagnose → fix-spec (root cause, adversarial validation, reproduction run, expert review) → implement → test → prove → review | fix spec → code → tests |
 | `/bts-recipe-debug` | six-perspective analysis → cross-reference → fix-spec → implement → prove → review → sync | root cause → fix |
-| `/bts-recipe-design` | research → draft ⇄ verify → finalize | Level 2 design doc |
+| `/bts-recipe-design` | research → draft ⇄ verify → finalize (→ implement, through `/bts-implement`, when it is to be built here) | Level 2 design doc (+ code) |
 | `/bts-recipe-analyze` | research → draft ⇄ verify → finalize | Level 1 analysis doc |
 
 ## Features

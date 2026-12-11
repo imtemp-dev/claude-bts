@@ -376,9 +376,10 @@ cap below still apply to them.
 
   A recipe with an implement phase then implements: a compiler and one
   test run answer in seconds what the next round would spend a full
-  document read arguing about.  A design or analyze recipe has none, and
-  its final.md carries the open findings on to the recipe that builds on
-  it.  To fix findings instead, delete final.md if step 2 wrote it and
+  document read arguing about.  A design recipe implements through
+  `/bts-implement` when the design is to be built here; otherwise its
+  final.md, like an analyze recipe's, carries the open findings on to the
+  recipe that builds on it.  To fix findings instead, delete final.md if step 2 wrote it and
   run one more full verify round on the fixed text; a delta round does
   not clear an edit to draft.md.
 

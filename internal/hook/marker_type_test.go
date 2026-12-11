@@ -59,6 +59,12 @@ func TestStop_AMarkerIsDecidedOnlyForItsRecipesType(t *testing.T) {
 				if out.Decision != "block" || !strings.Contains(out.Reason, "nothing was completed") {
 					t.Errorf("a refused marker blocks the turn and says nothing was completed: %+v", out)
 				}
+				// The type is named with its article each time it is named
+				// (#219 item 2's defect: "a analyze recipe").
+				kind := engine.RecipeKind(typ)
+				if !strings.Contains(out.Reason, "does not complete "+kind) || !strings.Contains(out.Reason, kind+" completes with") {
+					t.Errorf("the refusal names the type as %q both times: %s", kind, out.Reason)
+				}
 				for _, m := range engine.RecipeMarkers(typ) {
 					if !strings.Contains(out.Reason, engine.MarkerLabel(m)) {
 						t.Errorf("the refusal names the type's marker %s: %s", engine.MarkerLabel(m), out.Reason)
@@ -77,7 +83,9 @@ func TestStop_AMarkerIsDecidedOnlyForItsRecipesType(t *testing.T) {
 
 // A recipe past DONE, which its gate passed, is not sent through the spec
 // gates again by a stray DONE marker (#233's note on #180): refused, with
-// the next marker its phase has.  At finalize DONE is still decided.
+// the next marker its phase has.  A recipe at finalize is not active
+// (state.GetActiveRecipe), so no marker reaches it: nothing is decided,
+// refused or moved.
 func TestStop_DONEPastTheSpecLoopIsRefused(t *testing.T) {
 	for _, c := range []struct{ typ, phase, want string }{
 		{"blueprint", "sync", "Its next marker is IMPLEMENT DONE"},
@@ -98,8 +106,56 @@ func TestStop_DONEPastTheSpecLoopIsRefused(t *testing.T) {
 			}
 		})
 	}
-	root, _ := typedRecipe(t, "blueprint", "finalize")
-	if out := stopWith(t, root, markerTag(engine.MarkerDone)); strings.Contains(out.Reason, "past DONE") {
-		t.Errorf("at finalize DONE is still decided: %s", out.Reason)
+	root, id := typedRecipe(t, "blueprint", "finalize")
+	if out := stopWith(t, root, markerTag(engine.MarkerDone)); out.Decision == "block" || out.Reason != "" {
+		t.Errorf("no marker reaches a recipe at finalize: %+v", out)
+	}
+	if p := phaseOf(t, root, id); p != "finalize" {
+		t.Errorf("nothing moves: phase %s", p)
+	}
+}
+
+// IMPLEMENT DONE before DONE has passed completed a recipe whose spec no
+// gate checked: handleImplementDone reads the implement records, not the
+// phase, so a recipe in verify with them on disk went to complete (the
+// review's P180-3; the gap is older than #180).  It is refused while the
+// recipe is in its spec loop, with nothing checked or moved, for each type
+// that reaches IMPLEMENT DONE.
+func TestStop_ImplementDoneBeforeDONEIsRefused(t *testing.T) {
+	for _, typ := range []string{"blueprint", "build", "design", "debug"} {
+		for _, phase := range []string{"draft", "verify"} {
+			t.Run(typ+"/"+phase, func(t *testing.T) {
+				root, id := setupImplementRoot(t)
+				writeTaskFile(t, root, "package a\n")
+				recordImplHash(t, root, id)
+				r, err := state.LoadRecipeState(root, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.Type, r.Phase = typ, phase
+				if err := state.SaveRecipeState(root, r); err != nil {
+					t.Fatal(err)
+				}
+				out := stopWith(t, root, markerTag(engine.MarkerImplementDone))
+				if out.Decision != "block" || !strings.Contains(out.Reason, "before DONE") ||
+					!strings.Contains(out.Reason, "nothing was completed") || !strings.Contains(out.Reason, "/bts-implement "+id) {
+					t.Fatalf("want the refusal before DONE, got %+v", out)
+				}
+				if p := phaseOf(t, root, id); p != phase {
+					t.Errorf("nothing moves: phase %s", p)
+				}
+			})
+		}
+	}
+	// The same records in an implement phase complete the recipe, so the
+	// refusal above is the phase's, not a missing record's.
+	root, id := setupImplementRoot(t)
+	writeTaskFile(t, root, "package a\n")
+	recordImplHash(t, root, id)
+	if out := stopWith(t, root, markerTag(engine.MarkerImplementDone)); out.Decision == "block" {
+		t.Fatalf("the fixture completes from implement: %s", out.Reason)
+	}
+	if p := phaseOf(t, root, id); p != "complete" {
+		t.Errorf("the fixture completes from implement: phase %s", p)
 	}
 }
