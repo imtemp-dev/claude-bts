@@ -817,8 +817,9 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	var stopped []stoppedRun
 	var timedOut []string
 	reruns := map[string]*state.CommandRun{}
-	stoppedDrops := map[string]string{} // timed out at verify, stopped now: dropped
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
+	// Timed out at verify and stopped before the assertion now: dropped.
+	stoppedDrops := map[string]string{}
 	for _, f := range run.Findings {
 		if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
 			continue
