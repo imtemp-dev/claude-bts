@@ -705,7 +705,7 @@ var featureItemRestoreCmd = &cobra.Command{
 
 var featureItemReleaseCmd = &cobra.Command{
 	Use:   "release <feature> <item>",
-	Short: "Free an item's open attempt whose worktree or run is gone, so it can be claimed again",
+	Short: "Free an item from a worker that will not finish it: its open attempt, or an Orca worker start that never claimed it",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir, err := feature.Find(args[0])
@@ -713,11 +713,15 @@ var featureItemReleaseCmd = &cobra.Command{
 			return err
 		}
 		answer, _ := cmd.Flags().GetString("answer")
-		n, err := feature.ReleaseItem(dir, args[1], answer)
+		r, err := feature.ReleaseWorker(dir, args[1], answer)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Released %s a%d.\n", args[1], n)
+		if r.Dispatch != "" {
+			fmt.Printf("Released %s's start: worker %s never claimed it.  If it still runs, stop it: orca orchestration worker-stop --dispatch %s.  The next dispatch starts a new worker.\n", args[1], r.Dispatch, r.Dispatch)
+			return nil
+		}
+		fmt.Printf("Released %s a%d.\n", args[1], r.Attempt)
 		return nil
 	},
 }

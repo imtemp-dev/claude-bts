@@ -54,7 +54,19 @@ type OrcaItem struct {
 	// it yet (bts #147).
 	StartAttempts int    `json:"start_attempts,omitempty"`
 	At            string `json:"at"`
+	// Released is the user's release of this start, when its worker never
+	// claimed the item: it holds no slot, and the next dispatch starts a
+	// new worker (bts #232).  It names the dispatch it released, so a
+	// worker that claims after all keeps the record its own.
+	Released *StartRelease `json:"released,omitempty"`
 	ItemBranch
+}
+
+// StartRelease is a worker start the user released before it claimed.
+type StartRelease struct {
+	Dispatch string `json:"dispatch"`
+	Answer   string `json:"answer"`
+	At       string `json:"at"`
 }
 
 // OrcaDispatchOptions says how DispatchOrca starts workers.
@@ -315,6 +327,12 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		for _, id := range sortedKeys(link.Items) {
 			oi := link.Items[id]
 			if oi.BaseItem == "" || oi.Merged != nil || oi.RestackFor == oi.BaseItem {
+				continue
+			}
+			// A released start's worker was stopped: the new one starts on
+			// the base, and asking the old one would fail (bts #232).  One
+			// that claimed after all is asked as any other.
+			if is := s.item(id); is != nil && startReleased(oi, is) {
 				continue
 			}
 			under := link.Items[oi.BaseItem]
