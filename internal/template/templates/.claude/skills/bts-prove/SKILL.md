@@ -73,13 +73,14 @@ cleans up in a `trap ... TERM` (an EXIT trap alone does not run under
 every shell).  A server started in its own process group or session gets
 no signal: the trap stops it by its pid.
 
-Run each journey's `bts prove run` as its own foreground command.  A
-background script that drives them in turn dies with every drive still
-waiting when the agent harness stops it (Claude Code stops background
-tasks after two hours, waits for a lane included).  Running the same
-commands again resumes: a journey whose last drive, with the same
-command, passed on the code as it is now is not driven again, and the
-line says so; `--again` drives it anyway.
+Run each journey's `bts prove run` as its own command (a background task
+when it may wait for a lane), not one script that drives them all: the
+agent harness stops a background task after two hours, waits for a lane
+included, and a script stopped there leaves every later drive undriven.
+To rerun such a batch, pass `--resume`: a journey whose last drive, with
+the same `--cmd`, `--evidence` and `--verdict`, passed on the code as it
+is now is skipped, and the line says so.  `--resume` does not notice an
+edited drive script, so leave it off after changing a drive.
 
 The drive writes its verdict on every run, failing ones included: each
 check it made and whether it passed,

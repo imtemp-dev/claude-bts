@@ -43,7 +43,7 @@ func init() {
 	proveRunCmd.Flags().String("verdict", "", `File the drive writes its checks to, relative to the project root: {"checks": [{"check": "...", "pass": true|false}]} (required)`)
 	_ = proveRunCmd.MarkFlagRequired("verdict")
 	proveRunCmd.Flags().Int("timeout", 900, "Seconds before the drive is stopped, waiting for a device or lane included: SIGTERM to its process group, so its TERM trap can clean up, then SIGKILL if any of it still runs 30s later")
-	proveRunCmd.Flags().Bool("again", false, "Drive the journey even when its last drive, with this command, passed on the code as it is now")
+	proveRunCmd.Flags().Bool("resume", false, "Skip the drive when the journey's last drive, with the same --cmd, --evidence and --verdict, passed on the code as it is now (for rerunning a batch that died part-way; a drive script edited since is not noticed)")
 	_ = proveRunCmd.MarkFlagRequired("journey")
 	_ = proveRunCmd.MarkFlagRequired("cmd")
 	proveDeferCmd.Flags().String("journey", "", "Planned journey (required)")
@@ -106,8 +106,8 @@ var proveRunCmd = &cobra.Command{
 		evidence, _ := cmd.Flags().GetStringSlice("evidence")
 		verdict, _ := cmd.Flags().GetString("verdict")
 		timeout, _ := cmd.Flags().GetInt("timeout")
-		if again, _ := cmd.Flags().GetBool("again"); !again {
-			if line := proveAlready(root, args[0], journey, cmdStr); line != "" {
+		if resume, _ := cmd.Flags().GetBool("resume"); resume {
+			if line := proveAlready(root, args[0], journey, cmdStr, evidence, verdict); line != "" {
 				fmt.Println(line)
 				return nil
 			}
@@ -297,26 +297,29 @@ func mergeInvariants(have []string, add []string) []string {
 	return out
 }
 
-// proveAlready is the line `bts prove run` prints instead of driving a
-// journey whose last drive, with the same command, passed on the code as
-// it is now, or "" when the journey must be driven.  A batch of drives
-// that died part-way (the agent harness stops background tasks after two
-// hours, lane waits included) then resumes where it stopped when run
-// again (bts #163).
-func proveAlready(root, recipeID, journey, cmdStr string) string {
+// proveAlready is the line `bts prove run --resume` prints instead of
+// driving a journey whose last drive, with the same command, evidence and
+// verdict file, passed on the code as it is now, or "" when the journey
+// must be driven.  A batch of drives that died part-way (the agent harness
+// stops background tasks after two hours, lane waits included) then
+// resumes where it stopped when run again with --resume (bts #163).  The
+// drive's own script is not in the code fingerprint, so an edited one is
+// not noticed: that is why skipping is asked for, never the default.
+func proveAlready(root, recipeID, journey, cmdStr string, evidence []string, verdict string) string {
 	rec, err := state.LoadProveRecord(root, recipeID)
 	if err != nil || rec == nil {
 		return ""
 	}
 	j := rec.Journeys[journey]
-	if j == nil || j.Deferred != nil || !j.Passed() || j.Run.Command != cmdStr {
+	if j == nil || j.Deferred != nil || !j.Passed() || j.Run.Command != cmdStr ||
+		j.Verdict != verdict || strings.Join(j.Evidence, "\x00") != strings.Join(evidence, "\x00") {
 		return ""
 	}
 	hash, err := engine.CodeHash(root, recipeID)
 	if err != nil || hash == "" || hash != j.Run.CodeHash {
 		return ""
 	}
-	return fmt.Sprintf("[bts] %s already proved on code %s by this drive (%s); not driven again (pass --again to drive it anyway)",
+	return fmt.Sprintf("[bts] %s already proved on code %s by this drive (%s); not driven again (--resume; drop it to drive anyway)",
 		journey, shortHash(hash), j.Run.RunAt)
 }
 
