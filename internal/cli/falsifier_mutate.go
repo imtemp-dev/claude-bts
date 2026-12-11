@@ -13,9 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"reflect"
-	"regexp"
 	"sort"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -218,13 +216,9 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err != nil {
 		return nil, err
 	}
+	// The patch is stored with the run that records it: a run refused or
+	// left unrecorded keeps the earlier run's patch, which a rerun reapplies.
 	rel := filepath.ToSlash(filepath.Join("mutations", o.Inv+".patch"))
-	if err := os.MkdirAll(filepath.Join(state.RecipeDir(root, recipeID), "mutations"), 0755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
-		return nil, fmt.Errorf("store patch: %w", err)
-	}
 	ctx, stop := mutationSignals()
 	defer stop()
 	res, err := runMutation(ctx, root, recipeID, mutationSpec{
@@ -248,6 +242,12 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 		g := ev.Falsifiers[o.Inv]
 		if g == nil || g.Command != f.Command {
 			return fmt.Errorf("%s's falsifier was recorded again while the mutation ran; run the mutation again", o.Inv)
+		}
+		if err := os.MkdirAll(filepath.Join(state.RecipeDir(root, recipeID), "mutations"), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), rel), patch, 0644); err != nil {
+			return fmt.Errorf("store patch: %w", err)
 		}
 		g.Mutation, g.NotMutable = m, ""
 		return nil
@@ -497,7 +497,9 @@ func (e *notRerunError) Error() string {
 	}
 	fmt.Fprintf(&b, "\nFor each, break its guard again in a new patch against the current code: "+
 		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`, "+
-		"or record `--not-mutable \"<reason>\"` if the guard is gone.", e.recipeID)
+		"or record `--not-mutable \"<reason>\"` if the guard is gone.  "+
+		"A patch applies only as written (bts #268): where a reason names text equal to a patch's lines, "+
+		"check that it is still the invariant's guard before breaking it there, since a patch aimed at other code records a kill of a guard it never broke.", e.recipeID)
 	return b.String()
 }
 
@@ -700,12 +702,8 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 	if err != nil {
 		return nil, fmt.Errorf("read the files the patch changes: %w", err)
 	}
-	appliedWith, err := applyMutation(dir, s.Patch)
-	if err != nil {
+	if err := applyMutation(dir, s.Patch); err != nil {
 		return nil, err
-	}
-	if appliedWith != "" {
-		fmt.Fprintf(sink, "[bts] %s: the patch no longer applies with its full context, since lines near the mutation changed; placed with git apply %s\n", s.Inv, appliedWith)
 	}
 	if s.Teardown == "" {
 		if s.WarnSchema {
@@ -766,7 +764,6 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 		Patch:             s.PatchRel,
 		PatchHash:         state.ContentHash(s.Patch),
 		Files:             s.Files,
-		AppliedWith:       appliedWith,
 		Setup:             s.Setup,
 		Teardown:          s.Teardown,
 		Command:           s.Command,
@@ -883,85 +880,36 @@ func warnSchemaMutation(inv string, files []string, sink io.Writer) {
 		"or point the run at a database of its own named after $BTS_RUN_ID.\n", inv, strings.Join(schema, ", "))
 }
 
-// applyMutation applies a mutation patch in dir, a copy of the project:
-// as written, then with one line of context each side (-C1), then, when
-// every hunk removes a line that places it, with none (-C0).  A stored
-// patch carries three lines of context, so an edit near the mutation, a
-// comment included, stopped it applying though the mutated lines were
-// the same, and each round the patch was rebuilt by hand (bts #22).  It
-// returns the option that placed the patch, "" when it applied as
-// written; git apply changes nothing when it fails.
-func applyMutation(dir string, patch []byte) (string, error) {
-	apply := func(opt string) ([]byte, error) {
-		args := []string{"apply", "--whitespace=nowarn"}
-		if opt != "" {
-			args = append(args, opt)
-		}
-		cmd := exec.Command("git", append(args, "-")...)
-		cmd.Dir = dir
-		cmd.Stdin = bytes.NewReader(patch)
-		return cmd.CombinedOutput()
-	}
-	out, err := apply("")
+// applyMutation applies a mutation patch in dir, a copy of the project, as
+// written; nothing in dir changes when it fails.  A stored patch carries
+// three lines of context, so an edit near the lines it changes stops it
+// applying though those lines are the same (bts #22).  Until bts #268 such
+// a patch was placed with less context (git apply -C1, then -C0), wherever
+// git first found a match: with the guard rewritten and the same line in
+// another function, the rerun broke that function and recorded a kill of a
+// guard it never broke.  No rule on the patch alone told such places apart
+// from the right one, so a patch is applied only as written, and a refusal
+// says why (whyStale).  The user's apply.ignoreWhitespace and attributes
+// file are turned off, so git matches lines as written.  git exits 1 when
+// a patch does not apply and 128 when it cannot read one.
+func applyMutation(dir string, patch []byte) error {
+	cmd := exec.Command("git", "-c", "apply.ignoreWhitespace=no", "-c", "core.attributesFile="+os.DevNull,
+		"apply", "--whitespace=nowarn", "-")
+	cmd.Dir = dir
+	cmd.Stdin = bytes.NewReader(patch)
+	out, err := cmd.CombinedOutput()
 	if err == nil {
-		return "", nil
+		return nil
 	}
-	anchored := everyHunkRemoves(patch)
-	opts := []string{"-C1"}
-	if anchored {
-		opts = append(opts, "-C0")
+	said := strings.TrimSpace(string(out))
+	var exit *exec.ExitError
+	switch {
+	case !errors.As(err, &exit):
+		return fmt.Errorf("git apply did not run: %v", err)
+	case exit.ExitCode() != 1:
+		return fmt.Errorf("git apply could not read the patch or write its files (exit %d: %s); a patch it cannot read is written again as `git diff` writes one", exit.ExitCode(), said)
 	}
-	for _, opt := range opts {
-		if _, rerr := apply(opt); rerr == nil {
-			return opt, nil
-		}
-	}
-	why := "the mutated lines changed, so the patch no longer says what to break: write a new mutation against the current code"
-	if !anchored {
-		why = "it does not apply with one line of context either, and a hunk that only adds lines cannot be placed without context: write a new mutation against the current code"
-	}
-	return "", fmt.Errorf("the patch does not apply to the current code: %s (%v: %s)", why, err, strings.TrimSpace(string(out)))
-}
-
-var hunkHeaderRe = regexp.MustCompile(`^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@`)
-
-// everyHunkRemoves reports whether each hunk of a unified diff removes at
-// least one line, which places the hunk when its context is dropped.
-func everyHunkRemoves(patch []byte) bool {
-	count := func(s string) int {
-		if s == "" {
-			return 1
-		}
-		n, _ := strconv.Atoi(s)
-		return n
-	}
-	hunks, oldLeft, newLeft, removes := 0, 0, 0, false
-	for _, line := range strings.Split(string(patch), "\n") {
-		if oldLeft > 0 || newLeft > 0 {
-			switch {
-			case strings.HasPrefix(line, "-"):
-				oldLeft--
-				removes = true
-			case strings.HasPrefix(line, "+"):
-				newLeft--
-			case strings.HasPrefix(line, `\`): // "\ No newline at end of file"
-			default:
-				oldLeft--
-				newLeft--
-			}
-			if oldLeft <= 0 && newLeft <= 0 && !removes {
-				return false
-			}
-			continue
-		}
-		m := hunkHeaderRe.FindStringSubmatch(line)
-		if m == nil {
-			continue
-		}
-		hunks++
-		oldLeft, newLeft, removes = count(m[1]), count(m[2]), false
-	}
-	return hunks > 0
+	return fmt.Errorf("the patch does not apply to the current code: %s (git apply: %s)", whyStale(dir, patch), said)
 }
 
 // copyProjectTo copies the project's files into dir. In a git repository

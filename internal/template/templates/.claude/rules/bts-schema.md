@@ -520,11 +520,13 @@ Only the CLI writes it; never edit it by hand.
   The commands in the copy see `BTS_MUTATION` and `BTS_RUN_ID`.  An
   interrupt (SIGINT, SIGTERM) stops the run in flight with its process
   group, runs the teardown, writes nothing for that run (a rerun keeps
-  the runs that finished) and exits 130.  A patch that no
-  longer applies with its full context, after an edit near the mutation,
-  is placed with `git apply -C1`, then `-C0` when every hunk removes a
-  line, and `applied_with` records which; one whose mutated lines changed
-  is refused, to be written anew.  A run that
+  the runs that finished) and exits 130.  A patch is applied only as
+  written: one that no longer applies, after an edit near the lines it
+  changes, is refused, hunk by hunk, with where text equal to those lines
+  is now and the line the patch was written for (text that may be other
+  code), or that none is left, to be written anew; the patch is stored
+  only with the run that records it.  `applied_with` appears only on runs
+  before bts #268, which placed such a patch with less context.  A run that
   failed for want of a dependency records it as `missing_dependency`, and
   its error names `--setup`, as does a failed run where no setup ran.
   On `--rerun`, a run that stopped before its test (its setup failed in
@@ -532,7 +534,7 @@ Only the CLI writes it; never edit it by hand.
   writes nothing and keeps the previous `mutation`, so it never reads as
   a survivor.  A first run that ran no test is refused, not recorded.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
-  matches the code on disk.
+  matches the code on disk, and never one with `applied_with`.
 - `bts check generated {id}` runs each generator the wireframe's
   `generate` rows name, in row order, stopping at the first failure, and
   writes `generated`: the runs, the rows' paths, `files_hash` over them

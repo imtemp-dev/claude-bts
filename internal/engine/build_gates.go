@@ -217,7 +217,7 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 // one it wrote, and falsifiers_green already requires their tests to pass
 // on the change (trial problem #41).
 func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var unproven, moved, timedOut, survived, stale, retired []string
+	var unproven, moved, timedOut, survived, placed, stale, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
@@ -237,6 +237,10 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 			timedOut = append(timedOut, id)
 		case !f.Mutation.Killed():
 			survived = append(survived, id)
+		case f.Mutation.AppliedWith != "":
+			// Placed with less context before bts #268, wherever git first
+			// matched: it may have broken other lines than the guard.
+			placed = append(placed, id)
 		case currentHash != "" && f.Mutation.BaseHash != currentHash:
 			stale = append(stale, id)
 		}
@@ -253,6 +257,10 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 	}
 	if len(survived) > 0 {
 		parts = append(parts, fmt.Sprintf("the falsifier did not fail in its own test with the guard broken for %s, so it does not test that invariant yet", strings.Join(survived, ", ")))
+	}
+	if len(placed) > 0 {
+		parts = append(parts, fmt.Sprintf("the mutation run for %s placed its patch with less context (git apply -C1 or -C0, before bts #268), "+
+			"so it may have broken other lines than the guard: rerun it, and where the rerun refuses the patch, break the guard again in a new one", strings.Join(placed, ", ")))
 	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after the mutation runs for %s", strings.Join(stale, ", ")))

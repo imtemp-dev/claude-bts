@@ -74,9 +74,17 @@ func TestInterrogatePin_ClosesAFindingFixedAnotherWay(t *testing.T) {
 	}
 
 	// A comment after the last recheck gives the pin a fingerprint no
-	// earlier run recorded files for.
+	// earlier run recorded files for.  A patch applies only as written
+	// (bts #268): the revert written for the file without the comment has
+	// no line after its change, so git looks for it only at the file's end.
 	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode+"# refused by returning False\n"), 0644)
-	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: patch(revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if _, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: patch(revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard); err == nil ||
+		!strings.Contains(err.Error(), "has no line after its change, and git applies such a hunk only to a file that is just its lines; "+
+			"text equal to its lines is at src/relay.py:1 (the patch was written for line 1)") {
+		t.Errorf("a revert written against other code is refused, saying why git does not find it: %v", err)
+	}
+	revertNow := "--- a/src/relay.py\n+++ b/src/relay.py\n@@ -1,3 +1,3 @@\n def allow(x):\n-    return x > 0\n+    return x >= 0\n # refused by returning False\n"
+	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: patch(revertNow), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
