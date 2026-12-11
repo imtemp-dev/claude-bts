@@ -145,8 +145,10 @@ func TestFalsifierMutateRerun_ExitCode(t *testing.T) {
 		{
 			// The patch still applies, but the falsifier now finds its
 			// guard's text in a comment, so it passes with the guard broken.
+			// The comment goes above the code: INV-002's patch ends at the
+			// end of the file, and applies as written only there (bts #268).
 			name:   "a rerun does not kill its falsifier",
-			after:  func(t *testing.T, root, _ string) { writeRelay(t, root, guardedCode+"\n# was: return x > 0\n") },
+			after:  func(t *testing.T, root, _ string) { writeRelay(t, root, "# was: return x > 0\n"+guardedCode) },
 			code:   1,
 			stdout: []string{"INV-001    exit=0   NOT KILLED", killed2, "1 of 2 falsifiers did not fail with their guard broken"},
 			never:  []string{"TIMED OUT", childReturned},

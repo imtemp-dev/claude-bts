@@ -28,3 +28,26 @@ func TestCheckFalsifiersAbleToFail_MutationUnderAnotherCommandIsStale(t *testing
 		t.Fatalf("a run under another command must be stale, got %q", reason)
 	}
 }
+
+// bts #268: before it, a patch that no longer applied as written was
+// placed with less context (applied_with), wherever git first matched, so
+// the kill it recorded may be of other lines than the guard.  Such a run
+// counts for nothing, on the code it ran on too.
+func TestCheckFalsifiersAbleToFail_APatchPlacedWithLessContextDoesNotCount(t *testing.T) {
+	for _, with := range []string{"-C1", "-C0"} {
+		ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+			"INV-001": {Command: "t", Mutation: &state.MutationRun{Command: "t", ExitCode: 1, Expect: "t", Matched: true, BaseHash: "h1", AppliedWith: with}},
+			"INV-002": {Command: "u", Mutation: &state.MutationRun{Command: "u", ExitCode: 1, Expect: "u", Matched: true, BaseHash: "h1"}},
+		}}
+		reason := CheckFalsifiersAbleToFail(ev, []string{"INV-001", "INV-002"}, "h1", "r-1")
+		if !strings.Contains(reason, "the mutation run for INV-001 placed its patch with less context") || strings.Contains(reason, "INV-002") {
+			t.Errorf("%s: only INV-001's run must be refused, as placed: %q", with, reason)
+		}
+		// On code changed since, it is told as placed, which a rerun alone
+		// may not settle.
+		reason = CheckFalsifiersAbleToFail(ev, []string{"INV-001"}, "h2", "r-1")
+		if !strings.Contains(reason, "the mutation run for INV-001 placed its patch with less context") {
+			t.Errorf("%s: a placed run on changed code must be told as placed: %q", with, reason)
+		}
+	}
+}

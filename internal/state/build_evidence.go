@@ -153,10 +153,12 @@ type MutationRun struct {
 	Patch     string   `json:"patch"`
 	PatchHash string   `json:"patch_hash"`
 	Files     []string `json:"files"` // the files the patch changes
-	// AppliedWith is the git apply option that placed the patch when it
-	// no longer applied with its full context: "-C1" (one line each side)
-	// or "-C0" (the removed lines alone), after an edit near the mutation
-	// (bts #22).  Empty when it applied as written.
+	// AppliedWith is set only on runs before bts #268: the git apply option
+	// ("-C1", "-C0") that placed a patch which no longer applied with its
+	// full context, wherever git first matched the lines left, so such a
+	// run may have broken other lines than the ones the patch was written
+	// for.  Gate falsifiers_able_to_fail does not count such a run.  A
+	// patch is now applied only as written, and this stays empty.
 	AppliedWith string `json:"applied_with,omitempty"`
 	// Setup runs in the copy before the falsifier (e.g. dependency install).
 	Setup string `json:"setup,omitempty"`
