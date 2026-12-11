@@ -179,6 +179,15 @@ func TestImplementDone_BuildRecipeNeedsGreenFalsifiers(t *testing.T) {
 		t.Fatalf("expected falsifiers_green block, got %q %q", out.Decision, out.Reason)
 	}
 
+	// A run the timeout killed blocks as a timeout, not as a test that is
+	// not passing (bts #191).
+	ev.Falsifiers["INV-001"].Green = &state.CommandRun{ExitCode: 137, TimedOut: true, CodeHash: hash}
+	_ = state.SaveBuildEvidence(root, id, ev)
+	out, _ = NewStopHandler().Handle(&HookInput{CWD: root, StopHookContent: "<bts>IMPLEMENT DONE</bts>"})
+	if out.Decision != "block" || !strings.Contains(out.Reason, "INV-001 timed out (killed while still running)") || strings.Contains(out.Reason, "not passing") {
+		t.Fatalf("expected a falsifiers_green block naming the timeout, got %q %q", out.Decision, out.Reason)
+	}
+
 	ev.Falsifiers["INV-001"].Green = &state.CommandRun{ExitCode: 0, CodeHash: hash}
 	ev.Falsifiers["INV-001"].Mutation = &state.MutationRun{ExitCode: 1, Matched: true, BaseHash: hash}
 	_ = state.SaveBuildEvidence(root, id, ev)
