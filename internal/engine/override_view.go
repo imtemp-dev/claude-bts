@@ -49,6 +49,20 @@ type OverrideView struct {
 type StaleOverride struct {
 	state.OverrideRecord
 	Why string
+	// Revivable is set when the grant does not apply only because the
+	// round's document is no longer the text the round read, and applies
+	// again once that text is back (OverrideJudge.Verdict).
+	Revivable bool
+}
+
+// Explanation is why the grant does not apply, as the reports print it:
+// Why, and for a revivable grant, that it applies again with the round's
+// text back.
+func (s StaleOverride) Explanation() string {
+	if s.Revivable {
+		return s.Why + "; it applies again once the text the round read is back"
+	}
+	return s.Why
 }
 
 // PassedOverride is an override on the record of a completion marker the
@@ -165,10 +179,10 @@ func RecipeOverrides(root string, r *state.RecipeState) (OverrideView, error) {
 	// is taken once.
 	judge := NewOverrideJudge(root, r.ID)
 	for _, i := range open {
-		if ok, why := judge.Verdict(records, i); ok {
+		if ok, why, revivable := judge.Verdict(records, i); ok {
 			v.InForce = append(v.InForce, records[i])
 		} else {
-			v.Stale = append(v.Stale, StaleOverride{OverrideRecord: records[i], Why: why})
+			v.Stale = append(v.Stale, StaleOverride{OverrideRecord: records[i], Why: why, Revivable: revivable})
 		}
 	}
 	return v, nil

@@ -243,29 +243,48 @@ func (c *OverrideJudge) Subject(gate string) GateSubject {
 // at records[i], and, when it does not, why.  The answer is the stop
 // hook's: state.ActiveOverride's fold over the whole ledger (later records
 // win, a revocation clears), at the gate's subject, choosing this record.
-func (c *OverrideJudge) Verdict(records []state.OverrideRecord, i int) (bool, string) {
+//
+// revivable is set for a grant that does not apply only because the
+// round's document is no longer the text the round read, and that applies
+// again once that text is back.  It is data, not a clause of why, so each
+// reader says what it means for it: the reports that the grant applies
+// again, revoke that the revocation ends that (issue #200's review).
+func (c *OverrideJudge) Verdict(records []state.OverrideRecord, i int) (applies bool, why string, revivable bool) {
 	rec := records[i]
 	s := c.Subject(rec.Gate)
-	if s.None {
-		return false, s.Why
+	if s.None && !s.Changed {
+		return false, s.Why, false
 	}
+	// While the round's document is changed, the grant is judged at the
+	// text the round read: one pinned elsewhere would not apply with that
+	// text back either, so its own mismatch is its reason, and the change
+	// is the reason only for the grant the round's text would revive
+	// (issue #200).
 	st := state.ActiveOverride(records, rec.Gate, s.Doc, s.Rev)
 	switch {
+	case st.Active && st.Index == i && s.Changed:
+		// After a delta round on edited text, that text back leaves rule
+		// 3 blocking DONE, so it revives nothing: the way on is a full
+		// round, as OverridePinFor says.
+		if !RoundTextRestorable(c.root, c.recipeID, s) {
+			return false, s.Why + "; putting that text back leaves rule 3 blocking DONE, so the way on is a full verify round on the current text", false
+		}
+		return false, s.Why, true
 	case st.Active && st.Index == i:
-		return true, ""
+		return true, "", false
 	case rec.Doc != "" && s.Doc != "" && rec.Doc != s.Doc:
-		return false, "granted on " + rec.Doc + ", while the gate reads " + s.Doc
+		return false, "granted on " + rec.Doc + ", while the gate reads " + s.Doc, false
 	case rec.DocHash == "" && s.Doc == state.CodeDoc:
-		return false, "it carries no code fingerprint, and a gate about the code applies only a grant pinned to the code as it is"
+		return false, "it carries no code fingerprint, and a gate about the code applies only a grant pinned to the code as it is", false
 	case rec.DocHash != "" && rec.DocHash != s.Rev:
 		if rec.Doc == state.CodeDoc {
-			return false, "granted on the code as it was, and the code has changed since"
+			return false, "granted on the code as it was, and the code has changed since", false
 		}
 		doc := rec.Doc
 		if doc == "" {
 			doc = "the document"
 		}
-		return false, "granted on a revision of " + doc + " other than the one the gate judges"
+		return false, "granted on a revision of " + doc + " other than the one the gate judges", false
 	}
-	return false, "a later record of the gate takes its place"
+	return false, "a later record of the gate takes its place", false
 }

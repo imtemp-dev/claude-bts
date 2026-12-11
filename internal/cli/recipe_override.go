@@ -304,7 +304,7 @@ var recipeOverrideListCmd = &cobra.Command{
 			}
 			states = recordStates(records, view)
 			for _, s := range view.Stale {
-				why[s.Gate+"\x00"+s.Doc] = s.Why
+				why[s.Gate+"\x00"+s.Doc] = s.Explanation()
 			}
 		}
 		var shown []overrideRow
@@ -469,6 +469,13 @@ func revokeMessage(root string, recipe *state.RecipeState, gate, doc string, rec
 	if i, ok := find(func(st string) bool { return st == stateStale }); ok {
 		for _, s := range before.Stale {
 			if s.Gate == records[i].Gate && s.Doc == records[i].Doc {
+				// Stale only because the document changed since the round:
+				// with the round's text back it would apply again, and
+				// revoked it will not (issue #200).  The verdict says so;
+				// it is not worked out again here (the review's 200-S2).
+				if s.Revivable {
+					return head + " It did not apply — " + s.Why + " — and would have applied again with that text back; revoked, it will not."
+				}
 				return head + " It did not apply — " + s.Why + " — so the gate was already enforced: nothing changes."
 			}
 		}
@@ -520,7 +527,9 @@ func overrideWouldBeRead(r *state.RecipeState, gate string) error {
 // grantPin is what an override of a document gate must name and carry for
 // the gate to apply it: the gate's subject (engine.GateSubject).
 type grantPin struct {
-	Doc string // the document the gate reads
+	// Doc is the document the gate reads: the path --doc gave, or, for
+	// the name the gate's subject gives, the file where its round read it.
+	Doc string
 	Rev string // the revision the gate judges
 	// Named is set when the gate's subject names the document, so --doc
 	// can be left out; a legacy round that names none needs it.
@@ -550,6 +559,15 @@ func grantSubject(root, recipeID, gate, doc string) (grantPin, error) {
 		return grantPin{}, fmt.Errorf("%s reads %s, not %s: an override of it on %s would never apply, "+
 			"yet status, doctor and stats would report it.  Grant it on %s, or leave --doc out", gate, s.Doc, base, base, s.Doc)
 	}
+	// The document's name, as the block's footer gives it, is read where
+	// the gate reads it: a round of docs/draft.md was refused with --doc
+	// draft.md, which resolved to the recipe's directory (issue #200).
+	// The file is passed resolved, since a round of draft.md at the
+	// project root records the path "draft.md", which resolveDocPath
+	// would send to the recipe's directory again (the review's 200-S3).
+	if s.Path != "" && doc == s.Doc {
+		doc = filepath.Join(root, filepath.FromSlash(s.Path))
+	}
 	return grantPin{Doc: doc, Rev: s.Rev, Named: s.Doc != ""}, nil
 }
 
@@ -566,8 +584,10 @@ func (p grantPin) check(gate, hash string) error {
 	if p.Named {
 		advice = "Leave --doc out to grant on the text the gate judges"
 	}
+	// The document by name: p.Doc is a path, --doc's or where the round
+	// read it (the review's 200-N2).
 	return fmt.Errorf("%s judges a revision of %s other than the file --doc names: "+
-		"an override pinned to that text would not apply.  %s", gate, p.Doc, advice)
+		"an override pinned to that text would not apply.  %s", gate, filepath.Base(p.Doc), advice)
 }
 
 // passedSummary names each override a completion marker passed under, for
