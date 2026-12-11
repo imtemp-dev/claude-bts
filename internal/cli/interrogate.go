@@ -621,6 +621,9 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 				} else if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, f.Expect); why != "" {
 					// It failed before its assertion, so it proves nothing (bts #34).
 					f.Status, f.DropReason = state.InterrogateDropped, stoppedReason("on a fresh copy", why, out)
+					if engine.RanNoTest(out, cr.ExitCode) != "" && len(f.ReproFiles) > 0 {
+						f.DropReason += notCollectedHint(f.ReproFiles)
+					}
 					fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, f.DropReason)
 				}
 			}
@@ -934,6 +937,15 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 // assertion (engine.CouldNotRun), with the end of its output.
 func stoppedReason(where, why string, out []byte) string {
 	return fmt.Sprintf("stopped before its assertion %s (%s); output ends: %s", where, why, lastLines(out, 3))
+}
+
+// notCollectedHint is added to the drop reason of a finding whose command
+// ran no test though it brought repro files: the project's runner config
+// (jest roots or testMatch, vitest include, pytest testpaths) left them out
+// (bts #161).
+func notCollectedHint(files []string) string {
+	return fmt.Sprintf("; the test runner collected none of %s: an adversary puts a test where the project's runner config collects it, "+
+		"or names it on the command with that config overridden", strings.Join(files, ", "))
 }
 
 func suspectIDs(s []suspectRun) string {
