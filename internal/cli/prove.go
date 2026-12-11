@@ -113,7 +113,7 @@ var proveRunCmd = &cobra.Command{
 			fmt.Println("\n" + proveFailedLine(journey, j, timeout))
 			os.Exit(1)
 		}
-		fmt.Printf("\n[bts] %s driven: exit=0, %d checks passed, evidence %v → prove.json\n", journey, j.Checks, j.Evidence)
+		fmt.Println("\n" + provePassedLine(journey, j))
 		return nil
 	},
 }
@@ -300,6 +300,9 @@ func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
 		exit += fmt.Sprintf(" TIMED OUT after %ds (killed while still running; pass a larger --timeout if the drive waits for a device or lane)", runTimeout(timeoutSec))
 	}
 	l := fmt.Sprintf("[bts] %s FAILED: %s, checks %d, failed %v, evidence missing %v", journey, exit, j.Checks, j.ChecksFailed, j.EvidenceMissing)
+	if j.Run.CodeHashAtStart != "" {
+		l += ", " + codeMovedText(j.Run)
+	}
 	// A verdict file the drive never finished writing says nothing.
 	switch {
 	case j.Run.TimedOut:
@@ -309,6 +312,21 @@ func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
 		l += ", verdict: no checks recorded"
 	}
 	return l + " → prove.json"
+}
+
+// codeMovedText says why a drive the code changed under does not count,
+// naming both fingerprints (bts #166).
+func codeMovedText(run *state.CommandRun) string {
+	return fmt.Sprintf("the code changed during the drive (code %s at launch, %s at the end), so it proves neither: "+
+		"drive it again without editing the recipe's code files while it runs; if the drive itself writes one of them, make it write elsewhere (under .verify/)",
+		shortHash(run.CodeHashAtStart), shortHash(run.CodeHash))
+}
+
+// provePassedLine is the line `bts prove run` prints for a drive that
+// passed, naming the code it proved.
+func provePassedLine(journey string, j *state.Journey) string {
+	return fmt.Sprintf("[bts] %s driven: exit=0, %d checks passed, evidence %v, code %s → prove.json",
+		journey, j.Checks, j.Evidence, shortHash(j.Run.CodeHash))
 }
 
 func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, verdict string, timeoutSec int, sink io.Writer) (*state.Journey, error) {
@@ -359,6 +377,9 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 	result := "passed"
 	if !j.Passed() {
 		result = "failed"
+		if run.CodeHashAtStart != "" {
+			result = "failed (the code changed during the drive)"
+		}
 	}
 	appendEvidenceChangelog(root, recipeID, "prove",
 		fmt.Sprintf("run %s %s: %s, checks %d (%d failed), evidence %d/%d", journey, result, state.ExitText(run.ExitCode, run.TimedOut),
@@ -477,6 +498,8 @@ func printProveStatus(rec *state.ProveRecord) {
 				status += ": " + j.VerdictError
 			case len(j.ChecksFailed) > 0:
 				status += ": " + strings.Join(j.ChecksFailed, "; ")
+			case j.Run.CodeHashAtStart != "":
+				status += ": " + codeMovedText(j.Run)
 			case j.Verdict != "" && j.Checks == 0 && j.Run.Passed() && len(j.EvidenceMissing) == 0:
 				status += ": no checks recorded"
 			}

@@ -78,7 +78,10 @@ check it made and whether it passed,
 `{"checks": [{"check": "<what it compared>", "pass": true|false, ...}]}`.
 A run counts only when it exits 0, its verdict was written by this run
 with at least one check and no failed one, and every `--evidence` file
-exists and is not empty.  The exit code alone proves nothing: a drive
+exists and is not empty, and the code did not change while it drove: a
+code edit made while the drive waited for a lane leaves a run that proves
+neither version, and `bts prove run` names both fingerprints.  Do not edit
+the recipe's code files while a drive runs; drive again after an edit.  The exit code alone proves nothing: a drive
 that always exits 0 would pass.  When it fails, the app is wrong or the drive is: fix the one
 that is wrong; never weaken the drive to make it pass.
 

@@ -43,9 +43,10 @@ type Journey struct {
 
 // Passed reports whether the journey's last drive exited 0, left every
 // promised piece of evidence and, in its verdict, recorded at least one
-// check and no failed one.
+// check and no failed one, on code that did not change while it drove: a
+// drive the code changed under proves neither version (bts #166).
 func (j *Journey) Passed() bool {
-	if j == nil || !j.Run.Passed() || len(j.EvidenceMissing) > 0 {
+	if j == nil || !j.Run.Passed() || j.Run.CodeHashAtStart != "" || len(j.EvidenceMissing) > 0 {
 		return false
 	}
 	if j.Verdict == "" {

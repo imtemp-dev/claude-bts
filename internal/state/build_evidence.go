@@ -71,6 +71,11 @@ type CommandRun struct {
 	// files as they were, so a gate can tell whether the run still
 	// describes the code on disk.
 	CodeHash string `json:"code_hash,omitempty"`
+	// CodeHashAtStart is the fingerprint when the command started, set only
+	// when the code changed while it ran; CodeHash is the code it ended on.
+	// A prove drive with it set does not pass (state.Journey.Passed, bts
+	// #166); other records only keep it.
+	CodeHashAtStart string `json:"code_hash_at_start,omitempty"`
 	// Setup is the command the run's copy ran first, when it ran in a copy
 	// that needed one.
 	Setup string `json:"setup,omitempty"`
