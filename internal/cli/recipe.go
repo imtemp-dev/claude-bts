@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
+	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
 	"github.com/imtemp-dev/claude-bts/internal/multica"
 	"github.com/imtemp-dev/claude-bts/internal/review"
@@ -205,6 +206,10 @@ var recipeLogCmd = &cobra.Command{
 				return fmt.Errorf("load recipe: %w", err)
 			}
 
+			if err := checkNotSuperseded(root, recipe, phase); err != nil {
+				cmd.SilenceUsage = true
+				return err
+			}
 			// Pre-condition checks for phase transition
 			force, _ := cmd.Flags().GetBool("force")
 			skippedDone, _ := skipsDone(root, recipe, phase)
@@ -1414,6 +1419,31 @@ func doneMarker(recipeType string) string {
 		}
 	}
 	return ""
+}
+
+// endedPhases are the phases a feature item's attempt can end in: a
+// cancel, or the end of the recipe's type (complete, or finalize for a
+// spec-only type).
+var endedPhases = map[string]bool{"cancelled": true, "complete": true, "finalize": true}
+
+// checkNotSuperseded refuses a move that takes a recipe out of an ended
+// phase into a live one while later attempts of its feature item went on
+// without it (feature.Superseded, bts #218).  The feature store's sync
+// refuses to reopen such an attempt, but only after the move is saved, as
+// a warning; and a done attempt taken from complete to implement and back
+// to complete again with new commits was frozen at complete by the second
+// move, so its work reached the store under neither guard.  --force does
+// not pass it: the refusal is about the item's other attempts, not this
+// recipe's gates.  A move into an ended phase is never refused, since
+// putting the recipe back where its attempt ended is the remedy.
+func checkNotSuperseded(root string, recipe *state.RecipeState, newPhase string) error {
+	if !endedPhases[recipe.Phase] || endedPhases[newPhase] {
+		return nil
+	}
+	if why := feature.Superseded(root, recipe.ID); why != "" {
+		return fmt.Errorf("%s stays in %s: %s", recipe.ID, recipe.Phase, why)
+	}
+	return nil
 }
 
 func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase string, force bool) error {
