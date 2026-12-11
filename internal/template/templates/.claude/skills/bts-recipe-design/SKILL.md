@@ -33,6 +33,12 @@ If active:
 
 **Autonomous execution**: This recipe runs without stopping between steps.
 Do NOT pause to summarize or ask the user. Only stop for [CONVERGENCE FAILED] or [DEBATE DEADLOCK].
+At [ROUND CAP], do not stop and do not edit draft.md: tell the user, then follow the order `bts recipe log` printed
+(`bts recipe assess-precheck {id}` prints it again).  When no override can apply to the capped round, it names
+the way out first (restore the round's text, or one more full verify round): take it, then the order.  If the order had
+you grant overrides, say plainly to the user that you granted them yourself because the round cap was reached,
+that nobody approved them, and that the open findings are in final.md's Known Uncertainties; do not call them
+approved.
 
 ## Step 1: Research
 
@@ -87,7 +93,7 @@ If uncertain choices exist:
    user decides, run Skill("bts-adjudicate") on user's decision
 
 ## Step 5: Finalize
-1. Copy `draft.md` to `final.md`.
+1. Copy `draft.md` to `final.md`, unless a stopped loop's order ([ROUND CAP], or finishing open after [CONVERGENCE FAILED]) already wrote final.md from this draft.md with the open findings under its Known Uncertainties: keep that one.
 2. Run Skill("bts-status") with arguments: {id}
 3. Output `<bts>DONE</bts>`.
 

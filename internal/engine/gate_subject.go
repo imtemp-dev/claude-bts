@@ -44,6 +44,10 @@ type GateSubject struct {
 	// the text the round read: DONE would certify text no grant was
 	// weighed on (issue #193).
 	Changed bool
+	// Path is where a verify round read its document, from the project
+	// root (the round's recorded path, else the recipe's directory); ""
+	// for other subjects.  Restoring the round's text writes here.
+	Path string
 	// Why says why, when None.
 	Why string
 }
@@ -113,6 +117,9 @@ func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	path := filepath.Join(state.RecipeDir(root, recipeID), s.Doc)
 	if e.DocPath != "" {
 		path = filepath.Join(root, e.DocPath)
+	}
+	if rel, err := filepath.Rel(root, path); err == nil {
+		s.Path = filepath.ToSlash(rel)
 	}
 	if h, ok, err := state.FileContentHash(path); err == nil && ok && h != s.Rev {
 		s.None, s.Changed = true, true

@@ -27,10 +27,7 @@ import (
 // hands the recipe to (`if isBlueprint(recipe)`); no handler has one
 // today.
 func TestGateRegistry_TypeGuardsMatchRegistry(t *testing.T) {
-	calls := map[string][]string{"EvaluateCompletionEvidence": completionEvidenceGates(t)}
-	for k, v := range gateCalls {
-		calls[k] = v
-	}
+	calls := gateCallsWithEngine(t)
 	fset := token.NewFileSet()
 	files := map[string]*ast.File{}
 	// guards[gate] holds, for each handler that checks the gate, the type

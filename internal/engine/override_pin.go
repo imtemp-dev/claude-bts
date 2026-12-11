@@ -2,7 +2,9 @@ package engine
 
 import (
 	"fmt"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
@@ -15,6 +17,58 @@ type PinRefusal struct {
 }
 
 func (r *PinRefusal) Error() string { return r.Reason + ".\n" + r.Remedy }
+
+// RoundTextRestorable reports whether putting back the text a verify round
+// read, the round's subject s, is a way out: the round's revision is the
+// one rule 3 counts as verified (state.VerifiedRevision), so that text
+// passes rule 3 as well as the override pin.  A delta round on edited
+// text read a revision no full pass verified; with that text back, rule
+// 3 still blocks and only a full round clears it.
+func RoundTextRestorable(root, recipeID string, s GateSubject) bool {
+	if s.Doc == "" || s.Rev == "" {
+		return false
+	}
+	entries, err := state.ReadVerifyLog(root, recipeID)
+	if err != nil {
+		return false
+	}
+	return state.VerifiedRevision(root, recipeID, entries, s.Doc) == s.Rev
+}
+
+// RestoreCommand is the command, run from the project root, that puts
+// back the text a verify round read, the round's subject s, when the
+// local verify snapshot holds that text, else "".  The snapshot is the
+// last full pass's copy of the document (state.SaveVerifySnapshot), so it
+// is the round's text only when its hash is the one the round recorded:
+// never for a delta round on edited text.  The copy writes where the
+// round read the document.
+func RestoreCommand(root, recipeID string, s GateSubject) string {
+	if s.Doc == "" || s.Rev == "" || s.Path == "" {
+		return ""
+	}
+	snap := state.VerifySnapshotPath(root, recipeID, s.Doc)
+	h, ok, err := state.FileContentHash(snap)
+	if err != nil || !ok || h != s.Rev {
+		return ""
+	}
+	rel, err := filepath.Rel(root, snap)
+	if err != nil {
+		return ""
+	}
+	return fmt.Sprintf("cp %s %s", shellWord(filepath.ToSlash(rel)), shellWord(s.Path))
+}
+
+// shellWord quotes s for a POSIX shell when it needs it, so a printed
+// command runs as printed.
+func shellWord(s string) string {
+	safe := func(r rune) bool {
+		return r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_./=:@+,%", r)
+	}
+	if s != "" && strings.IndexFunc(s, func(r rune) bool { return !safe(r) }) < 0 {
+		return s
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
 
 // OverridePin is OverridePinFor the gate's subject now (SubjectOf).
 func OverridePin(root, recipeID, gate string) (GateSubject, error) {
@@ -48,7 +102,16 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 		case GatePinsCode(gate):
 			remedy = "An override that is not pinned would keep applying after the code changes."
 		case s.Changed:
-			remedy = "Restore the text the round read, or run a full verify round on the current text and grant on its findings."
+			// Restoring is offered only where it clears rule 3 too; after a
+			// delta round on edited text it lands on the rule-3 refusal.
+			remedy = "Run a full verify round on the current text, then grant on its findings."
+			if RoundTextRestorable(root, recipeID, s) {
+				remedy = "Restore the text the round read, or run a full verify round on the current text and grant on its findings."
+				if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
+					remedy = "Restore the text the round read with `" + cmd + "`, run from the project root, which discards the edits made since, " +
+						"or run a full verify round on the current text and grant on its findings."
+				}
+			}
 		}
 		return s, &PinRefusal{Reason: s.Why, Remedy: remedy}
 	}

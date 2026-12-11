@@ -112,6 +112,13 @@ The loop runs automatically. It pauses ONLY for:
 - **[CONVERGENCE FAILED]**: Same issues after N iterations
 - **[DEBATE DEADLOCK]**: Experts can't agree after 3 rounds
 
+**[ROUND CAP]** does not pause it: tell the user, then follow the order
+`bts recipe log` printed (`bts-verification-protocol.md § Convergence`).
+If the order had you grant overrides, say plainly to the user that you
+granted them yourself because the round cap was reached, that nobody
+approved them, and that the open findings are in final.md's Known
+Uncertainties; do not call them approved.
+
 ## Completion
 
 The stop hook decides each completion marker and refuses it while any gate

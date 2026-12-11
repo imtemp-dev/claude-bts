@@ -368,7 +368,8 @@ type VerifyLogEntry struct {
 	//
 	// The two halts are terminal in different ways and their remedies
 	// are opposites — convergence says stop and ask the operator a
-	// question, the round cap says stop arguing and go implement — but
+	// question, the round cap says stop arguing, finish with the findings
+	// open and go implement (engine.LoopStop prints both) — but
 	// both wrote the same Status, so the blind-stop message reported
 	// every cap halt as an exhausted max_iterations and told the agent
 	// to hold a decision it did not need. Empty means "not a failure, or

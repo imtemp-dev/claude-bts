@@ -176,7 +176,10 @@ func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 					default:
 						want = engine.GateSubject{Doc: oldDoc, Rev: oldHash, None: oldEntry == nil || changed, Changed: changed}
 					}
-					got.Why = ""
+					// Why and Path say what to do about a subject (Path is
+					// where restoring the round's text writes, bts #29);
+					// no override match reads them.
+					got.Why, got.Path = "", ""
 					if got != want {
 						t.Errorf("%q recipe, %s: the hook matched an override with %+v, now %+v", typ, g.ID, want, got)
 					}

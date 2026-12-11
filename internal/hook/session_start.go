@@ -483,6 +483,11 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 	case recipe.Type == "build" && !state.IsImplementPhase(recipe.Phase):
 		return fmt.Sprintf("Resume /bts-recipe-build %s from its phase.", recipe.ID)
 	case !state.IsImplementPhase(recipe.Phase):
+		// A verify loop that stopped itself is not resumed by assessing
+		// the draft again: the hint is the stop's own (bts #29).
+		if stop, ok := engine.ReadLoopStop(root, recipe); ok && stop.Lifted == "" {
+			return stop.Summary()
+		}
 		return "Run /bts-assess on draft.md to determine next action."
 	}
 

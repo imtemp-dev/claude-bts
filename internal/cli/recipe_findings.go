@@ -319,22 +319,23 @@ first gate not met and what it asks for.`,
 
 		verdict := engine.EvaluateConvergenceWithCap(scoped,
 			settings.Verify.MaxIterations, settings.Verify.MaxRounds)
-		if verdict.CapHit {
-			emitDecision("HALT_CONVERGENCE_FAILED", "verify", verdict.Latest.String(),
-				fmt.Sprintf("round cap reached: %d rounds recorded (verify.max_rounds=%d). "+
-					"Move the open findings to Known Uncertainties with the command that would "+
-					"settle each, then implement.",
-					verdict.Rounds, verdict.RoundCap))
-			return nil
-		}
-		if verdict.Exceeded {
-			emitDecision("HALT_CONVERGENCE_FAILED", "verify", verdict.Latest.String(),
-				fmt.Sprintf("%d consecutive rounds without progress (budget %d); best reached %s",
-					verdict.Streak, verdict.Budget, verdict.Best))
-			return nil
-		}
-
 		last := scoped[len(scoped)-1]
+
+		// A loop that stopped itself halts on the round the log records
+		// failed, as the stop hook's gates do, and says what to do next in
+		// the words every printer of the stop uses (engine.LoopStop, bts
+		// #29).  The decision block carries the one-line summary, since a
+		// JSON string escapes the remedy's lines; the remedy follows it.
+		// Past the spec loop (DONE passed) the stop is history.
+		if last.Status == "failed" {
+			if recipe, rerr := state.LoadRecipeState(root, recipeID); rerr == nil && state.Rule3Applies(recipe.Phase) {
+				if stop := engine.LoopStopAt(root, recipe, last); stop.Lifted == "" {
+					emitDecision("HALT_CONVERGENCE_FAILED", "verify", verdict.Latest.String(), stop.Summary())
+					fmt.Println(stop.Remedy())
+					return nil
+				}
+			}
+		}
 
 		// A document modified after its last verification must be
 		// re-verified before anything else can be decided (rule 3).

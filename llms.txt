@@ -53,7 +53,7 @@ cd your-project && bts init . && claude     # bts init --exclude . for a reposit
 
 | Setting | Default | At the bound |
 |---------|---------|--------------|
-| `verify.max_rounds` | 6 | the open findings move to `## Known Uncertainties` and implementation starts |
+| `verify.max_rounds` | 6 | bts prints the order that finishes with the open findings in final.md's `## Known Uncertainties` (an override per gate on the capped round; after an edit that round did not read, a restore or one full round first), and implementation starts |
 | `verify.max_iterations` | 3 no-progress rounds | the loop stops and asks the user (`bts recipe decision hold`) |
 | `verify.confirm_passes` | 2 | clean full passes over one revision needed for blueprint DONE |
 | `interrogate.max_rescope_rounds` | 4 | scoped interrogate rounds after code changes, then a notice instead of a block |

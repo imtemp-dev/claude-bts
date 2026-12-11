@@ -244,8 +244,6 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		return allow()
 	}
 
-	recipeDir := state.RecipeDir(root, recipe.ID)
-
 	// An open decision is a legitimate reason for the turn to end — the
 	// recipe is waiting on a person, and blocking would make it
 	// impossible to hand the question over. Surface it and allow.
@@ -267,40 +265,52 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 	// round and never stagnated once — and it asked the agent to hold a
 	// decision when what the cap actually says is "stop arguing and go
 	// implement".
-	last, lerr := readLastVerifyEntry(filepath.Join(recipeDir, "verify-log.jsonl"))
-	if lerr == nil && last.Status == "failed" && last.FailedBy == state.FailedByRoundCap {
-		// The owner may raise verify.max_rounds (or turn it off) to run
-		// more rounds; the cap the failed round recorded no longer holds
-		// then, and the next round may run (bts #53).
-		if lifted, now := roundCapLifted(root, recipe.ID, last); lifted {
+	//
+	// What to do next is engine.LoopStop's remedy, which `bts recipe log`,
+	// `bts recipe assess-precheck`, doctor and the session-start hint print
+	// too (bts #29).  The block holds until the order has started: once an
+	// override of a gate the stopped round fails is in force on that round,
+	// the decision to finish with the findings open is recorded, and the
+	// turn may end where the order stands (the hint says what is left).  A
+	// verify fork in flight is the other way out, one more full round.  In
+	// both cases A and B below still apply.  The stop is the log's last
+	// round when it failed, else draft.md's round when that one did: a
+	// clean round on another document logged after it does not lift it.
+	if stop, stopped := engine.ReadLoopStop(root, recipe); stopped {
+		last := &stop.Round
+		running, since := state.VerifyInFlight(root)
+		switch {
+		case stop.Lifted != "":
+			// The owner raised verify.max_rounds (or turned it off) to run
+			// more rounds; the cap the failed round recorded no longer
+			// holds, and the next round may run (bts #53).
 			fmt.Fprintf(os.Stderr, "[bts] round %d on %s hit verify.max_rounds=%d, and the setting is now %s: the next round may run. Record it as usual.\n",
-				last.Iteration, lastVerifyLabel(last), last.RoundCap, now)
-		} else {
-			roundCap := "the round cap"
-			if last.RoundCap > 0 {
-				roundCap = fmt.Sprintf("verify.max_rounds=%d", last.RoundCap)
+				last.Iteration, lastVerifyLabel(last), last.RoundCap, stop.Lifted)
+		case len(stop.InForce) > 0:
+			// Recorded: fall through to A and B.
+		case running:
+			fmt.Fprintf(os.Stderr, "[bts] the verify loop for %s stopped at round %d; a verify fork started at %s is still running, "+
+				"so the turn may end. Record its round when it returns.\n",
+				lastVerifyLabel(last), last.Iteration, since.Local().Format("15:04"))
+		default:
+			var head string
+			if stop.ByCap {
+				roundCap := "the round cap"
+				if last.RoundCap > 0 {
+					roundCap = fmt.Sprintf("verify.max_rounds=%d", last.RoundCap)
+				}
+				head = fmt.Sprintf("The verify loop for %s hit %s with %d critical, %d major, %d minor [resolvable] still open.",
+					lastVerifyLabel(last), roundCap, last.Critical, last.Major, last.EffectiveResolvable())
+			} else {
+				budget := "the convergence budget"
+				if last.Budget > 0 {
+					budget = fmt.Sprintf("verify.max_iterations=%d", last.Budget)
+				}
+				head = fmt.Sprintf("The verify loop for %s gave up: %s was exhausted with %d critical, %d major, %d minor [resolvable] still open.",
+					lastVerifyLabel(last), budget, last.Critical, last.Major, last.EffectiveResolvable())
 			}
-			return blockOutput(fmt.Sprintf(
-				"The verify loop for %s hit %s with %d critical, %d major, %d minor [resolvable] still open. "+
-					"Do not end the turn silently. Stop verifying: move the open findings "+
-					"(`bts recipe findings list --open %s`) into the spec's '## Known Uncertainties' — each with the "+
-					"command that would settle it (Opens-with:) — tell the user, and %s",
-				lastVerifyLabel(last), roundCap, last.Critical, last.Major, last.EffectiveResolvable(), recipe.ID,
-				engine.RoundCapRemedy(recipe.Type),
-			)), nil
+			return blockOutput(head + " Do not end the turn silently.\n" + stop.Remedy()), nil
 		}
-	} else if lerr == nil && last.Status == "failed" {
-		budget := "the convergence budget"
-		if last.Budget > 0 {
-			budget = fmt.Sprintf("verify.max_iterations=%d", last.Budget)
-		}
-		return blockOutput(fmt.Sprintf(
-			"The verify loop for %s gave up: %s was exhausted with %d critical, %d major, %d minor [resolvable] still open. "+
-				"Do not end the turn silently. Tell the user the loop stopped converging (`bts recipe findings list --open %s`), "+
-				"and record the question you need answered with `bts recipe decision hold %s --key <key> --question \"...\"` "+
-				"so it survives this session.",
-			lastVerifyLabel(last), budget, last.Critical, last.Major, last.EffectiveResolvable(), recipe.ID, recipe.ID,
-		)), nil
 	}
 
 	// A. Verification produced but never recorded.
@@ -374,30 +384,6 @@ func decisionSummary(open []state.DecisionState) string {
 		keys = append(keys, d.Key)
 	}
 	return strings.Join(keys, ", ")
-}
-
-// roundCapLifted reports whether verify.max_rounds now lets another round
-// run on the document a round-cap failure stopped: the setting is off, or
-// raised above both the cap that round recorded and the rounds the
-// document has (bts #53).  now is the setting, for the note.  A settings
-// or log read error keeps the block the log already asks for.
-func roundCapLifted(root, recipeID string, last *state.VerifyLogEntry) (lifted bool, now string) {
-	settings, err := engine.LoadSettings(root)
-	if err != nil {
-		return false, ""
-	}
-	current := settings.Verify.MaxRounds
-	if current == 0 {
-		return true, "0 (no cap)"
-	}
-	if current <= last.RoundCap {
-		return false, ""
-	}
-	entries, err := state.ReadVerifyLog(root, recipeID)
-	if err != nil {
-		return false, ""
-	}
-	return len(state.VerifyEntriesForDoc(entries, last.Doc)) < current, fmt.Sprintf("%d", current)
 }
 
 // lastVerifyLabel names the document a verify entry belongs to, falling
@@ -475,128 +461,58 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		return blockOutput("No verification.md found. Run /bts-verify on draft.md before completing."), nil
 	}
 
-	// 2. Check verify-log has passing entry.
+	// 2. The gates about the spec document's verify round: its counts,
+	// its status, the completion evidence (2a) and the findings ledger
+	// (2a-bis).  engine.SpecRoundGates evaluates them in this order, and
+	// the round-cap remedy lists the same ones as the grants its order
+	// needs, so the two cannot disagree on which gates a capped round
+	// fails (bts #29).
 	//
-	// Prefer the spec document's OWN verification state. Before v0.10 the
-	// log was undifferentiated, so a wireframe.md round could satisfy this
-	// gate for draft.md — the counts checked belonged to a different
-	// document. state.VerifyEntriesForDoc falls back to the whole stream
-	// for legacy logs that record no doc, so old recipes are unaffected.
+	// The round is the spec document's OWN (engine.SpecRound): before
+	// v0.10 a wireframe.md round could satisfy this gate for draft.md.
+	// gateBlock matches an override with what the gate judges by
+	// engine.SubjectOf, which the reports read too, so they cannot
+	// disagree with the gate about whether an override applies (#182).
 	//
-	// The round comes from engine.SpecRound, and gateBlock matches an
-	// override with what the gate judges by engine.SubjectOf, which the
-	// reports read too, so they cannot disagree with the gate about
-	// whether an override applies (issue #182).
-	lastEntry, _ := engine.SpecRound(root, recipe.ID)
+	// Every unmet evidence condition has to be excused, not just the one
+	// the evaluator names first: a grant of `verification_not_passed`
+	// must not carry full_pass, dimensions and replication with it.  And
+	// the ledger has to agree that nothing is still owed: a verifier that
+	// simply stopped reporting eight majors produced a clean round, the
+	// ledger demoted all eight to `unreported`, two such rounds confirmed
+	// each other, and DONE went through with eight findings nobody had
+	// resolved.  The ledger is the one record that survives a round going
+	// quiet; with two clean rounds required, whatever goes `unreported`
+	// on the first is confirmed `fixed` on the second.
+	lastEntry, roundGates, rerr := engine.SpecRoundGates(root, recipe.ID)
 	if lastEntry == nil {
 		return blockOutput("No verification log found. Run verification before completing."), nil
 	}
-
-	resolvable := lastEntry.EffectiveResolvable()
-	if lastEntry.Critical > 0 || lastEntry.Major > 0 || resolvable > 0 {
-		if out, blocked := h.gateBlock(root, recipe.ID, "verification_not_passed",
-			fmt.Sprintf(
-				"Verification not passed for %s: %d critical, %d major, %d minor [resolvable] remain. Fix and re-verify. Deferred minors are runtime watch-items and do not block here.",
-				lastEntry.Doc, lastEntry.Critical, lastEntry.Major, resolvable,
-			)); blocked {
-			return out, nil
-		}
+	if rerr != nil {
+		fmt.Fprintf(os.Stderr, "[bts] warning: read verify-log: %v\n", rerr)
 	}
-
+	// A verify loop that stopped itself is finished by its order, not by
+	// fixing and re-verifying: the gate's block is the stop's remedy
+	// (engine.LoopStop), as every other printer of the stop prints it, in
+	// place of the gate's own advice and grant footer (bts #29).
+	var stop *engine.LoopStop
 	if lastEntry.Status == "failed" {
-		budget := "unrecorded"
-		if lastEntry.Budget > 0 {
-			budget = fmt.Sprintf("verify.max_iterations=%d", lastEntry.Budget)
+		if s := engine.LoopStopAt(root, recipe, *lastEntry); s.Spec && s.Lifted == "" {
+			stop = &s
 		}
-		if out, blocked := h.gateBlock(root, recipe.ID, "convergence_budget",
-			fmt.Sprintf(
-				"Last verification round is marked failed (convergence budget exhausted under %s). "+
-					"The loop stopped making progress — resolve with the user rather than re-emitting DONE. "+
-					"See `bts recipe findings list --open` for the findings that would not clear.",
-				budget,
-			)); blocked {
+	}
+	for _, g := range roundGates {
+		if stop == nil {
+			if out, blocked := h.gateBlock(root, recipe.ID, g.Gate, g.Body); blocked {
+				return out, nil
+			}
+			continue
+		}
+		head := fmt.Sprintf("DONE is held by %s: the verify loop stopped at round %d on %s with %d critical, %d major, %d minor [resolvable] open, "+
+			"and no override of the gate is in force.\n",
+			g.Gate, lastEntry.Iteration, lastVerifyLabel(lastEntry), lastEntry.Critical, lastEntry.Major, lastEntry.EffectiveResolvable())
+		if out, blocked := h.gateBlockAs(root, recipe.ID, g.Gate, head+stop.Remedy()); blocked {
 			return out, nil
-		}
-	}
-
-	// 2a. Completion evidence: the clean result must come from a strong
-	// enough measurement, repeated on one revision. This subsumes the
-	// old full-pass-only rule and adds the two conditions that rule was
-	// missing — every dimension, and replication. See
-	// engine/completion_evidence.go for the measurements behind it.
-	//
-	// Entries written before the scope flag existed carry FullPass=false
-	// with no Doc; only enforce when the log is doc-scoped (v0.10+).
-	if lastEntry.Doc != "" {
-		confirmPasses := 2
-		if s, serr := engine.LoadSettings(root); serr == nil {
-			confirmPasses = s.Verify.ConfirmPasses
-		}
-		history, herr := state.ReadVerifyLog(root, recipe.ID)
-		if herr != nil {
-			fmt.Fprintf(os.Stderr, "[bts] warning: read verify-log: %v\n", herr)
-		}
-		scoped := state.VerifyEntriesForDoc(history, lastEntry.Doc)
-		if ev := engine.EvaluateCompletionEvidence(scoped, confirmPasses); !ev.Confirmed {
-			// EVERY unmet condition has to be excused, not just the one
-			// the evaluator names first. Reporting one at a time meant a
-			// grant of `verification_not_passed` — the condition an
-			// unclean round fails before any other is even looked at —
-			// carried full_pass, dimensions and replication with it.
-			for _, f := range ev.Failures {
-				if out, blocked := h.gateBlock(root, recipe.ID, f.Gate,
-					fmt.Sprintf(
-						"%s cannot be finalized on the evidence recorded: %s.\n%s",
-						lastEntry.Doc, f.Reason, f.Remedy,
-					)); blocked {
-					return out, nil
-				}
-			}
-		}
-	}
-
-	// 2a-bis. The findings ledger has to agree that nothing is still
-	// owed. `absence_is_not_closure` was in the gate registry as a hard
-	// gate but blocked nothing: the completion path reads verify-log
-	// TOTALS, and a round's totals come from the same <bts-findings>
-	// block the verifier writes. So a verifier that simply stopped
-	// reporting eight majors produced a clean round, the ledger demoted
-	// all eight to `unreported`, two such rounds confirmed each other,
-	// and DONE went through with eight findings nobody had resolved.
-	//
-	// The ledger is the one record that survives a round going quiet, so
-	// it is the one that can say so. This is satisfiable by construction:
-	// with two clean rounds required, whatever goes `unreported` on the
-	// first is confirmed `fixed` on the second, because a clean round
-	// leaves every anchor quiet.
-	if lastEntry.Doc != "" {
-		if states, ferr := state.LoadFindings(root, recipe.ID, lastEntry.Doc); ferr == nil {
-			var owed []string
-			for _, st := range states {
-				if state.NotClosed(st.Status) {
-					owed = append(owed, fmt.Sprintf("%s [%s] %s", st.ID, st.Status, firstLine(st.Title)))
-				}
-			}
-			if len(owed) > 0 {
-				shown := owed
-				if len(shown) > 5 {
-					shown = shown[:5]
-				}
-				body := fmt.Sprintf(
-					"%d finding(s) in the ledger for %s are still owed — neither confirmed fixed nor dismissed:\n  %s",
-					len(owed), lastEntry.Doc, strings.Join(shown, "\n  "))
-				if len(owed) > len(shown) {
-					body += fmt.Sprintf("\n  ... and %d more", len(owed)-len(shown))
-				}
-				body += "\n\nA finding that stopped being reported is `unreported`, not fixed: absence is equally the " +
-					"signature of a repair and of a verifier rewording the same defect. Resolve them and re-verify, or " +
-					"dismiss the ones that are not defects with `bts recipe findings dismiss`. " +
-					"See `bts recipe findings list " + recipe.ID + " --doc " + lastEntry.Doc + " --open`."
-				if out, blocked := h.gateBlock(root, recipe.ID, "absence_is_not_closure",
-					body); blocked {
-					return out, nil
-				}
-			}
 		}
 	}
 
@@ -625,12 +541,21 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	if lastEntry.MinorDeferred > 0 {
 		specPath := engine.SpecFile(root, recipe.ID)
 		if all, _, uerr := engine.CheckKnownUncertainties(specPath); uerr == nil && len(all) == 0 {
+			body := fmt.Sprintf(
+				"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line, re-run /bts-verify (the append is a modification — rule 3), then re-emit DONE.",
+				lastEntry.MinorDeferred, filepath.Base(specPath))
+			if stop != nil {
+				// The verify loop stopped: an edit to draft.md is the dead
+				// end the round-cap order exists to avoid (bts #29).  The
+				// entries go in final.md, which no round reads.
+				body = fmt.Sprintf(
+					"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). "+
+						"The verify loop has stopped, so do not edit %s: write them in final.md, as the order "+
+						"`bts recipe assess-precheck %s` prints says, then re-emit DONE.",
+					lastEntry.MinorDeferred, filepath.Base(specPath), lastEntry.Doc, recipe.ID)
+			}
 			// Pinned to the round, though it reads the spec file: issue #195.
-			if out, blocked := h.gateBlock(root, recipe.ID, "deferred_minors_declared",
-				fmt.Sprintf(
-					"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line, re-run /bts-verify (the append is a modification — rule 3), then re-emit DONE.",
-					lastEntry.MinorDeferred, filepath.Base(specPath),
-				)); blocked {
+			if out, blocked := h.gateBlock(root, recipe.ID, "deferred_minors_declared", body); blocked {
 				return out, nil
 			}
 		}
@@ -659,11 +584,21 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 				// SubjectOf gives engine.SpecFileSubject). (Step 2c has the
 				// same shape and the same gap; it is left alone here
 				// rather than changed unmeasured: issue #195.)
-				if out, blocked := h.gateBlock(root, recipe.ID, "falsifier_assigned",
-					fmt.Sprintf(
-						"%s declares %d invariant(s) with no falsifier: %s. Add a row naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify (the edit is a modification — rule 3) and re-emit DONE.",
-						filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "),
-					)); blocked {
+				body := fmt.Sprintf(
+					"%s declares %d invariant(s) with no falsifier: %s. Add a row naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify (the edit is a modification — rule 3) and re-emit DONE.",
+					filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "))
+				if stop != nil {
+					// The verify loop stopped: re-verifying draft.md is not
+					// the way on (bts #29), and final.md is draft.md plus its
+					// Known Uncertainties, so the order's grant on final.md
+					// records the gap.
+					body = fmt.Sprintf(
+						"%s declares %d invariant(s) with no falsifier: %s. The verify loop has stopped, so do not edit %s: "+
+							"once final.md is written, grant falsifier_assigned on it as the order `bts recipe assess-precheck %s` prints says, "+
+							"name the missing falsifiers to the user, then re-emit DONE.",
+						filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "), lastEntry.Doc, recipe.ID)
+				}
+				if out, blocked := h.gateBlock(root, recipe.ID, "falsifier_assigned", body); blocked {
 					return out, nil
 				}
 			}
@@ -674,26 +609,14 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// (rule 8, {gate: hard}). The simulate-at-least-once gate (old rule 5)
 	// is gone with simulation itself (prove-stage-design.md, decision 6).
 	if recipe.Type == "blueprint" {
-		entries, cerr := state.ReadChangelog(root, recipe.ID)
+		owed, cerr := engine.SyncCheckOwed(root, recipe.ID)
 		if cerr != nil {
 			return blockOutput(fmt.Sprintf(
 				"Cannot read changelog.jsonl (%v). Rule 4 requires every action logged; the sync-check completion gate needs the log.",
 				cerr,
 			)), nil
 		}
-		lastModify := -1
-		lastSyncCheckPass := -1
-		for i, e := range entries {
-			switch e.Action {
-			case "draft", "improve", "comment-apply":
-				lastModify = i
-			case "sync-check":
-				if strings.HasPrefix(e.Result, "pass") {
-					lastSyncCheckPass = i
-				}
-			}
-		}
-		if lastSyncCheckPass == -1 || lastSyncCheckPass < lastModify {
+		if owed {
 			return blockOutput(
 				"sync-check has not passed since the last draft modification. Rule 8: run /bts-sync-check (it logs a pass entry via `bts sync-check`), then re-emit DONE."), nil
 		}
@@ -1172,6 +1095,19 @@ func (h *stopHandler) gateBlock(root, recipeID, gate, body string) (*HookOutput,
 		body += "\n\n" + footer
 	}
 	return blockOutput(body), true
+}
+
+// gateBlockAs is gateBlock with a block that already says how to proceed
+// past the gate, so no grant footer is added: a stopped verify loop's
+// remedy names its grants itself (engine.LoopStop).
+func (h *stopHandler) gateBlockAs(root, recipeID, gate, block string) (*HookOutput, bool) {
+	subject := engine.SubjectOf(root, recipeID, gate)
+	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
+		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		h.apply(*rec)
+		return nil, false
+	}
+	return blockOutput(block), true
 }
 
 // overrideFooter names how to record a decision to proceed past gate,

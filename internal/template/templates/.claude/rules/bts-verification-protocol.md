@@ -307,7 +307,12 @@ cap below still apply to them.
   minor_resolvable)` triple reached so far **by an earlier round of the
   same measurement class** → the round is logged with
   `status: failed`, `bts recipe log` exits non-zero with
-  `[CONVERGENCE FAILED]`, and the loop MUST stop and ask the user.
+  `[CONVERGENCE FAILED]`, and the loop MUST stop and ask the user:
+  hold the question with `bts recipe decision hold`, and grant nothing
+  before the answer.  To fix the findings is one more full verify round;
+  to finish with them open is the round cap's order below, with the
+  user's answer as each grant's reason.  When the budget and the cap fire
+  on one round, the log records the budget, and its remedy holds.
   Progress is measured lexicographically: fewer criticals beats fewer
   majors beats fewer resolvable minors. Deferred minors and info are
   excluded — they never block completion, so churn in them must not
@@ -346,12 +351,50 @@ cap below still apply to them.
   the document improving, and each was found only after a recipe had
   already escaped through it. The cap makes no judgement. It counts.
 
-  At the cap, the answer is not another round. Move the open findings to
-  `## Known Uncertainties`, each with the `Opens-with:` command that
-  would settle it, and start implementing — a compiler and one test run
-  answer in seconds what the next round would spend a full document read
-  arguing about.  A design or analyze recipe has no implement phase: it
-  finalizes instead (draft.md to final.md).  When the owner raises
+  At the cap, the answer is not another round, and not an edit either:
+  an edit to draft.md takes it off the text the capped round judged, and
+  no override applies to that round after it.  `bts recipe log`, the
+  stop hook and `bts recipe assess-precheck` print one order, with its
+  commands, and doctor and the session-start hint print it as one line:
+
+  1. Tell the user, and leave draft.md as the capped round read it.
+  2. Copy draft.md to final.md, add each open finding under final.md's
+     `## Known Uncertainties` as a `### U-NNN` entry with its
+     `Opens-with:` command, and register it with
+     `bts recipe log <id> --action finalize --output final.md`.
+  3. Grant each gate DONE names on the round, with the findings it
+     excuses and the cap as its reason.  A blueprint's
+     `falsifier_assigned`, when owed, comes after step 2: it reads
+     final.md.
+  4. Do what takes no override (a blueprint's `/bts-sync-check`, open
+     decisions, other edited documents), finish as the recipe's Finalize
+     step says, which keeps this final.md, and emit DONE.
+  5. In the message to the user, say plainly that the session granted
+     these overrides itself because the round cap was reached, that
+     nobody approved them, and that the open findings are recorded under
+     final.md's `## Known Uncertainties`.  Never call them approved.
+
+  A recipe with an implement phase then implements: a compiler and one
+  test run answer in seconds what the next round would spend a full
+  document read arguing about.  A design or analyze recipe has none, and
+  its final.md carries the open findings on to the recipe that builds on
+  it.  To fix findings instead, delete final.md if step 2 wrote it and
+  run one more full verify round on the fixed text; a delta round does
+  not clear an edit to draft.md.
+
+  When no override can apply to the capped round, what is printed names
+  the way out first, then the order.  If draft.md changed since the
+  round, put back the text it read (a `cp` from the local verify
+  snapshot, printed when the snapshot holds that text) or run one more
+  full round.  If the round was a delta round on text edited since the
+  last full pass, only the full round clears rule 3, so no restore is
+  offered.  A round that recorded no revision takes one more full round
+  recorded with `--doc`.
+
+  A build or fix recipe is outside this order: its completion gates do
+  not read the round's status, and `bts recipe log` gives it the advice
+  it gave before: move the open findings into the spec's Known
+  Uncertainties and start implementing.  When the owner raises
   `verify.max_rounds` above the rounds recorded, or sets it to 0, the
   next round may run, and the stop hook lets the turn end for it.
 

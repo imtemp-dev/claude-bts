@@ -38,6 +38,7 @@ var gateCalls = map[string][]string{
 	"CheckModifyScope":      {"modify_scope_respected"},
 	"DirtyVerifiedDocs":     {"verify_after_modification"},
 	"ReadChangelog":         {"sync_check_before_final"},
+	"SyncCheckOwed":         {"sync_check_before_final"},
 }
 
 // buildPreconditions are names buildSpecGate returns for a record it
@@ -59,10 +60,7 @@ var buildPreconditions = map[string]bool{
 // listed call, is invisible here; the completion handlers' structural
 // checks (a missing file, an unfinished task) are of that kind.
 func TestGateRegistry_MarkersMatchHandlers(t *testing.T) {
-	calls := map[string][]string{"EvaluateCompletionEvidence": completionEvidenceGates(t)}
-	for k, v := range gateCalls {
-		calls[k] = v
-	}
+	calls := gateCallsWithEngine(t)
 
 	registry := map[string]engine.HardGate{}
 	for _, g := range append(append([]engine.HardGate{}, engine.HardGates...), engine.InvariantGates...) {
@@ -266,7 +264,31 @@ func stringLit(e ast.Expr) (string, bool) {
 // can report: every `Gate: "..."` literal in completion_evidence.go.
 func completionEvidenceGates(t *testing.T) []string {
 	t.Helper()
-	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "engine", "completion_evidence.go"), nil, parser.SkipObjectResolution)
+	return engineGateLiterals(t, "completion_evidence.go")
+}
+
+// gateCallsWithEngine is gateCalls plus the engine functions whose gates
+// are read from their source: EvaluateCompletionEvidence, and
+// SpecRoundGates, which reports its own `Gate: "..."` literals and the
+// evidence gates it passes on (handleSpecDone's step 2, bts #29).
+func gateCallsWithEngine(t *testing.T) map[string][]string {
+	t.Helper()
+	evidence := completionEvidenceGates(t)
+	calls := map[string][]string{
+		"EvaluateCompletionEvidence": evidence,
+		"SpecRoundGates":             append(engineGateLiterals(t, "spec_round_gates.go"), evidence...),
+	}
+	for k, v := range gateCalls {
+		calls[k] = v
+	}
+	return calls
+}
+
+// engineGateLiterals reads every `Gate: "..."` literal in one file of
+// internal/engine.
+func engineGateLiterals(t *testing.T, file string) []string {
+	t.Helper()
+	f, err := parser.ParseFile(token.NewFileSet(), filepath.Join("..", "engine", file), nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -284,7 +306,7 @@ func completionEvidenceGates(t *testing.T) []string {
 		return true
 	})
 	if len(set) == 0 {
-		t.Fatal("completion_evidence.go names no gates; the parse is out of date")
+		t.Fatalf("%s names no gates; the parse is out of date", file)
 	}
 	out := make([]string, 0, len(set))
 	for id := range set {

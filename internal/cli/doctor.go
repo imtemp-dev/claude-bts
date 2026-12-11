@@ -167,7 +167,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 		manifest, _ := state.LoadManifest(root, recipe.ID)
 		issues = append(issues, checkManifestConsistency(recipeDir, recipe.ID, manifest)...)
-		issues = append(issues, checkVerifyLog(recipeDir, recipe.ID, view)...)
+		issues = append(issues, recipeVerifyIssues(root, recipe, view)...)
 		issues = append(issues, checkFlowCompliance(recipeDir, recipe, view)...)
 		issues = append(issues, checkOpenComments(recipeDir, recipe.ID, recipe.Phase)...)
 		issues = append(issues, checkTestResultsProvenance(root, recipe.ID)...)
@@ -492,6 +492,53 @@ func checkOpenDecisions(root, recipeID string) []doctorIssue {
 	return issues
 }
 
+// verifyFixHint is checkVerifyLog's fix for open criticals and majors on a
+// loop still running.
+const verifyFixHint = "Fix issues and re-run /bts-verify"
+
+// recipeVerifyIssues is checkVerifyLog for the recipe, with a stopped
+// loop's remedy as the fix: a loop that stopped itself is not fixed by
+// another round (bts #29, engine.LoopStop).
+func recipeVerifyIssues(root string, recipe *state.RecipeState, view engine.OverrideView) []doctorIssue {
+	issues := checkVerifyLog(state.RecipeDir(root, recipe.ID), recipe.ID, view)
+	if stop, ok := engine.ReadLoopStop(root, recipe); ok && stop.Lifted == "" {
+		// checkVerifyLog's error is about the log's last round: its fix is
+		// the stop's summary only when that round is the stop's.
+		same := false
+		if entries, _ := state.ReadVerifyLog(root, recipe.ID); len(entries) > 0 {
+			last := entries[len(entries)-1]
+			same = last.Doc == stop.Round.Doc && last.Iteration == stop.Round.Iteration
+		}
+		named := false
+		for i := range issues {
+			if same && issues[i].fix == verifyFixHint {
+				issues[i].fix = stop.Summary()
+				named = true
+			}
+		}
+		// The check above reads the log's last round, and only its
+		// criticals and majors: a loop stopped with minors open, or on
+		// draft.md's round with another document's round logged after
+		// it, still holds DONE.
+		if !named {
+			issues = append(issues, doctorIssue{"warning", "flow",
+				fmt.Sprintf("verify-log: the verify loop stopped itself on round %d of %s",
+					stop.Round.Iteration, lastVerifyDoc(stop.Round)),
+				stop.Summary()})
+		}
+	}
+	return issues
+}
+
+// lastVerifyDoc is a round's document, draft.md for a legacy round that
+// recorded none.
+func lastVerifyDoc(e state.VerifyLogEntry) string {
+	if e.Doc == "" {
+		return "draft.md"
+	}
+	return e.Doc
+}
+
 // checkVerifyLog checks the verify log against the changelog, and its last
 // round for open criticals and majors.  Those are a note, not an error,
 // once <bts>DONE</bts> passed under an override of verification_not_passed
@@ -520,7 +567,7 @@ func checkVerifyLog(recipeDir string, recipeID string, view engine.OverrideView)
 				issues = append(issues, doctorIssue{"info", "flow",
 					open + ", but verification_not_passed is overridden (" + how + ")", ""})
 			} else {
-				issues = append(issues, doctorIssue{"error", "flow", open, "Fix issues and re-run /bts-verify"})
+				issues = append(issues, doctorIssue{"error", "flow", open, verifyFixHint})
 			}
 		}
 	}
