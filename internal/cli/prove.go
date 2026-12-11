@@ -124,15 +124,11 @@ var proveRunCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if run.StoppedWaiting {
-			fmt.Println("\n" + stoppedWaitingLine(journey+" drive", run, "prove.json"))
+		line, passed := proveRunOutcome(journey, j, run, timeout)
+		fmt.Println("\n" + line)
+		if !passed {
 			os.Exit(1)
 		}
-		if !j.Passed() {
-			fmt.Println("\n" + proveFailedLineFor(journey, j, timeout, run))
-			os.Exit(1)
-		}
-		fmt.Println("\n" + provePassedLine(journey, j))
 		return nil
 	},
 }
@@ -343,6 +339,23 @@ func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
 
 // proveFailedLineFor is proveFailedLine that, for a drive given the start
 // signal, says whether it had signalled its start when it was stopped.
+// proveRunOutcome is the line `bts prove run` prints for a drive and
+// whether it passed: stopped while waiting and not driven (no journey
+// recorded) come before failed and passed.
+func proveRunOutcome(journey string, j *state.Journey, run *shellRun, timeoutSec int) (string, bool) {
+	switch {
+	case run != nil && run.StoppedWaiting:
+		return stoppedWaitingLine(journey+" drive", run, "prove.json"), false
+	case notDriven(run):
+		return notDrivenLine(journey, run), false
+	case j == nil:
+		return fmt.Sprintf("[bts] %s: no drive recorded", journey), false
+	case !j.Passed():
+		return proveFailedLineFor(journey, j, timeoutSec, run), false
+	}
+	return provePassedLine(journey, j), true
+}
+
 func proveFailedLineFor(journey string, j *state.Journey, timeoutSec int, run *shellRun) string {
 	exit := fmt.Sprintf("exit=%d", j.Run.ExitCode)
 	if j.Run.TimedOut {
@@ -357,6 +370,10 @@ func proveFailedLineFor(journey string, j *state.Journey, timeoutSec int, run *s
 	l := fmt.Sprintf("[bts] %s FAILED: %s, checks %d, failed %v, evidence missing %v", journey, exit, j.Checks, j.ChecksFailed, j.EvidenceMissing)
 	if j.Run.CodeHashAtStart != "" {
 		l += ", " + codeMovedText(j.Run)
+	}
+	if run != nil && run.NotReady != "" {
+		// It reported the target not ready, then the timeout stopped it.
+		l += ", it had reported the target not ready: " + run.NotReady
 	}
 	// A verdict file the drive never finished writing says nothing.
 	switch {
@@ -389,6 +406,21 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 	return j, err
 }
 
+// notDriven reports a drive that, with its lane held, found the target not
+// fit to drive and wrote why to BTS_NOT_READY_FILE (bts #87): no verdict
+// either way, so nothing is recorded.  A drive the timeout or an interrupt
+// stopped is recorded as such, whatever its trap wrote.
+func notDriven(run *shellRun) bool {
+	return run != nil && run.NotReady != "" && !run.TimedOut && !run.Interrupted
+}
+
+// notDrivenLine is the line for a drive that reported the target not
+// ready: nothing was recorded, so the journey's last drive stands.
+func notDrivenLine(journey string, run *shellRun) string {
+	return fmt.Sprintf("[bts] %s not driven: %s; nothing recorded in prove.json (an earlier drive, if any, stands): "+
+		"make the target ready and drive it again", journey, run.NotReady)
+}
+
 // executeProveRunWait is executeProveRun with the start signal and a wait
 // budget (bts #163).  A drive stopped while waiting for its lane or device
 // records nothing in prove.json and returns a nil journey: it never drove.
@@ -413,13 +445,18 @@ func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []stri
 		return nil, nil, err
 	}
 	started := time.Now()
-	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap}, "prove-"+journey+".log", sink)
+	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap, NotReadySignal: true}, "prove-"+journey+".log", sink)
 	if err != nil {
 		return nil, nil, err
 	}
 	if sr.StoppedWaiting {
 		appendEvidenceChangelog(root, recipeID, "prove",
 			fmt.Sprintf("run %s stopped while waiting: no start signal within %ds; not recorded", journey, waitSec), "")
+		return nil, sr, nil
+	}
+	if notDriven(sr) {
+		appendEvidenceChangelog(root, recipeID, "prove",
+			fmt.Sprintf("run %s not driven: %s; not recorded", journey, sr.NotReady), "")
 		return nil, sr, nil
 	}
 	checks, failed, verdictErr := readVerdict(filepath.Join(root, verdict), started)
@@ -451,6 +488,9 @@ func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []stri
 		result = "failed"
 		if run.CodeHashAtStart != "" {
 			result = "failed (the code changed during the drive)"
+		}
+		if sr.NotReady != "" {
+			result = "failed (after reporting the target not ready: " + sr.NotReady + ")"
 		}
 	}
 	appendEvidenceChangelog(root, recipeID, "prove",

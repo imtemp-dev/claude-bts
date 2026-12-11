@@ -83,6 +83,12 @@ placeholders:
 - **Doctor:** one read-only check that the instance is worth driving: the
   drive will run this checkout's current build, not an installed copy, and
   for a service the process is up, the port is ours and auth is valid.
+  On a target other worktrees share (a simulator, an emulator, a device),
+  it reads the build's identity from the target itself (the installed
+  app's version or a fingerprint built into it), never from a file in
+  this checkout, which cannot see another worktree's install, and it runs
+  inside the drive once the lane is held: a check before the lane can be
+  undone by another worktree's install during the wait.
 - **Drive:** the harness recipe with real handles from this repository
   (selectors, commands, routes, event fixtures), not examples.  Each
   journey's drive is one command that `bts prove run --cmd` runs from the
@@ -93,11 +99,22 @@ placeholders:
   one entry per end-state comparison (`bts prove run --verdict` passes a
   journey only with at least one check and none failed).  Every file it
   names as evidence exists and is non-empty after a passing run.  A drive
-  that waits for a shared device or lane (a lock) touches
-  `$BTS_STARTED_FILE` right after it holds it, before it clears old
-  evidence or launches (`[ -z "$BTS_STARTED_FILE" ] || touch
-  "$BTS_STARTED_FILE"`, which exits 0 outside bts), so `bts prove run --wait-timeout` keeps the wait
-  out of the drive's timeout.
+  that waits for a shared device or lane (a lock) takes it first and
+  touches `$BTS_STARTED_FILE` right after it holds it (`[ -z
+  "$BTS_STARTED_FILE" ] || touch "$BTS_STARTED_FILE"`, which exits 0
+  outside bts), so `bts prove run --wait-timeout` keeps the wait out of
+  the drive's timeout; when the project sets `run.wrap`, its wrapper takes
+  the lock and touches the file instead.  Then, still under the lane and
+  before it clears old evidence or takes the journey's first step, it runs
+  Doctor: when the target holds another build, it installs this
+  checkout's build; when it cannot get the target ready, it writes one
+  line saying why (`[ -z "$BTS_NOT_READY_FILE" ] || echo "installed build
+  is from another worktree" > "$BTS_NOT_READY_FILE"; exit 1`) and stops.
+  `bts prove run` then records nothing for that run, an earlier drive's
+  evidence stays as it was, and the line says the journey was not driven,
+  instead of a failure that reads as an app bug.  Only Doctor writes that
+  file: this checkout's build or install failing, or anything after the
+  journey's first step, is a failed drive.
 - **Evidence:** what each proof captures and where it goes: under
   `.verify/<journey>/` at the project root, never inside a sandbox that
   cleanup deletes.  `bts prove run` looks for it there, and bts leaves

@@ -57,7 +57,7 @@ bts prove plan {id} --journey <name> --inv INV-018,INV-019
 ## Step 3: Drive each journey
 
 Write one drive command per journey, following the verify skill's Launch,
-Drive, Evidence and Cleanup sections: it launches the app, drives the
+Doctor, Drive, Evidence and Cleanup sections: it launches the app, drives the
 journey, **exits non-zero when the end state is not what the journey
 expects**, writes its evidence under `.verify/<journey>/`, and cleans up.
 
@@ -67,8 +67,7 @@ bts prove run {id} --journey <name> --cmd "<drive>" --verdict .verify/<name>/ver
 
 The drive has `--timeout` seconds (900 by default).  A drive that waits
 for a device or a lane (a lock other workers share) touches
-`$BTS_STARTED_FILE` as soon as it holds them, before it clears old
-evidence or launches anything
+`$BTS_STARTED_FILE` as soon as it holds them, before anything else
 (`[ -z "$BTS_STARTED_FILE" ] || touch "$BTS_STARTED_FILE"`, which exits 0
 outside bts), and the run passes `--wait-timeout <seconds>`, sized to the
 longest lane wait the project documents or has seen: the wait then has its own budget and
@@ -76,12 +75,31 @@ longest lane wait the project documents or has seen: the wait then has its own b
 budget runs out is stopped and records nothing, so the journey's last
 drive stands.  Without `--wait-timeout` the wait counts toward
 `--timeout`, and a timed-out line says whether the drive had touched the
-file.  On the
-timeout its process group gets SIGTERM, and SIGKILL if any of it still
-runs 30 seconds later, so a drive that starts servers or takes locks
-cleans up in a `trap ... TERM` (an EXIT trap alone does not run under
-every shell).  A server started in its own process group or session gets
-no signal: the trap stops it by its pid.
+file.  When the project sets `run.wrap` in `.bts/config/settings.yaml`,
+its wrapper takes the lock and touches the file; the drive then does
+neither, since taking the lock again would wait on itself.
+
+On the timeout the drive's process group gets SIGTERM, and SIGKILL if any
+of it still runs 30 seconds later, so a drive that starts servers or
+takes locks cleans up in a `trap ... TERM` (an EXIT trap alone does not
+run under every shell).  A server started in its own process group or
+session gets no signal: the trap stops it by its pid.
+
+A drive has a third outcome besides passed and failed: **not driven**.
+Once it holds its lane, and before it clears old evidence or takes the
+journey's first step, the drive runs the verify skill's Doctor against
+the target, reading the installed build's identity from the target
+itself, never from a file in this checkout.  When the target holds
+another worktree's build, the drive installs this checkout's build; when
+it cannot get the target ready, it writes one line saying why
+(`[ -z "$BTS_NOT_READY_FILE" ] || echo "<why>" > "$BTS_NOT_READY_FILE"; exit 1`)
+and stops.  `bts prove run` then records nothing, an earlier drive of the
+journey stands with its evidence, and the line says `not driven` with the
+reason: make the target ready and drive again.  Only Doctor writes that
+file: a build or install of this checkout that fails, or anything that
+goes wrong after the journey's first step, is a failed drive, because it
+can be the change's own fault.  Do not check the target before the drive
+takes its lane, where another worktree can install during the wait.
 
 Run each journey's `bts prove run` as its own command (a background task
 when it may wait for a lane), not one script that drives them all: the
