@@ -55,6 +55,13 @@ var HardGates = []HardGate{
 		Summary:     "Block DONE and FIX DONE while a verified document has changed since the revision its last verify round recorded",
 	},
 	{
+		ID:          "final_is_verified_draft",
+		Markers:     []string{MarkerDone},
+		Rule:        "bts-recipe-protocol.md §Completion",
+		Enforcement: "internal/hook/stop.go:handleSpecDone (via engine.CheckFinalIsVerifiedDraft)",
+		Summary:     "Block DONE while final.md is missing or differs, outside its ## Known Uncertainties, from the document the spec's last verify round read",
+	},
+	{
 		ID:          "log_every_action",
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 4",
 		Enforcement: "internal/cli/recipe.go:recipeLogCmd",

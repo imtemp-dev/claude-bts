@@ -72,6 +72,25 @@ func resetChangelog(t *testing.T, root, recipeID string, entries ...state.Change
 	}
 }
 
+// writeVerifiedSpec writes text as draft.md and as final.md, and returns
+// its hash for the rounds that read it: the spec as DONE finds it after
+// the Finalize copy, which rule 3 and final_is_verified_draft hold it to
+// (issues #199, #194).
+func writeVerifiedSpec(t *testing.T, root, recipeID, text string) string {
+	t.Helper()
+	dir := state.RecipeDir(root, recipeID)
+	for _, name := range []string{"draft.md", "final.md"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h, ok, err := state.FileContentHash(filepath.Join(dir, "draft.md"))
+	if err != nil || !ok {
+		t.Fatalf("hash draft.md: %v ok=%v", err, ok)
+	}
+	return h
+}
+
 func writeVerifyLog(t *testing.T, root, recipeID string, entries []state.VerifyLogEntry) {
 	t.Helper()
 	path := filepath.Join(state.RecipeDir(root, recipeID), "verify-log.jsonl")

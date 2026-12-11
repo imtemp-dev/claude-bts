@@ -168,6 +168,34 @@ func TestCheckDirtyVerifiedDocsDoctor(t *testing.T) {
 	}
 }
 
+// Issue #199: a verified document that is gone is a rule-3 warning that
+// names it missing, with the way back as the fix.
+func TestCheckDirtyVerifiedDocs_ADeletedDocumentIsNamedMissing(t *testing.T) {
+	root := t.TempDir()
+	id := "r-103-gone"
+	writeProjectFile(t, root, ".bts/specs/recipes/"+id+"/draft.md", "# Draft\n")
+	h, _, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{
+		Iteration: 1, Doc: "draft.md", DocHash: h, FullPass: true, Status: "converged",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if issues := checkDirtyVerifiedDocs(root, id); len(issues) != 0 {
+		t.Fatalf("draft.md is there: %v", issues)
+	}
+	if err := os.Remove(filepath.Join(state.RecipeDir(root, id), "draft.md")); err != nil {
+		t.Fatal(err)
+	}
+	issues := checkDirtyVerifiedDocs(root, id)
+	if len(issues) != 1 || !strings.Contains(issues[0].message, "draft.md is missing") ||
+		!strings.HasPrefix(issues[0].fix, "Put draft.md back as its rounds verified it") {
+		t.Fatalf("doctor must name draft.md missing with the way back as the fix, got %+v", issues)
+	}
+}
+
 // A recipe verified before content hashes existed, then opened in a
 // worktree or fresh clone, has no way to enforce rule 3 — and a gate
 // that cannot fire looks exactly like a gate that passed. doctor is

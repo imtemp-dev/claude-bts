@@ -309,8 +309,8 @@ func dirtyDocWarning(root string, recipe *state.RecipeState) string {
 		return ""
 	}
 	return fmt.Sprintf(
-		"\n⚠ %s — run /bts-verify before continuing (rule 3).",
-		state.DescribeDirty(root, recipe.ID, dirty))
+		"\n⚠ %s — run /bts-verify before continuing (rule 3).%s",
+		state.DescribeDirty(root, recipe.ID, dirty), engine.RestoreMissingDocs(root, recipe.ID, dirty))
 }
 
 // buildHint chooses the most actionable next-step description.

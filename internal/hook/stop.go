@@ -345,11 +345,11 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 			doc = open[0]
 		}
 		return blockOutput(fmt.Sprintf(
-			"%s. Rule 3: every modification requires /bts-verify. "+
+			"%s. Rule 3: every modification requires /bts-verify.%s "+
 				"Either re-verify and record it, or, if it must stay unverified for now, record why with "+
 				"`bts recipe leave-unverified %s --doc %s --reason \"...\"` and tell the user. "+
 				"Do not end the turn as if it were still verified.",
-			state.DescribeDirty(root, recipe.ID, open), recipe.ID, doc,
+			state.DescribeDirty(root, recipe.ID, open), engine.RestoreMissingDocs(root, recipe.ID, open), recipe.ID, doc,
 		)), nil
 	}
 
@@ -507,10 +507,19 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		fmt.Fprintf(os.Stderr,
 			"[bts] warning: dirty-doc check failed: %v (proceeding without check)\n", derr)
 	} else if len(dirty) > 0 {
-		return blockOutput(fmt.Sprintf(
-			"%s. Rule 3: every modification requires /bts-verify. Re-verify the modified doc(s), record with `bts recipe log %s --from-verification .bts/specs/recipes/%s/verification.md --doc <doc-path>`, then re-emit DONE.",
-			state.DescribeDirty(root, recipe.ID, dirty), recipe.ID, recipe.ID,
-		)), nil
+		return blockOutput(ruleThreeBlock(root, recipe.ID, dirty,
+			fmt.Sprintf("Re-verify the modified doc(s), record with `bts recipe log %s --from-verification .bts/specs/recipes/%s/verification.md --doc <doc-path>`, then re-emit DONE.", recipe.ID, recipe.ID),
+			"Then re-emit DONE.")), nil
+	}
+
+	// 2b-bis. DONE certifies final.md, the document /bts-implement builds
+	// from: it is the text the round read, apart from its Known
+	// Uncertainties (issue #194).  After rule 3, so the round's document
+	// is there to compare with.
+	if body := engine.CheckFinalIsVerifiedDraft(root, recipe.ID, lastEntry); body != "" {
+		if out, blocked := h.gateBlock(root, recipe.ID, "final_is_verified_draft", body); blocked {
+			return out, nil
+		}
 	}
 
 	// 2c. Deferred minors must be declared as Known Uncertainties entries
@@ -918,10 +927,9 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 		fmt.Fprintf(os.Stderr,
 			"[bts] warning: dirty-doc check failed: %v (proceeding without check)\n", derr)
 	} else if len(dirty) > 0 {
-		return blockOutput(fmt.Sprintf(
-			"%s. Rule 3: re-verify the modified doc(s), record with `bts recipe log %s --from-verification ... --doc <doc-path>`, then re-emit FIX DONE.",
-			state.DescribeDirty(root, recipe.ID, dirty), recipe.ID,
-		)), nil
+		return blockOutput(ruleThreeBlock(root, recipe.ID, dirty,
+			fmt.Sprintf("Re-verify the modified doc(s), record with `bts recipe log %s --from-verification ... --doc <doc-path>`, then re-emit FIX DONE.", recipe.ID),
+			"Then re-emit FIX DONE.")), nil
 	}
 
 	// 2. Check test-results.json

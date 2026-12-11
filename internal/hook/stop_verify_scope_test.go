@@ -64,11 +64,12 @@ func TestStopSpecDone_BlocksOnDeltaOnlyVerification(t *testing.T) {
 func TestStopSpecDone_AllowsConfirmedCleanFullPass(t *testing.T) {
 	root, recipeID := setupStopRoot(t)
 	all := []string{"audit", "simulate", "verify"}
+	aaa := writeVerifiedSpec(t, root, recipeID, "# Draft\n")
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "draft.md", Critical: 0, Major: 0, FullPass: true,
-			Dimensions: all, DocHash: "sha256:aaa", VerificationHash: "sha256:v1", Status: "converged"},
+			Dimensions: all, DocHash: aaa, VerificationHash: "sha256:v1", Status: "converged"},
 		{Iteration: 2, Doc: "draft.md", Critical: 0, Major: 0, FullPass: true,
-			Dimensions: all, DocHash: "sha256:aaa", VerificationHash: "sha256:v2", Status: "converged"},
+			Dimensions: all, DocHash: aaa, VerificationHash: "sha256:v2", Status: "converged"},
 	})
 
 	h := NewStopHandler()
@@ -116,7 +117,7 @@ func TestStopSpecDone_OverrideFooterAsksForTheFlagGrantAccepts(t *testing.T) {
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "draft.md", Critical: 0, Major: 0, FullPass: true,
 			Dimensions: []string{"audit", "simulate", "verify"},
-			DocHash:    "sha256:aaa", VerificationHash: "sha256:v1", Status: "converged"},
+			DocHash:    writeVerifiedSpec(t, root, recipeID, "# Draft\n"), VerificationHash: "sha256:v1", Status: "converged"},
 	})
 
 	h := NewStopHandler()
@@ -141,7 +142,7 @@ func TestStopSpecDone_FindingGateFooterAsksForFindingIDs(t *testing.T) {
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "draft.md", Critical: 0, Major: 2, FullPass: true,
 			Dimensions: []string{"audit", "simulate", "verify"},
-			DocHash:    "sha256:aaa", VerificationHash: "sha256:v1", Status: "continue"},
+			DocHash:    writeVerifiedSpec(t, root, recipeID, "# Draft\n"), VerificationHash: "sha256:v1", Status: "continue"},
 	})
 
 	h := NewStopHandler()
@@ -323,12 +324,13 @@ func TestStopSpecDone_HandWrittenOverrideOfANonOverridableGateIsIgnored(t *testi
 // The recorded, in-scope override does let the turn through.
 func TestStopSpecDone_RecordedOverrideAllowsTheNamedGate(t *testing.T) {
 	root, recipeID := setupStopRoot(t)
+	aaa := writeVerifiedSpec(t, root, recipeID, "# Draft\n")
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "draft.md", Critical: 0, Major: 0, FullPass: true,
-			Dimensions: []string{"audit", "simulate", "verify"}, DocHash: "sha256:aaa", Status: "converged"},
+			Dimensions: []string{"audit", "simulate", "verify"}, DocHash: aaa, Status: "converged"},
 	})
 	if err := state.AppendOverride(root, recipeID, &state.OverrideRecord{
-		Gate: "replicated_clean_pass", Doc: "draft.md", DocHash: "sha256:aaa",
+		Gate: "replicated_clean_pass", Doc: "draft.md", DocHash: aaa,
 		Reason: "frozen for release", Findings: []string{"F-abc12345"},
 	}); err != nil {
 		t.Fatal(err)
@@ -372,12 +374,13 @@ func TestStopSpecDone_StaleOverrideDoesNotApply(t *testing.T) {
 // replication ever being evaluated.
 func TestStopSpecDone_OverridingOneGateDoesNotCarryTheOthers(t *testing.T) {
 	root, recipeID := setupStopRoot(t)
+	aaa := writeVerifiedSpec(t, root, recipeID, "# Draft\n")
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "draft.md", Critical: 0, Major: 2, FullPass: false,
-			DocHash: "sha256:aaa", VerificationHash: "sha256:v1", Status: "continue"},
+			DocHash: aaa, VerificationHash: "sha256:v1", Status: "continue"},
 	})
 	if err := state.AppendOverride(root, recipeID, &state.OverrideRecord{
-		Gate: "verification_not_passed", Doc: "draft.md", DocHash: "sha256:aaa",
+		Gate: "verification_not_passed", Doc: "draft.md", DocHash: aaa,
 		Reason:   "both majors are false claims in justification prose",
 		Findings: []string{"F-abc12345", "F-def67890"},
 	}); err != nil {
@@ -508,24 +511,19 @@ func TestStopSpecDone_BlocksWhileTheLedgerStillOwesFindings(t *testing.T) {
 }
 
 // falsifierGateFixture reaches step 2c-bis: two independent clean rounds
-// on one revision of draft.md, and a final.md whose single invariant
+// on one revision of draft.md, copied to final.md, whose single invariant
 // names nothing that could go red.
 func falsifierGateFixture(t *testing.T) (root, recipeID string) {
 	t.Helper()
+	return verifiedSpecFixture(t, "## Invariants\n\n| INV-001 | a stored cover is https | `src/cover.ts` |\n")
+}
+
+// verifiedSpecFixture is a spec at DONE: text as draft.md and as final.md,
+// read by two independent clean full rounds.
+func verifiedSpecFixture(t *testing.T, text string) (root, recipeID string) {
+	t.Helper()
 	root, recipeID = setupStopRoot(t)
-	dir := state.RecipeDir(root, recipeID)
-	if err := os.WriteFile(filepath.Join(dir, "draft.md"), []byte("# draft\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "final.md"),
-		[]byte("## Invariants\n\n| INV-001 | a stored cover is https | `src/cover.ts` |\n"),
-		0644); err != nil {
-		t.Fatal(err)
-	}
-	h, ok, err := state.FileContentHash(filepath.Join(dir, "draft.md"))
-	if err != nil || !ok {
-		t.Fatalf("hash draft.md: %v ok=%v", err, ok)
-	}
+	h := writeVerifiedSpec(t, root, recipeID, text)
 	round := func(i int) state.VerifyLogEntry {
 		return state.VerifyLogEntry{
 			Iteration: i, Doc: "draft.md", Critical: 0, Major: 0, FullPass: true,

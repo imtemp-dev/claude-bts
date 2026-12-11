@@ -239,6 +239,9 @@ func checkDirtyVerifiedDocs(root, recipeID string) []doctorIssue {
 		return nil
 	}
 	fix := "run /bts-verify on the modified doc(s), then `bts recipe log " + recipeID + " --from-verification ... --doc <path>`"
+	if restore := engine.RestoreMissingDocs(root, recipeID, dirty); restore != "" {
+		fix = strings.TrimSpace(restore) + " For a changed doc, " + fix + "."
+	}
 	held, open := state.HeldUnverified(root, recipeID, dirty)
 	var issues []doctorIssue
 	if len(open) > 0 {

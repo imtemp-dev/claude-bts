@@ -257,6 +257,18 @@ func writeFinal(t *testing.T, root, id string) {
 	writeRecipeFile(t, root, id, "final.md", b.String())
 }
 
+// copyDraftToFinal copies draft.md to final.md as it is, as the Finalize
+// step does first: no Known Uncertainties entries yet, so DONE reaches
+// step 2c (#194 holds DONE until final.md is the round's text).
+func copyDraftToFinal(t *testing.T, root, id string) {
+	t.Helper()
+	draft, err := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeRecipeFile(t, root, id, "final.md", string(draft))
+}
+
 // followRemedy does what printed says, in its order: final.md (step 2,
 // written by hand) registered with the printed command, every printed
 // grant, and the printed sync-check.  answer stands in for the user's
@@ -728,6 +740,7 @@ func TestRoundCapRemedy_TheSpecFileGatesPointAtFinalMd(t *testing.T) {
 		}
 	}
 	// Step 2c: a deferred minor, no Known Uncertainties anywhere.
+	copyDraftToFinal(t, root, id)
 	reason := markDone(t, root)
 	if !strings.Contains(reason, "write them in final.md") || strings.Contains(reason, "re-run /bts-verify") {
 		t.Errorf("step 2c at a stopped loop must point at final.md, not another round:\n%s", reason)
@@ -979,6 +992,7 @@ func TestRoundCapRemedy_ARaisedCapLiftsEveryPrinter(t *testing.T) {
 
 	// Step 2c: with the stop lifted, the deferred minor's entry may go in
 	// draft.md and the next round verify it.
+	copyDraftToFinal(t, root, id)
 	if reason := markDone(t, root); !strings.Contains(reason, "re-run /bts-verify") || strings.Contains(reason, "write them in final.md") {
 		t.Errorf("step 2c with the cap lifted keeps its running-loop body:\n%s", reason)
 	}

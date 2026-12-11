@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
@@ -44,6 +46,9 @@ type GateSubject struct {
 	// the text the round read: DONE would certify text no grant was
 	// weighed on (issue #193).
 	Changed bool
+	// Missing is set, with Changed, when the round's document is gone: it
+	// is put back or written again, not edited (issue #199).
+	Missing bool
 	// Path is where a verify round read its document, from the project
 	// root (the round's recorded path, else the recipe's directory); ""
 	// for other subjects.  Restoring the round's text writes here.
@@ -98,8 +103,10 @@ func SpecRound(root, recipeID string) (*state.VerifyLogEntry, error) {
 // grant on a delta round's text pass DONE on text reverted to an earlier
 // full pass, or edited after a round when no full pass was recorded, which
 // rule 3 does not see: it compares the file with the last full pass (issue
-// #193).  The document is read where the round read it, and a file that
-// cannot be read is judged on the round as recorded, as rule 3 does.
+// #193).  The document is read where the round read it.  One that is gone
+// is not the text the round read either, as rule 3 now counts it (issue
+// #199); a file that exists and cannot be read is judged on the round as
+// recorded, as rule 3 does.
 func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	if e == nil {
 		return GateSubject{None: true, Why: "no verify round is recorded, so the gate has nothing to judge yet"}
@@ -121,11 +128,52 @@ func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	if rel, err := filepath.Rel(root, path); err == nil {
 		s.Path = filepath.ToSlash(rel)
 	}
-	if h, ok, err := state.FileContentHash(path); err == nil && ok && h != s.Rev {
+	h, ok, err := state.FileContentHash(path)
+	switch {
+	case err == nil && !ok:
+		s.None, s.Changed, s.Missing = true, true, true
+		s.Why = s.Doc + " is missing: it was deleted after the verify round the gate judges read it, and an override applies only to the text that round read"
+	case err == nil && h != s.Rev:
 		s.None, s.Changed = true, true
 		s.Why = s.Doc + " changed since the verify round the gate judges read it, and an override applies only to the text that round read"
 	}
 	return s
+}
+
+// VerifiedDocSubject is doc as rule 3 counts it verified: the revision its
+// last full pass recorded, or what a clean delta chain absorbed since
+// (state.VerifiedRevision), and where that pass read it.  It is what
+// RestoreCommand puts back when the document is gone (issue #199).
+func VerifiedDocSubject(root, recipeID, doc string) GateSubject {
+	entries, _ := state.ReadVerifyLog(root, recipeID)
+	s := GateSubject{Doc: doc, Rev: state.VerifiedRevision(root, recipeID, entries, doc)}
+	at := filepath.Join(state.RecipeDir(root, recipeID), doc)
+	if p := state.LastFullPassPaths(entries)[doc]; p != "" {
+		at = filepath.Join(root, p)
+	}
+	if rel, err := filepath.Rel(root, at); err == nil {
+		s.Path = filepath.ToSlash(rel)
+	}
+	return s
+}
+
+// RestoreMissingDocs says how to put back each verified document of docs
+// that is gone (issue #199): the text its rounds verified, from the local
+// verify snapshot when that holds it (RestoreCommand), else from git if
+// it is tracked, or a new document and a full round on it.  Each sentence
+// starts with a space; "" when none of docs is missing.
+func RestoreMissingDocs(root, recipeID string, docs []string) string {
+	var b strings.Builder
+	for _, d := range state.MissingVerifiedDocs(root, recipeID, docs) {
+		s := VerifiedDocSubject(root, recipeID, d)
+		if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
+			fmt.Fprintf(&b, " Put %s back as its rounds verified it, from the project root: `%s`.", d, cmd)
+			continue
+		}
+		fmt.Fprintf(&b, " Put %s back as its rounds verified it (from git if it is tracked: `git checkout HEAD -- %s`, "+
+			"which rule 3 then compares with the verified text), or write it again and run a full verify round on it.", d, s.Path)
+	}
+	return b.String()
 }
 
 // CodeSubject is the subject of a gate about the code: its fingerprint.

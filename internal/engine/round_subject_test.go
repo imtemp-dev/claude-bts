@@ -1,8 +1,10 @@
 package engine
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -67,12 +69,32 @@ func TestRoundSubject_AnUnpinnedRoundIsJudgedAtTheRecipesDocument(t *testing.T) 
 	}
 }
 
-// A document that cannot be read is judged on the round as recorded, as
-// rule 3 judges it: missing documents belong to other gates.
-func TestRoundSubject_AMissingDocumentIsJudgedOnTheRound(t *testing.T) {
+// A document deleted after its round is not the text the round read, so
+// no grant on that round applies (issue #199): before, it was judged on
+// the round as recorded, and DONE passed under grants with the document
+// gone.  A document that is there and cannot be read is still judged on
+// the round, as rule 3 judges it: a tooling failure is no veto.
+func TestRoundSubject_AMissingDocumentIsNotTheRoundsText(t *testing.T) {
 	root, id, _, _ := roundSubjectFixture(t)
 	e := &state.VerifyLogEntry{Iteration: 1, Doc: "gone.md", DocHash: "sha256:g"}
-	if s := RoundSubject(root, id, e); s.None || s.Changed || s.Rev != "sha256:g" {
-		t.Fatalf("gone.md cannot be read, so the gate judges the round's revision: got %+v", s)
+	s := RoundSubject(root, id, e)
+	if !s.None || !s.Changed || !s.Missing || !strings.Contains(s.Why, "gone.md is missing") {
+		t.Fatalf("gone.md was deleted, so no grant on the round applies: got %+v", s)
+	}
+	// The refusal says to put it back or write it again, not to verify
+	// or discard edits of text that is not there.
+	_, err := OverridePinFor(root, id, "verification_not_passed", s)
+	var refusal *PinRefusal
+	if !errors.As(err, &refusal) || !strings.Contains(refusal.Remedy, "Write gone.md again, run a full verify round on it") ||
+		strings.Contains(refusal.Remedy, "current text") {
+		t.Errorf("the refusal must say to put gone.md back or write it again, got %v", err)
+	}
+
+	if err := os.Mkdir(filepath.Join(state.RecipeDir(root, id), "unreadable.md"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	e = &state.VerifyLogEntry{Iteration: 1, Doc: "unreadable.md", DocHash: "sha256:u"}
+	if s := RoundSubject(root, id, e); s.None || s.Changed || s.Rev != "sha256:u" {
+		t.Fatalf("unreadable.md is there and cannot be read, so the gate judges the round's revision: got %+v", s)
 	}
 }

@@ -140,7 +140,8 @@ and no `[!BTS-BLOCK]` comment is open.  Then:
 - `revision_recorded_before_final`: it recorded the document's revision (doc_hash)
 - `replicated_clean_pass`: `verify.confirm_passes` clean rounds on that same revision
 - `absence_is_not_closure`: no finding in the ledger is still owed
-- `verify_after_modification`: no verified document changed since its last round (rule 3)
+- `verify_after_modification`: no verified document changed or was deleted since its last round (rule 3)
+- `final_is_verified_draft`: final.md is the text the last round read, differing only under `## Known Uncertainties`
 - `deferred_minors_declared`: every deferred minor is a Known Uncertainties entry
 - `falsifier_assigned`: blueprint only; every invariant names its falsifier
 - `sync_check_before_final`: blueprint only; a sync-check passed after the last draft edit (rule 8)

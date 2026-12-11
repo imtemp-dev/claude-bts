@@ -128,10 +128,7 @@ func TestBuildSpecDone_RecordsThatNoOverrideApplied(t *testing.T) {
 // A marker passed with no override records that none applied, which is
 // not the same as an entry that records nothing.
 func TestSpecDone_RecordsThatNoOverrideApplied(t *testing.T) {
-	root, recipeID := falsifierGateFixture(t)
-	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), "final.md"), []byte("# Final\n"), 0644); err != nil {
-		t.Fatal(err)
-	}
+	root, recipeID := verifiedSpecFixture(t, "# Final\n")
 	out, err := NewStopHandler().Handle(&HookInput{CWD: root, StopHookContent: "<bts>DONE</bts>"})
 	if err != nil {
 		t.Fatal(err)

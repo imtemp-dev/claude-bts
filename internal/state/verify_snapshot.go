@@ -274,14 +274,32 @@ func DescribeDirty(root, recipeID string, dirty []string) string {
 		}
 		own = append(own, d)
 	}
-	switch len(own) {
+	// A verified document that is gone is said to be missing, not changed:
+	// an agent told "draft.md changed" edits a file that is not there
+	// (issue #199).
+	missing := MissingVerifiedDocs(root, recipeID, own)
+	var changed []string
+	for _, d := range own {
+		if !slices.Contains(missing, d) {
+			changed = append(changed, d)
+		}
+	}
+	var lead []string
+	switch len(changed) {
 	case 0:
 	case 1:
-		parts = append([]string{own[0] + " changed after its last verification"}, parts...)
+		lead = append(lead, changed[0]+" changed after its last verification")
 	default:
-		parts = append([]string{strings.Join(own, ", ") + " changed after their last verification"}, parts...)
+		lead = append(lead, strings.Join(changed, ", ")+" changed after their last verification")
 	}
-	return strings.Join(parts, "; ")
+	switch len(missing) {
+	case 0:
+	case 1:
+		lead = append(lead, missing[0]+" is missing: it was deleted after its last verification")
+	default:
+		lead = append(lead, strings.Join(missing, ", ")+" are missing: they were deleted after their last verification")
+	}
+	return strings.Join(append(lead, parts...), "; ")
 }
 
 // VerifiedRevision is the revision of doc that rule 3 counts as verified:
@@ -307,20 +325,43 @@ func verifiedRevision(root, recipeID string, entries []VerifyLogEntry, doc, want
 	return want
 }
 
+// verifiedDocAt is where doc's rounds read it: the path the last full
+// pass recorded, if it did.  A basename joined to the recipe directory is
+// the fallback, and was the only rule — which silently exempted every
+// verified document living anywhere else from rule 3.
+func verifiedDocAt(root, recipeID string, paths map[string]string, doc string) string {
+	if p := paths[doc]; p != "" {
+		return filepath.Join(root, p)
+	}
+	return filepath.Join(RecipeDir(root, recipeID), doc)
+}
+
 // ownTextChanged reports whether doc's own text differs from the text its
-// rounds verified: want, or what a delta chain absorbed since.
+// rounds verified: want, or what a delta chain absorbed since.  A document
+// that is gone differs too: DONE would certify text that no longer exists,
+// and putting it back is a two-step way around rule 3 (issue #199).
 func ownTextChanged(root, recipeID string, entries []VerifyLogEntry, paths map[string]string, doc, want string) bool {
 	want = verifiedRevision(root, recipeID, entries, doc, want)
-	// Where the round said it read the document, if it said. A
-	// basename joined to the recipe directory is the fallback, and
-	// was the only rule — which silently exempted every verified
-	// document living anywhere else from rule 3.
-	at := filepath.Join(RecipeDir(root, recipeID), doc)
-	if p := paths[doc]; p != "" {
-		at = filepath.Join(root, p)
+	got, ok, err := FileContentHash(verifiedDocAt(root, recipeID, paths, doc))
+	return err == nil && (!ok || got != want)
+}
+
+// MissingVerifiedDocs returns the documents of docs that a full pass
+// verified and that are gone from where it read them, in docs' order.
+func MissingVerifiedDocs(root, recipeID string, docs []string) []string {
+	entries, _ := ReadVerifyLog(root, recipeID)
+	verified := LastFullPassHashes(entries)
+	paths := LastFullPassPaths(entries)
+	var missing []string
+	for _, d := range docs {
+		if _, recorded := verified[d]; !recorded {
+			continue
+		}
+		if _, ok, err := FileContentHash(verifiedDocAt(root, recipeID, paths, d)); err == nil && !ok {
+			missing = append(missing, d)
+		}
 	}
-	got, ok, err := FileContentHash(at)
-	return err == nil && ok && got != want
+	return missing
 }
 
 func DirtyVerifiedDocs(root, recipeID string) ([]string, error) {
