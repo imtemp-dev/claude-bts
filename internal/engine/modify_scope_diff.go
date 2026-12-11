@@ -54,7 +54,6 @@ var classHeadRe = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:declare\s
 
 type scopeLang struct {
 	comment  string
-	quotes   []string // delimiters that may open a multi-line literal
 	declName func(line string) (name string, ok bool)
 	// member reports whether a declaration's text defines member m.
 	member func(text, m string) bool
@@ -78,7 +77,6 @@ var (
 var scopeLangs = map[string]*scopeLang{
 	".py": {
 		comment: "#",
-		quotes:  []string{`"""`, `'''`},
 		declName: func(line string) (string, bool) {
 			if m := pyDeclRe.FindStringSubmatch(line); m != nil {
 				return m[1], true
@@ -99,7 +97,6 @@ var scopeLangs = map[string]*scopeLang{
 	},
 	".go": {
 		comment: "//",
-		quotes:  []string{"`"},
 		declName: func(line string) (string, bool) {
 			if m := goFuncRe.FindStringSubmatch(line); m != nil {
 				if m[1] != "" {
@@ -126,7 +123,6 @@ var scopeLangs = map[string]*scopeLang{
 func init() {
 	ts := &scopeLang{
 		comment: "//",
-		quotes:  []string{"`"},
 		declName: func(line string) (string, bool) {
 			if m := tsDeclRe.FindStringSubmatch(line); m != nil {
 				return m[2], true
@@ -171,9 +167,9 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 	var blocks []block
 	var cur *block
 	pendingDecorator := false
-	inQuote := ""
 	inGroup := false
-	inComment := false // inside a `/* */` comment that opened a line
+	lines := strings.Split(src, "\n")
+	inLit, inComment := carriedState(lang, lines)
 	start := func(name, head string, line string) {
 		if pendingDecorator && cur != nil && cur.name == "" {
 			cur.name, cur.head = name, head
@@ -184,16 +180,16 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 		pendingDecorator = false
 		cur.lines = append(cur.lines, line)
 	}
-	for _, line := range strings.Split(src, "\n") {
+	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		boundary := inQuote == "" && !inComment && line != "" && !unicode.IsSpace(rune(line[0])) &&
+		boundary := !inLit[i] && !inComment[i] && line != "" && !unicode.IsSpace(rune(line[0])) &&
 			!strings.HasPrefix(trimmed, lang.comment) && !strings.HasPrefix(trimmed, "/*") &&
 			!strings.ContainsAny(trimmed[:1], ")]}")
-		if inGroup && inQuote == "" && strings.HasPrefix(line, ")") {
+		if inGroup && !inLit[i] && strings.HasPrefix(line, ")") {
 			inGroup = false
 		}
 		switch {
-		case inGroup && inQuote == "" && goGroupItem.MatchString(line):
+		case inGroup && !inLit[i] && goGroupItem.MatchString(line):
 			name := goGroupItem.FindStringSubmatch(line)[1]
 			blocks = append(blocks, block{name: name, head: line})
 			cur = &blocks[len(blocks)-1]
@@ -234,27 +230,6 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 			}
 			cur.lines = append(cur.lines, line)
 		}
-		if inQuote == "" && blockComments(lang) && (inComment || strings.HasPrefix(trimmed, "/*")) {
-			rest := trimmed
-			if !inComment {
-				rest = trimmed[2:]
-			}
-			inComment = !strings.Contains(rest, "*/")
-			continue // a quote in a comment opens nothing
-		}
-		if inQuote == "" && strings.HasPrefix(trimmed, lang.comment) {
-			continue // a quote in a comment opens nothing
-		}
-		for _, q := range lang.quotes {
-			if strings.Count(line, q)%2 == 1 {
-				switch inQuote {
-				case "":
-					inQuote = q
-				case q:
-					inQuote = ""
-				}
-			}
-		}
 	}
 	out := make([]scopeDecl, 0, len(blocks))
 	for _, b := range blocks {
@@ -266,6 +241,38 @@ func parseScopeDecls(lang *scopeLang, src string) []scopeDecl {
 		out = append(out, d)
 	}
 	return out
+}
+
+// carriedState reports, line by line, whether a line starts inside a
+// string literal or a block comment an earlier line opened.  It reads the
+// file with the engine's code scanner (code_lines.go), which knows each
+// language's strings, escapes, comments and regex literals (bts #86): the
+// line reader used to count delimiters per line, so a "```" string, a '`'
+// rune, a trailing comment or a regex with a backtick opened a literal,
+// and every declaration up to the next such line was read into the one
+// holding it.
+func carriedState(lang *scopeLang, lines []string) (inLit, inComment []bool) {
+	inLit, inComment = make([]bool, len(lines)), make([]bool, len(lines))
+	ext := ""
+	for e, l := range scopeLangs {
+		if l == lang {
+			ext = e
+			break
+		}
+	}
+	syn := syntaxFor("x" + ext)
+	if syn == nil {
+		return inLit, inComment
+	}
+	s := &codeScanner{syn: syn, path: "x" + ext, docLine: -1}
+	s.out = make([]strings.Builder, len(lines))
+	s.inStr = make([]bool, len(lines))
+	s.doc = make([]bool, len(lines))
+	for i, line := range lines {
+		inLit[i], inComment[i] = s.inString != "", s.inBlock
+		s.scanLine(i, strings.TrimSuffix(line, "\r"))
+	}
+	return inLit, inComment
 }
 
 // normaliseScopeText is a declaration's text without blank lines and
