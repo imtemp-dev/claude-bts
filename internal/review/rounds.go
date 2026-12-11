@@ -105,7 +105,7 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		}
 	}
 	if strings.TrimSpace(dir) == "" {
-		return nil, errors.New("--dir is required: the ArtifactData out_dir the page's rounds and notes were exported to")
+		return nil, errors.New("--dir is required: the ArtifactData out_dir the page's rounds, notes and proposals were exported to")
 	}
 	rounds, err := readExport(dir, "rounds")
 	if err != nil {
@@ -115,13 +115,19 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Rejecting every proposal sends no apply round: the page's own
+	// decisions say so (bts #292).
+	pageProposals, err := readExport(dir, "proposals")
+	if err != nil {
+		return nil, err
+	}
 	if len(rounds) == 0 {
 		// Read from a local page itself, no rounds means the user has
 		// sent none yet; there is nothing to export (bts #61).
 		if fromPage {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("no rounds in %s: export the page's rounds and notes with ArtifactData out_dir first", dir)
+		return nil, fmt.Errorf("no rounds in %s: export the page's rounds, notes and proposals with ArtifactData out_dir first", dir)
 	}
 	before, err := currentHashes(sub)
 	if err != nil {
@@ -162,6 +168,10 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		if prev, _ := LoadRound(sub, n); prev != nil && !sameSend(str(d.Data, "submitted"), prev.Submitted) {
 			return nil, collision(sub, n, str(d.Data, "submitted"), prev.Submitted, d.ID, local, fromPage)
 		}
+	}
+	// After the refusals above, so a refused import changes nothing.
+	if err := recordPageRejections(sub, pageProposals); err != nil {
+		return nil, err
 	}
 	var out []*Round
 	for _, id := range order {
@@ -259,6 +269,66 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		}
 	}
 	return out, nil
+}
+
+// recordPageRejections records the user's rejections from the page's own
+// proposal documents when every proposal still open in the record reads
+// rejected there (bts #292).  The page sends an apply round only when it
+// has something to apply, so rejecting every proposal sends nothing, and
+// the record kept them undecided, which refused the confirmation.  With
+// any proposal accepted or still open on the page, the apply round that
+// follows records the decisions, and nothing is taken from the page.
+func recordPageRejections(sub Subject, page map[string]exportDoc) error {
+	if len(page) == 0 {
+		return nil
+	}
+	rounds, err := Rounds(sub)
+	if err != nil {
+		return err
+	}
+	decided := map[string]bool{}
+	for _, r := range rounds {
+		for _, id := range append(append([]string{}, r.Accepted...), r.Rejected...) {
+			decided[id] = true
+		}
+		for _, rev := range r.Revisions {
+			for _, id := range rev.Proposals {
+				decided[id] = true
+			}
+		}
+	}
+	type ref struct {
+		r *Round
+		i int
+	}
+	var open []ref
+	for _, r := range rounds {
+		for i, p := range r.Proposals {
+			if p.Status == PStatusProposed && !decided[p.ID] {
+				open = append(open, ref{r, i})
+			}
+		}
+	}
+	if len(open) == 0 {
+		return nil
+	}
+	for _, o := range open {
+		d, ok := page[o.r.Proposals[o.i].ID]
+		if !ok || str(d.Data, "status") != PStatusRejected {
+			return nil
+		}
+	}
+	changed := map[*Round]bool{}
+	for _, o := range open {
+		o.r.Proposals[o.i].Status = PStatusRejected
+		changed[o.r] = true
+	}
+	for r := range changed {
+		if err := SaveRound(sub, r); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // collision is Import's refusal of round n of the page data or export,
