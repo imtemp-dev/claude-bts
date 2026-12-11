@@ -30,8 +30,8 @@ func init() {
 	recipeDecisionListCmd.Flags().Bool("open", false, "Only decisions still waiting on the user")
 	recipeDecisionListCmd.Flags().Bool("json", false, "Emit JSON")
 
-	recipeDecisionResolveCmd.Flags().String("by", "user", "Who answers: user (the default; --answer is their words) or manager (a feature item's recipe: the feature manager's words, from the feature's confirmed intent and contracts; not a confirmation, nor code-edit-go)")
-	recipeDecisionResolveCmd.Flags().String("answer", "", "The decision, in the words of whoever --by names (the user by default) and in the project's record language; a translation is marked as one, e.g. \"approved (translated from Korean)\"")
+	recipeDecisionResolveCmd.Flags().String("by", "", "Who answers: user (--answer is their words) or manager (a feature item's recipe: the feature manager's words, from the feature's confirmed intent and contracts; not a confirmation, nor code-edit-go).  Required on a feature item's recipe; elsewhere the answer is the user's")
+	recipeDecisionResolveCmd.Flags().String("answer", "", "The decision, in the words of whoever --by names and in the project's record language; a translation is marked as one, e.g. \"approved (translated from Korean)\"")
 	_ = recipeDecisionResolveCmd.MarkFlagRequired("answer")
 
 	recipeDecisionDropCmd.Flags().String("reason", "", "Why the question no longer needs an answer")
@@ -57,7 +57,10 @@ While a decision is open the recipe is blocked: the completion gate refuses to
 finalize, session start surfaces it, and bts doctor reports it. Recording the
 answer clears the block and keeps it in the spec's tracked provenance:
 
-  bts recipe decision resolve <id> token-storage --answer "httpOnly cookie"`,
+  bts recipe decision resolve <id> token-storage --answer "httpOnly cookie"
+
+On a feature item's recipe, --by says whose answer it is: --by user for the
+user's words, --by manager for the feature manager's.`,
 }
 
 var recipeDecisionHoldCmd = &cobra.Command{
@@ -89,8 +92,8 @@ var recipeDecisionHoldCmd = &cobra.Command{
 			fmt.Printf("Decision %q still open — corrected (doc, options or blocks replaced by this hold's).\n", key)
 			return nil
 		}
-		fmt.Printf("Decision %q held. %s is blocked until it is resolved:\n  bts recipe decision resolve %s %s --answer \"...\"\n",
-			key, recipeID, recipeID, key)
+		fmt.Printf("Decision %q held. %s is blocked until it is resolved:\n  bts recipe decision resolve %s %s%s --answer \"...\"\n",
+			key, recipeID, recipeID, key, byHint(root, recipeID, key))
 		return nil
 	},
 }
@@ -196,8 +199,17 @@ func confirmedDoc(key string) string {
 // goes through `recipe confirm`, which also sets the document's Status
 // line, and the go-ahead to write code is the user's.
 func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
+	if by == "" {
+		// On a feature item's recipe the answer may be the user's or the
+		// manager's, and a resolved decision cannot be relabelled, so it
+		// is said before anything is recorded (bts #151).
+		if r, err := state.LoadRecipeState(root, recipeID); err == nil && r.Feature != "" {
+			return "", byRequired(r, key)
+		}
+		by = "user"
+	}
 	switch by {
-	case "", "user":
+	case "user":
 		return answer, nil
 	case "manager":
 	default:
@@ -218,7 +230,7 @@ func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
 		return "", fmt.Errorf("%s is a confirmation: record the manager's with `bts recipe confirm %s %s --by manager --answer \"...\"`, which also sets the document's Status line", key, recipeID, which)
 	}
 	if key == codeEditGoKey {
-		return "", fmt.Errorf("%s is the user's go-ahead to write code, not the manager's: record the user's words without --by", key)
+		return "", fmt.Errorf("%s is the user's go-ahead to write code, not the manager's: record the user's words with --by user", key)
 	}
 	prefix := fmt.Sprintf("Resolved by the feature manager within feature %s, confirmation %d: ", f.ID, c.N)
 	if strings.HasPrefix(answer, prefix) {
@@ -226,6 +238,27 @@ func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
 	}
 	return prefix + answer, nil
 }
+
+// byRequired is resolve's refusal on a feature item's recipe with no --by:
+// it names the --by that fits the key.
+func byRequired(r *state.RecipeState, key string) error {
+	who := fmt.Sprintf("%s is item %s of feature %s", r.ID, r.FeatureItem, r.Feature)
+	switch which := confirmedDoc(key); {
+	case key == codeEditGoKey:
+		return fmt.Errorf("%s: %s is the user's go-ahead to write code, so pass --by user with their words.  Nothing was recorded", who, key)
+	case which == "intent":
+		return fmt.Errorf("%s: %s is a confirmation; record it with `bts recipe confirm %s intent --by feature`, or the user's own words with `bts recipe confirm %s intent --answer \"...\"`.  Nothing was recorded", who, key, r.ID, r.ID)
+	case which != "":
+		return fmt.Errorf("%s: %s is a confirmation; record the manager's with `bts recipe confirm %s %s --by manager --answer \"...\"`, or the user's own words with `bts recipe confirm %s %s --answer \"...\"`, which also sets the Status line.  Nothing was recorded", who, key, r.ID, which, r.ID, which)
+	}
+	return fmt.Errorf("%s: say whose answer this is.  --by user when --answer is the user's own words; --by manager when the feature manager (the coordinator) decided it from the confirmed intent and contracts, marked \"Decided within confirmation <n>:\".  Nothing was recorded; run it again with --by", who)
+}
+
+// byHint is the --by a printed resolve command names (bts #151): none for
+// a recipe of no feature, where the answer is the user's; on a feature
+// item's recipe, where resolve needs one, --by user for code-edit-go and
+// either for the rest.
+func byHint(root, recipeID, key string) string { return state.ResolveByHint(root, recipeID, key) }
 
 var recipeDecisionDropCmd = &cobra.Command{
 	Use:   "drop <recipe-id> <key>",

@@ -97,14 +97,18 @@ func suggestFull(root string, r *state.RecipeState) (string, error) {
 // user's answer is carried out.
 func printModeQuestion(recipeID, key, question string) {
 	fmt.Printf("[bts] held decision %s: %s\n", key, question)
+	by := ""
+	if root, err := projectRoot(); err == nil {
+		by = byHint(root, recipeID, key)
+	}
 	switch key {
 	case expressModeKey:
 		fmt.Printf("      Ask the user. On express: `bts recipe mode %s express --reason \"<their words>\"`. "+
-			"Either way, record the answer with `bts recipe decision resolve %s %s --answer \"<their words>\"`.\n",
-			recipeID, recipeID, key)
+			"Either way, record the answer with `bts recipe decision resolve %s %s%s --answer \"<their words>\"`.\n",
+			recipeID, recipeID, key, by)
 	case fullModeKey:
 		fmt.Printf("      Ask the user. On full: `bts recipe mode %s full --reason \"<their words>\"`. "+
-			"Either way, record the answer with `bts recipe decision resolve %s %s --answer \"<their words>\"`.\n",
-			recipeID, recipeID, key)
+			"Either way, record the answer with `bts recipe decision resolve %s %s%s --answer \"<their words>\"`.\n",
+			recipeID, recipeID, key, by)
 	}
 }

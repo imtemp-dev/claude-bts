@@ -278,6 +278,23 @@ func decisionRepeatChanges(d DecisionState, e *DecisionEvent) bool {
 // ResolveDecision records the user's answer. The decision must exist and
 // be open — resolving an unknown key would create an answer to a question
 // that was never asked.
+// ResolveByHint is the --by a printed `bts recipe decision resolve` command
+// names (bts #151): none for a recipe of no feature, where the answer is
+// the user's; on a feature item's recipe, where resolve needs one,
+// " --by user" for code-edit-go, the user's go-ahead, and
+// " --by user|manager" for the rest.  Every printer of a resolve command
+// takes it from here, the hooks included.
+func ResolveByHint(root, recipeID, key string) string {
+	r, err := LoadRecipeState(root, recipeID)
+	if err != nil || r.Feature == "" {
+		return ""
+	}
+	if key == "code-edit-go" {
+		return " --by user"
+	}
+	return " --by user|manager"
+}
+
 func ResolveDecision(root, recipeID, key, answer string) error {
 	if strings.TrimSpace(answer) == "" {
 		return fmt.Errorf("an answer is required to resolve a decision")

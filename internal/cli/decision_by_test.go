@@ -69,16 +69,23 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 		t.Fatalf("the manager's answer is recorded as the manager's: %s %q", st, ans)
 	}
 
-	// The default and --by user record the words as given.
-	for i, by := range [][]string{nil, {"--by", "user"}} {
-		key := []string{"cache-ttl", "retry"}[i]
-		hold(key)
-		if err := resolveBy(t, append([]string{id, key, "--answer", "five minutes"}, by...)...); err != nil {
-			t.Fatal(err)
-		}
-		if _, ans := decisionAnswer(t, a, id, key); ans != "five minutes" {
-			t.Fatalf("%v: the user's words stand alone: %q", by, ans)
-		}
+	// On a feature item's recipe the answer must say whose it is: with no
+	// --by nothing is recorded, and the refusal names the --by that fits.
+	hold("cache-ttl")
+	n := events()
+	if err := resolveBy(t, id, "cache-ttl", "--answer", "five minutes"); err == nil ||
+		!strings.Contains(err.Error(), "--by user") || !strings.Contains(err.Error(), "--by manager") || !strings.Contains(err.Error(), "Decided within confirmation") {
+		t.Fatalf("no --by on a feature item's recipe is refused, naming both: %v", err)
+	}
+	if st, _ := decisionAnswer(t, a, id, "cache-ttl"); st != state.DecisionOpen || events() != n {
+		t.Fatal("the refusal records nothing")
+	}
+	// --by user records the words as given.
+	if err := resolveBy(t, id, "cache-ttl", "--by", "user", "--answer", "five minutes"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ans := decisionAnswer(t, a, id, "cache-ttl"); ans != "five minutes" {
+		t.Fatalf("the user's words stand alone: %q", ans)
 	}
 
 	// Refusals leave the decision open and the ledger as it was.
@@ -130,8 +137,57 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 	if err := resolveBy(t, id, "code-edit-go", "--by", "manager", "--answer", "go"); err == nil || !strings.Contains(err.Error(), "user") {
 		t.Errorf("code-edit-go is the user's: %v", err)
 	}
-	if err := resolveBy(t, id, "code-edit-go", "--answer", "go ahead"); err != nil {
+	n = events()
+	if err := resolveBy(t, id, "code-edit-go", "--answer", "go ahead"); err == nil || !strings.Contains(err.Error(), "--by user") || strings.Contains(err.Error(), "--by manager") {
+		t.Errorf("code-edit-go with no --by names --by user only: %v", err)
+	}
+	if events() != n {
+		t.Error("the refused go-ahead records nothing")
+	}
+	if err := resolveBy(t, id, "code-edit-go", "--by", "user", "--answer", "go ahead"); err != nil {
 		t.Errorf("the user's go-ahead resolves it: %v", err)
+	}
+	// A confirmation with no --by points at recipe confirm, for the
+	// manager's words and for the user's, which also sets the Status line.
+	hold("spec-confirm-3")
+	n = events()
+	if err := resolveBy(t, id, "spec-confirm-3", "--answer", "fits"); err == nil ||
+		!strings.Contains(err.Error(), "confirm "+id+" spec --by manager") || !strings.Contains(err.Error(), "confirm "+id+" spec --answer") || strings.Contains(err.Error(), "--by user") {
+		t.Errorf("a confirmation with no --by points at recipe confirm: %v", err)
+	}
+	if events() != n {
+		t.Error("a refused confirmation records nothing")
+	}
+	hold("intent-confirm-2")
+	n = events()
+	if err := resolveBy(t, id, "intent-confirm-2", "--answer", "fits"); err == nil || !strings.Contains(err.Error(), "confirm "+id+" intent --by feature") {
+		t.Errorf("an intent confirmation with no --by points at --by feature: %v", err)
+	}
+	if events() != n {
+		t.Error("a refused confirmation records nothing")
+	}
+	// The resolve commands bts prints on a feature item's recipe name --by.
+	resetFlags(recipeDecisionHoldCmd)
+	rootCmd.SetArgs([]string{"recipe", "decision", "hold", id, "--key", "queue-size", "--question", "How many?"})
+	var herr error
+	out := captureStdout(t, func() { herr = rootCmd.Execute() })
+	resetFlags(recipeDecisionHoldCmd)
+	if herr != nil || !strings.Contains(out, "resolve "+id+" queue-size --by user|manager --answer") {
+		t.Errorf("the hold output names --by: %v\n%s", herr, out)
+	}
+	resetFlags(recipeStatusCmd)
+	rootCmd.SetArgs([]string{"recipe", "status", id})
+	out = captureStdout(t, func() { herr = rootCmd.Execute() })
+	resetFlags(recipeStatusCmd)
+	if herr != nil || !strings.Contains(out, "<key> --by user|manager --answer") {
+		t.Errorf("recipe status names --by: %v\n%s", herr, out)
+	}
+	// A printed resolve command names the --by it needs.
+	if got := byHint(a, id, "token-storage"); got != " --by user|manager" {
+		t.Errorf("hint on a feature item's recipe: %q", got)
+	}
+	if got := byHint(a, id, codeEditGoKey); got != " --by user" {
+		t.Errorf("code-edit-go hint: %q", got)
 	}
 
 	// The manager answers the express question from the plan.
@@ -144,6 +200,17 @@ func TestRecipeDecisionResolveBy(t *testing.T) {
 	plain, _ := executeRecipeCreate(a, "fix", "other", "", "", false)
 	if _, err := state.HoldDecision(a, plain, &state.DecisionEvent{Key: "k", Question: "q?"}); err != nil {
 		t.Fatal(err)
+	}
+	// With no feature, the answer is the user's, with no --by, and hints
+	// name none.
+	if _, err := state.HoldDecision(a, plain, &state.DecisionEvent{Key: "plain-k", Question: "q?"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := resolveBy(t, plain, "plain-k", "--answer", "yes"); err != nil {
+		t.Errorf("a recipe of no feature resolves with no --by: %v", err)
+	}
+	if got := byHint(a, plain, "plain-k"); got != "" {
+		t.Errorf("no hint on a recipe of no feature: %q", got)
 	}
 	for _, key := range []string{"k", "spec-confirm"} {
 		if key != "k" {

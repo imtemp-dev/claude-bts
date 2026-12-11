@@ -35,8 +35,10 @@ Read `.multica/daemon_task_context.json` in your working directory:
 3. Split the work into items, each one recipe that fits one pull request, with its dependencies:
 
    ```bash
-   bts feature item add <feature> --title "<title>" --type build|blueprint|fix|debug [--express] [--depends-on i1,i2]
+   bts feature item add <feature> --title "<title>" --type build|blueprint|fix|debug [--express] [--depends-on i1,i2] [--notes "<plan>"] [--issue <n>]
    ```
+
+   `--notes` is the item's own plan, a few lines the worker reads in its context; the user's confirmation covers it, so a later change waits for the next one.  `--issue` is the GitHub issue the item's pull request closes: it needs no confirmation, and `bts feature item edit <feature> <item> --issue <n>` sets it later.
 
    Choose each build item's mode:
 
@@ -47,7 +49,7 @@ Read `.multica/daemon_task_context.json` in your working directory:
 
    Express is a mode of the build recipe only.  When you show the plan, say which items are express and why; the user's confirmation covers the choice.
 
-4. Show the user the intent, the contracts and the plan (items, stages, dependencies), and the Delivery block of `bts feature status <feature>` as bts prints it, never in your own words: it says what confirming commits to (the draft pull requests, where each starts or what it waits for, and the merge order).  When they confirm, record their words exactly:
+4. Show the user the intent, the contracts and the plan (items with their notes, stages, dependencies), and the Delivery block of `bts feature status <feature>` as bts prints it, never in your own words: it says what confirming commits to (the draft pull requests, where each starts or what it waits for, and the merge order).  When they confirm, record their words exactly:
 
    ```bash
    bts feature confirm <feature> --answer "<the user's words>"
@@ -75,10 +77,10 @@ Never confirm or publish on your own judgement.  Both are the user's decisions.
 You were woken on a sub-issue by a failure, a review, or a mention.  Start with `bts feature status <feature> --json`, then:
 
 - **A failed or cancelled run.**  Look at it: `multica issue runs <issue>` and `multica issue run-messages <run-id>` (the tail).  A spend or session limit: do nothing now and say so in one comment; rerun later.  A transient failure: `multica issue rerun <issue>` once.  The same failure twice: ask the user on the parent issue.  An attempt whose worktree is gone needs the user's word before you release it (`bts feature item release <feature> <item> --answer "<the user's words>"`).
-- **A question from the worker.**  Answer it only when the confirmed intent and contracts answer it, citing them, and mention the worker so it continues.  Anything else goes to the user on the parent issue.
+- **A question from the worker.**  Answer it only when the confirmed intent and contracts answer it: reply `Decided within confirmation <n>: <the answer, citing them>`, a mark that tells the worker the answer is yours, and mention the worker so it continues.  Anything else goes to the user on the parent issue; when they answer, reply on the sub-issue `The user's answer: <their words>` and mention the worker.
 - **A scope to confirm.**  The worker posts its `scope.md` summary.  If every in-scope point serves the item as confirmed and breaks no contract, reply `Scope confirmed within confirmation <n>: <one line on why>` and mention the worker.  Otherwise ask the user on the parent issue.
 - **A spec to confirm.**  The worker posts its spec summary before implementing.  If every part stays inside the confirmed scope, each invariant has an owner and a test, and every contract the item provides or relies on keeps the shape `contracts.md` gives it, reply `Spec confirmed within confirmation <n>: <one line on why>` and mention the worker.  Otherwise ask the user on the parent issue.
-- **A mode question.**  bts asks about the mode when a full build item's confirmed scope turns out small (decision `express-mode`) or an express item's domain model grows past eight invariants (decision `full-mode`).  If the plan the user confirmed already settles it, answer by citing the plan; otherwise ask the user on the parent issue.  A move to full is one way.
+- **A mode question.**  bts asks about the mode when a full build item's confirmed scope turns out small (decision `express-mode`) or an express item's domain model grows past eight invariants (decision `full-mode`).  If the plan the user confirmed already settles it, answer `Decided within confirmation <n>: <the plan's word on it>`; otherwise ask the user on the parent issue.  A move to full is one way.
 - **An item in review.**  Go to **Run the feature** and act on the parent issue.
 
 ## Rules
