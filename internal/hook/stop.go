@@ -1233,9 +1233,12 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 		}
 		note += ": " + firstLine(st.Record.Reason)
 		return &st.Record, note
-	case st.Stale && st.Granted == "" && docBase == state.CodeDoc:
+	case st.Stale && st.Record.DocHash == "":
+		// Only a code gate's record with no fingerprint is stale unpinned
+		// (state.ActiveOverride).  It may be a later line that replaced a
+		// pinned grant, so the note names the latest record.
 		fmt.Fprintf(os.Stderr,
-			"[bts] the %s override is not pinned to the code, so it does not apply — "+
+			"[bts] the latest %s override record is not pinned to the code, so it does not apply — "+
 				"if the judgement holds for the code as it is, grant it again: grant pins it to the code\n", gate)
 	case st.Stale:
 		on := "an unrecorded revision"

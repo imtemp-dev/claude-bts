@@ -19,8 +19,9 @@ type OverrideView struct {
 	InForce []state.OverrideRecord
 	// Stale are the rest of the grants a gate ahead reads: granted on
 	// another revision or another document than the one the gate judges,
-	// or before the gate has anything to judge, so no gate applies them
-	// unless they are granted again.  Each says why.
+	// a code gate's carrying no code fingerprint, or before the gate has
+	// anything to judge, so no gate applies them unless they are granted
+	// again.  Each says why.
 	Stale []StaleOverride
 	// Inapplicable are overrides of a gate no completion marker of the
 	// recipe's type checks (GateUncheckedWhy), or of one that takes no

@@ -63,6 +63,30 @@ func TestActiveOverride_AnUnpinnedCodeGrantAppliesNowhere(t *testing.T) {
 	}
 }
 
+// The unpinned code record folds like any other: the newest record
+// governs, a later pinned grant applies, and a revocation clears it.
+func TestActiveOverride_AnUnpinnedCodeGrantFoldsLikeAnyRecord(t *testing.T) {
+	const g, rev = "interrogate_clean", "sha256:code"
+	pinned := OverrideRecord{Gate: g, Doc: CodeDoc, DocHash: rev, Reason: "granted"}
+	old := OverrideRecord{Gate: g, Doc: CodeDoc, DocHash: "sha256:old", Reason: "granted on old code"}
+	revoke := OverrideRecord{Gate: g, Reason: "taken back", Revoked: true}
+	for _, doc := range []string{CodeDoc, ""} {
+		byHand := OverrideRecord{Gate: g, Doc: doc, Reason: "by hand"}
+		if st := ActiveOverride([]OverrideRecord{pinned, byHand}, g, CodeDoc, rev); st.Active || !st.Stale || st.Index != 1 || st.Granted != "" {
+			t.Errorf("doc %q: a later unpinned record replaces the pinned grant: %+v", doc, st)
+		}
+		if st := ActiveOverride([]OverrideRecord{old, byHand}, g, CodeDoc, rev); !st.Stale || st.Index != 1 || st.Granted != "" {
+			t.Errorf("doc %q: a later unpinned record governs: %+v", doc, st)
+		}
+		if st := ActiveOverride([]OverrideRecord{byHand, pinned}, g, CodeDoc, rev); !st.Active || st.Index != 1 {
+			t.Errorf("doc %q: a later pinned grant applies: %+v", doc, st)
+		}
+		if st := ActiveOverride([]OverrideRecord{byHand, revoke}, g, CodeDoc, rev); st.Active || st.Stale {
+			t.Errorf("doc %q: a revocation clears it: %+v", doc, st)
+		}
+	}
+}
+
 // The operator weighed a specific text. An edit since then is exactly
 // when that judgement has to be made again.
 func TestOverrideGoesStaleWhenTheRevisionChanges(t *testing.T) {

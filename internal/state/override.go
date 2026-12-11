@@ -118,10 +118,10 @@ func ReadOverrides(root, recipeID string) ([]OverrideRecord, error) {
 // OverrideStatus is the result of asking whether a gate is overridden.
 type OverrideStatus struct {
 	Active  bool
-	Stale   bool           // an override exists but was granted on another revision
+	Stale   bool           // an override exists but was granted on another revision, or a code gate's carries none
 	Record  OverrideRecord // the governing record, when one was found
 	Index   int            // the governing record's position in the ledger; meaningful only when Active or Stale
-	Granted string         // hash the override was granted on, when stale
+	Granted string         // hash the override was granted on, when stale; "" for a code gate's with none
 }
 
 // ActiveOverride reports whether gate is currently overridden for doc at
@@ -140,6 +140,11 @@ type OverrideStatus struct {
 // handle was the one it failed open on. An override is evidence about a
 // specific text; without knowing which text is in front of us, it is not
 // evidence about anything.
+//
+// For a gate about the code (docBase CodeDoc), a record with no code
+// fingerprint is stale at every revision: written by hand, it would keep
+// applying after the code changed (issue #196).  It folds like any other
+// record: the newest governs, and a revocation clears it.
 func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) OverrideStatus {
 	var st OverrideStatus
 	for i := range records {
