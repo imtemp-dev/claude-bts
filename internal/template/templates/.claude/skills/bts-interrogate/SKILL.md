@@ -73,9 +73,20 @@ bts interrogate verify {id}
 
 bts reruns each finding's command in a fresh copy of the current code with
 its repro files and marks it `reproduced` (failed again) or `dropped` (no
-command, passed, timed out, stopped before its assertion, or a repro that
-replaced code under test).  A run stopped before its assertion when it
-failed without printing the finding's `expect` text.
+command, passed, stopped before its assertion, or a repro that replaced
+code under test).  A run stopped before its assertion when it failed
+without printing the finding's `expect` text.  A rerun the timeout stopped
+has no verdict, and a hang may be the defect itself, so that finding stays
+open (`reproduced`, named as timed out): recheck it with
+`bts interrogate verify {id} --recheck --timeout <larger>` before changing
+any code.  If it passes, it is `fixed`, and later rechecks guard it like any
+fixed finding; if it stops before its assertion on the same code, it is
+dropped, as verify would have; if it fails, fix it as below.  If the hang
+is the defect, fix it and recheck.  Once the code has changed, a stop is
+no longer dropped: make its command reach the assertion on the current
+code, or waive it with the user's agreement if it no longer applies.  A
+slow finding fixed this way needs the larger `--timeout` on later
+rechecks too.
 Read the dropped reasons; do not argue them back in.
 
 A command that passes because a fix landed before verify is rerun on the

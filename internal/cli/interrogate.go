@@ -602,10 +602,12 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 			f.Verify = cr
 			switch {
 			case cr.TimedOut:
-				// Dropped with no verdict, as documented; the summary and the
-				// changelog name it (bts #224).
-				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy"
-				fmt.Fprintf(sink, "[bts]   %s %s after %ds: dropped with no verdict\n", f.ID, state.TimedOutText, runTimeout(timeoutSec))
+				// No verdict, and a hang may be the defect itself: the
+				// finding stays open until a recheck given longer settles
+				// it, so a timeout never meets interrogate_clean (bts #229).
+				f.Status = state.InterrogateReproduced
+				fmt.Fprintf(sink, "[bts]   %s %s after %ds: kept open, no verdict; run `bts interrogate verify %s --recheck --timeout <larger>`\n",
+					f.ID, state.TimedOutText, runTimeout(timeoutSec), recipeID)
 				verifyTimedOut++
 			case cr.ExitCode == 0:
 				f.Status, f.DropReason = state.InterrogateDropped, "passed on a fresh copy of the current code"
@@ -660,7 +662,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 		summary = fmt.Sprintf("verified: %d reproduced, %d fixed before verify, %d dropped", reproduced, n, dropped)
 	}
 	if verifyTimedOut > 0 {
-		summary += fmt.Sprintf(" (%d timed out)", verifyTimedOut)
+		summary += fmt.Sprintf(" (%d timed out, kept open)", verifyTimedOut)
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
@@ -816,6 +818,9 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	var timedOut []string
 	reruns := map[string]*state.CommandRun{}
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
+	// Timed out at verify and stopped before the assertion now: dropped.
+	stoppedDrops := map[string]string{}
+	var timedOutStopped []string // timed out at verify, stopped now on changed code
 	for _, f := range run.Findings {
 		if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
 			continue
@@ -858,8 +863,23 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		// finding keeps its status and its last recheck (bts #34).  A
 		// missing dependency in a copy is told apart by the control run.
 		if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect); why != "" && !suspect {
+			if neverRan(f) && cr.CodeHash != "" && cr.CodeHash == f.Verify.CodeHash {
+				// Its verify rerun timed out, so this is its first run to
+				// an end, on the code verify ran: verify's rule applies,
+				// and a run that stops before its assertion drops it (bts
+				// #229).  On changed code the stop may come from a fix
+				// attempt, so it is not recorded and the finding stays
+				// open.
+				reason := stoppedReason("on a recheck given longer, after timing out at verify", why, out)
+				fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, reason)
+				stoppedDrops[f.ID] = reason
+				continue
+			}
 			fmt.Fprintf(sink, "[bts]   %s stopped before its assertion: %s\n", f.ID, why)
 			stopped = append(stopped, stoppedRun{id: f.ID, why: why, tail: lastLines(out, 3)})
+			if neverRan(f) {
+				timedOutStopped = append(timedOutStopped, f.ID)
+			}
 			continue
 		}
 		reruns[f.ID] = cr
@@ -878,10 +898,19 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	// The reruns can take minutes, so interrogate.json is read again (trial
 	// problem #117): a finding waived or pinned meanwhile keeps what it has.
-	fixed, open := 0, 0
+	fixed, open, dropped := 0, 0, 0
 	var changed []string
 	err = state.UpdateInterrogateRun(root, recipeID, func(cur *state.InterrogateRun) error {
 		for _, f := range cur.Findings {
+			if reason, ok := stoppedDrops[f.ID]; ok {
+				if !neverRan(f) {
+					changed = append(changed, f.ID)
+					continue
+				}
+				f.Status, f.DropReason = state.InterrogateDropped, reason
+				dropped++
+				continue
+			}
 			cr, ok := reruns[f.ID]
 			if !ok {
 				continue
@@ -894,11 +923,16 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 				changed = append(changed, f.ID)
 				continue
 			}
+			// A finding that timed out at verify and passes now is fixed,
+			// never dropped, whatever code it ran on: the pass may be the
+			// fix of a hang, or of a defect fixed before verify, and a
+			// fixed finding stays guarded by later rechecks (bts #229).
 			f.Recheck = cr
-			if cr.Passed() {
+			switch {
+			case cr.Passed():
 				f.Status = state.InterrogateFixed
 				fixed++
-			} else {
+			default:
 				f.Status = state.InterrogateReproduced
 				open++
 			}
@@ -914,14 +948,25 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	summary := fmt.Sprintf("recheck: %d fixed, %d open", fixed, open)
+	if dropped > 0 {
+		summary += fmt.Sprintf(", %d dropped (timed out at verify, then stopped before its assertion on the same code)", dropped)
+	}
 	if notRun != nil {
 		summary += fmt.Sprintf("; %s could not run in a fresh copy", suspectIDs(suspects))
 	}
 	if len(stopped) > 0 {
 		summary += fmt.Sprintf("; %s stopped before the assertion, not recorded", stoppedIDs(stopped))
-		notRun = errors.Join(notRun, &stoppedRunsError{
+		se := &stoppedRunsError{
 			runs: stopped, kept: "its status and its last recheck", again: "bts interrogate verify " + recipeID + " --recheck",
-		})
+		}
+		if len(timedOutStopped) > 0 {
+			// It timed out at verify, so it has no verdict yet, and the code
+			// changed since: no rerun here settles it (bts #229).
+			se.hint = fmt.Sprintf("%s timed out at verify and has never run to its assertion; the code changed since verify, so a stop now is not taken as verify's no-verdict. "+
+				"Make its command reach the assertion on the current code (it may need setup the fix changed), or, if the finding no longer applies, leave it with the user's agreement through `bts interrogate waive %s --finding <id> --reason \"...\"`",
+				strings.Join(timedOutStopped, ", "), recipeID)
+		}
+		notRun = errors.Join(notRun, se)
 	}
 	if len(timedOut) > 0 {
 		ids := strings.Join(timedOut, ", ")
@@ -1124,6 +1169,16 @@ func printInterrogateFindings(run *state.InterrogateRun) {
 		if f.FixedBeforeVerify && f.Status == state.InterrogateFixed {
 			line += " (fixed before verify: failed on the code the adversaries saw)"
 		}
+		if f.Status == state.InterrogateReproduced && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut {
+			line += " (" + state.TimedOutText + " at verify: no verdict yet; recheck with a larger --timeout)"
+		}
 		fmt.Println(line)
 	}
+}
+
+// neverRan reports whether a finding's only run is a verify rerun the
+// timeout stopped: it is open with no verdict, and no recheck has run it
+// to an end (bts #229).
+func neverRan(f *state.InterrogateFinding) bool {
+	return f.Status == state.InterrogateReproduced && f.Pin == nil && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut
 }
