@@ -500,9 +500,11 @@ Only the CLI writes it; never edit it by hand.
   the recipe is `complete` it also takes `--answer` with the user's words.
   The four falsifier gates skip a retired falsifier and name it when they
   fail on another; `check` and `mutate --rerun` skip it, and write nothing
-  on one retired while they ran; `recipe status` and `bts doctor` show
-  it.  `--undo --reason "<why>"`, a `repoint` whose new command passes,
-  or a carried invariant's test recorded anew clears it.
+  on one retired while they ran; `mutate --patch` refuses it, before its
+  run and after it, and so does `--not-mutable` (bts #304); `recipe
+  status` and `bts doctor` show it.  `--undo --reason "<why>"`, a
+  `repoint` whose new command passes, or a carried invariant's test
+  recorded anew clears it.
 - `code_hash` is the recipe's code files when the command ran (tasks.json's
   files, or the wireframe's File Structure rows before tasks.json exists).
   The gates `skeleton_builds`, `falsifiers_red` and `falsifiers_green`
@@ -518,7 +520,10 @@ Only the CLI writes it; never edit it by hand.
   every stored patch to the current code (with `--setup`, in place of each
   run's stored setup), but only the patch its run recorded: one changed
   since (its `patch_hash` differs) is refused, keeps its run, and is
-  recorded anew with `--patch` (bts #286).
+  recorded anew with `--patch` (bts #286).  A rerun checks each patch as
+  `--patch` does: one that no longer changes any of the recipe's code
+  files, or that changes a test, is refused and keeps its run, and the
+  run it records carries the files the patch changes now (bts #304).
   A teardown (`--teardown`, `implement.teardown_cmd`, else the feature's)
   runs in the copy after each run, with the mutation undone, and is
   written as `teardown`; `--rerun` repeats it, and `--rerun --teardown`
@@ -544,7 +549,10 @@ Only the CLI writes it; never edit it by hand.
   writes nothing and keeps the previous `mutation`, so it never reads as
   a survivor.  A first run that ran no test is refused, not recorded.
   Gate `falsifiers_able_to_fail` counts a mutation only while `base_hash`
-  matches the code on disk, and never one with `applied_with`.
+  matches the code on disk, and never one with `applied_with`; `bts
+  doctor` names those too, and a pin's revert with `applied_with` keeps
+  gate `interrogate_clean` from counting its finding fixed until it is
+  pinned again (bts #299).
 - `bts check generated {id}` runs each generator the wireframe's
   `generate` rows name, in row order, stopping at the first failure, and
   writes `generated`: the runs, the rows' paths, `files_hash` over them

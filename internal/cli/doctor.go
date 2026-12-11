@@ -179,6 +179,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		issues = append(issues, checkActiveOverrides(root, recipe.ID)...)
 		issues = append(issues, checkDoneMovedPast(root, recipe)...)
 		issues = append(issues, checkFalsifierRecords(root, recipe.ID)...)
+		issues = append(issues, checkInterrogateRecords(root, recipe.ID)...)
 		issues = append(issues, checkLedgerAgreesWithVerifyLog(root, recipe.ID)...)
 		issues = append(issues, checkDebateTreeDivergence(root, recipe.ID)...)
 		issues = append(issues, checkOpenDecisions(root, recipe.ID)...)

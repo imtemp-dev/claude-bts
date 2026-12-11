@@ -135,17 +135,22 @@ func retiredSummary(ev *state.BuildEvidence) string {
 }
 
 // checkFalsifierRecords is `bts doctor`'s view of a recipe's falsifiers
-// (bts #28): each retired one, which the gates skip, and each whose
-// latest run ran no test.  A completed recipe's gates no longer run, so
-// only doctor shows a test that went missing after it completed.
+// (bts #28): each retired one, which the gates skip, each whose latest run
+// ran no test, and the mutation runs that placed their patch with less
+// context before bts #268 (bts #299).  A completed recipe's gates no
+// longer run, so only doctor shows these after it completed.
 func checkFalsifierRecords(root, recipeID string) []doctorIssue {
 	ev, err := state.LoadBuildEvidence(root, recipeID)
 	if err != nil {
 		return nil
 	}
 	var issues []doctorIssue
+	var placed []string
 	for _, id := range engine.FalsifierIDs(ev) {
 		f := ev.Falsifiers[id]
+		if !f.IsRetired() && strings.TrimSpace(f.NotMutable) == "" && f.Mutation.Placed() {
+			placed = append(placed, id)
+		}
 		if f.IsRetired() {
 			issues = append(issues, doctorIssue{
 				level:   "warning",
@@ -169,6 +174,17 @@ func checkFalsifierRecords(root, recipeID string) []doctorIssue {
 					"or, if it is gone for good, `bts falsifier retire %s --inv %s --reason \"...\"`", recipeID, id, recipeID, id),
 			})
 		}
+	}
+	if len(placed) > 0 {
+		issues = append(issues, doctorIssue{
+			level:   "warning",
+			section: "verification",
+			message: fmt.Sprintf("the mutation run for %s placed its patch with less context (git apply -C1 or -C0, before bts #268), "+
+				"so it may have broken other lines than the guard, and its kill shows nothing about the falsifier", strings.Join(placed, ", ")),
+			fix: fmt.Sprintf("`bts falsifier mutate %s --rerun`, which reruns every stored mutation of the recipe and applies each patch only as written, so it may refuse these; "+
+				"where it refuses one, break the guard again in a new patch with `bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`, "+
+				"or record `--not-mutable \"<reason>\"` if no code guard is left", recipeID, recipeID),
+		})
 	}
 	return issues
 }

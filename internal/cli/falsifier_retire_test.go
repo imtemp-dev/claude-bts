@@ -211,3 +211,35 @@ func TestRecipeStatusAndDoctor_ShowRetiredAndNoTestRuns(t *testing.T) {
 		t.Errorf("recipe status names the retired falsifier: %q", got)
 	}
 }
+
+// bts #299: doctor names, in one warning per recipe, the mutation runs that
+// placed their patch with less context before bts #268, as gate
+// falsifiers_able_to_fail does while the recipe is active; a retired
+// falsifier or one recorded as not mutable is not counted.
+func TestDoctor_NamesMutationRunsThatPlacedTheirPatch(t *testing.T) {
+	root, id := newBuildFixture(t)
+	placed := func() *state.MutationRun { return &state.MutationRun{Command: "t", ExitCode: 1, AppliedWith: "-C1"} }
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-001": {Command: "t", Mutation: placed()},
+		"INV-002": {Command: "t", Mutation: &state.MutationRun{Command: "t", ExitCode: 1}},
+		"INV-003": {Command: "t", Mutation: placed()},
+		"INV-004": {Command: "t", Mutation: placed(), Retired: &state.Retirement{Reason: "gone"}},
+		"INV-005": {Command: "t", Mutation: placed(), NotMutable: "held by the type system"},
+	}}
+	if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+		t.Fatal(err)
+	}
+	want := doctorIssue{
+		level:   "warning",
+		section: "verification",
+		message: "the mutation run for INV-001, INV-003 placed its patch with less context (git apply -C1 or -C0, before bts #268), " +
+			"so it may have broken other lines than the guard, and its kill shows nothing about the falsifier",
+		fix: "`bts falsifier mutate " + id + " --rerun`, which reruns every stored mutation of the recipe and applies each patch only as written, so it may refuse these; " +
+			"where it refuses one, break the guard again in a new patch with `bts falsifier mutate " + id + " --inv <id> --patch <file> --expect \"<its test id>\"`, " +
+			"or record `--not-mutable \"<reason>\"` if no code guard is left",
+	}
+	issues := checkFalsifierRecords(root, id)
+	if len(issues) != 2 || !strings.HasPrefix(issues[0].message, "falsifier retired: INV-004") || issues[1] != want {
+		t.Fatalf("doctor must name the placed mutation runs in one warning, after the retired one:\n%+v", issues)
+	}
+}
