@@ -162,25 +162,19 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 	if isObserver(recipe, input.SessionID) {
 		if m := firstCompletionMarker(text); m != "" {
 			return blockOutput(fmt.Sprintf(
-				"This session does not own recipe %s; session %s works it, so its %s marker was not applied and nothing was completed. "+
+				"This session does not own recipe %s; session %s works it, so this session's %s marker was not applied and nothing was completed. "+
 					"Leave completion to that session, or run `bts recipe claim %s` here first to take the recipe over.",
 				recipe.ID, shortSession(recipe.OwnerSession), engine.MarkerLabel(m), recipe.ID)), nil
 		}
 		return &HookOutput{}, nil
 	}
 
-	// Check for fix completion marker
-	if strings.Contains(text, tagFixDone) {
+	switch firstCompletionMarker(text) {
+	case engine.MarkerFixDone:
 		return h.handleFixDone(root, recipe)
-	}
-
-	// Check for implementation completion marker
-	if strings.Contains(text, tagImplementDone) {
+	case engine.MarkerImplementDone:
 		return h.handleImplementDone(root, recipe)
-	}
-
-	// Check for spec completion marker
-	if strings.Contains(text, tagDone) {
+	case engine.MarkerDone:
 		if recipe.Type == "build" {
 			return h.handleBuildSpecDone(root, recipe)
 		}

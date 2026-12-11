@@ -5,7 +5,9 @@ import (
 	"go/parser"
 	"go/token"
 	"io/fs"
+	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,21 +20,41 @@ import (
 // message, outside code.  So bts must never print one: a session that
 // pastes a status, doctor or finish line back would emit a marker it did
 // not mean (issue #204).  Every string literal in the Go source that
-// carries a tag is in markers.go, the matcher's own file; output names a
-// marker without its tags (engine.MarkerLabel).  Comments may quote them.
+// carries a tag, alone or joined with others by +, is in markers.go, the
+// matcher's own file, and no other file of package hook reads its tags:
+// only Finish sends one (markerTag), as the message that completes the
+// stage.  Output names a marker without its tags (engine.MarkerLabel).
+// Comments may quote them.
 func TestTaggedMarkersOnlyInTheMatcher(t *testing.T) {
 	repo, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {
 		t.Fatal(err)
 	}
-	allowed := filepath.Join(repo, "internal", "hook", "markers.go")
-	var found []string
+	if _, err := os.Stat(filepath.Join(repo, "go.mod")); err != nil {
+		t.Fatalf("the guard walks the module from %s, which holds no go.mod: %v", repo, err)
+	}
+	hookDir := filepath.Join(repo, "internal", "hook")
+	matcher := filepath.Join(hookDir, "markers.go")
+	// The matcher's names, and the files of package hook that may use each.
+	tagNames := map[string][]string{
+		"tagDone":           {matcher},
+		"tagImplementDone":  {matcher},
+		"tagFixDone":        {matcher},
+		"completionMarkers": {matcher},
+		"markerTag":         {matcher, filepath.Join(hookDir, "finish.go")},
+	}
+	found := map[string]bool{}
+	sawMatcher := false
 	for _, top := range []string{"cmd", "internal", "pkg"} {
 		err := filepath.WalkDir(filepath.Join(repo, top), func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || path == allowed {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
+				return nil
+			}
+			if path == matcher {
+				sawMatcher = true
 				return nil
 			}
 			fset := token.NewFileSet()
@@ -40,10 +62,24 @@ func TestTaggedMarkersOnlyInTheMatcher(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			rel, _ := filepath.Rel(repo, path)
+			at := func(n ast.Node, what string) {
+				found[rel+":"+strconv.Itoa(fset.Position(n.Pos()).Line)+" "+what] = true
+			}
 			ast.Inspect(f, func(n ast.Node) bool {
-				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING && strings.Contains(lit.Value, "bts>") {
-					rel, _ := filepath.Rel(repo, path)
-					found = append(found, rel+":"+strconv.Itoa(fset.Position(lit.Pos()).Line))
+				switch n := n.(type) {
+				case *ast.BasicLit:
+					if n.Kind == token.STRING && strings.Contains(literalText(n), "bts>") {
+						at(n, "a tagged literal")
+					}
+				case *ast.BinaryExpr:
+					if n.Op == token.ADD && strings.Contains(literalText(n), "<bts>") {
+						at(n, "literals joined into a tag")
+					}
+				case *ast.Ident:
+					if may, ok := tagNames[n.Name]; ok && filepath.Dir(path) == hookDir && !slices.Contains(may, path) {
+						at(n, "reads "+n.Name)
+					}
 				}
 				return true
 			})
@@ -53,9 +89,53 @@ func TestTaggedMarkersOnlyInTheMatcher(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if !sawMatcher {
+		t.Fatalf("the walk never reached %s, so it checked nothing", matcher)
+	}
 	if len(found) > 0 {
-		t.Errorf("a string literal outside internal/hook/markers.go carries a <bts> tag; name the marker with engine.MarkerLabel or as \"the DONE marker\":\n  %s",
-			strings.Join(found, "\n  "))
+		var lines []string
+		for l := range found {
+			lines = append(lines, l)
+		}
+		slices.Sort(lines)
+		t.Errorf("a tagged marker outside internal/hook/markers.go; name the marker with engine.MarkerLabel or as \"the DONE marker\":\n  %s",
+			strings.Join(lines, "\n  "))
+	}
+}
+
+// literalText is the text the string literals of e make, each operand
+// that is not one standing as "\x00": "<bts"+">DONE</bts"+">" is a tag
+// as "<bts>DONE</bts>" is, and "<bts>"+x is not one.
+func literalText(e ast.Expr) string {
+	switch e := e.(type) {
+	case *ast.BasicLit:
+		if e.Kind == token.STRING {
+			if s, err := strconv.Unquote(e.Value); err == nil {
+				return s
+			}
+			return e.Value
+		}
+	case *ast.ParenExpr:
+		return literalText(e.X)
+	case *ast.BinaryExpr:
+		if e.Op == token.ADD {
+			return literalText(e.X) + literalText(e.Y)
+		}
+	}
+	return "\x00"
+}
+
+// A message that carries two markers completes the one the stop hook
+// decides on, and every reader of a marker in a message agrees on which.
+func TestFirstCompletionMarkerIsTheOneDecided(t *testing.T) {
+	for _, c := range []struct{ text, want string }{
+		{markerTag(engine.MarkerDone) + " " + markerTag(engine.MarkerFixDone), engine.MarkerFixDone},
+		{markerTag(engine.MarkerDone) + "\n" + markerTag(engine.MarkerImplementDone), engine.MarkerImplementDone},
+		{markerTag(engine.MarkerImplementDone) + " " + markerTag(engine.MarkerFixDone), engine.MarkerFixDone},
+	} {
+		if got := firstCompletionMarker(c.text); got != c.want {
+			t.Errorf("%q completes %q, want %q", c.text, got, c.want)
+		}
 	}
 }
 
