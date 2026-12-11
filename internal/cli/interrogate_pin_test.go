@@ -202,10 +202,10 @@ func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
 	pin := func() (*state.InterrogateFinding, error) {
 		return executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
 	}
-	setCommand := func(c string) {
+	setCommand := func(c, expect string) {
 		t.Helper()
 		if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
-			r.Findings[0].Command = c
+			r.Findings[0].Command, r.Findings[0].Expect = c, expect
 			return nil
 		}); err != nil {
 			t.Fatal(err)
@@ -216,15 +216,28 @@ func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
 	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "needs no pin") {
 		t.Fatalf("a fixed finding whose recheck still passes is not pinned: %v", err)
 	}
-	// Its repro runs and fails at its assertion: the fix regressed, and a
-	// pin must not hide it.
-	setCommand(`echo 'FAILED allow(0)'; exit 1`)
+	// Its repro fails at its assertion: the fix regressed, and a pin must
+	// not hide it.
+	setCommand(`echo 'FAILED test_zero_is_refused'; exit 1`, "test_zero_is_refused")
 	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "the fix regressed") {
 		t.Fatalf("a fixed finding whose repro fails at its assertion is not pinned: %v", err)
 	}
+	// It fails and names no expect text: bts cannot tell, and says how on.
+	setCommand(`echo 'FAILED test_zero_is_refused'; exit 1`, "")
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "cannot tell a regression from a target that is gone") {
+		t.Fatalf("with no expect text the pin is refused with the way on: %v", err)
+	}
 
-	// The repro is gone: the regression test replaces it.
-	setCommand("sh repro/gone.sh")
+	// The repro ran no test (its test was removed), exiting 0: a stop, so
+	// it can be pinned; checked here before the pin, then reset.
+	setCommand(`printf 'ok  \texample.com/relay\t0.01s [no tests to run]\n'`, "")
+	if err := checkCannotRecheck(root, id, mustFinding(t, root, id), pinOptions{TimeoutSec: 30}, io.Discard); err != nil {
+		t.Fatalf("a repro that ran no test can no longer run: %v", err)
+	}
+
+	// The repro's runner is gone (exit 127 in every shell): the regression
+	// test replaces it.
+	setCommand("missing-repro-runner repro/gone.sh", "")
 	f, err := pin()
 	if err != nil {
 		t.Fatalf("a fixed finding whose repro can no longer run can be pinned: %v", err)
@@ -247,4 +260,14 @@ func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
 	if _, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard); err == nil || !strings.Contains(err.Error(), "only a reproduced or fixed finding") {
 		t.Errorf("a dropped finding cannot be pinned: %v", err)
 	}
+}
+
+// mustFinding is the first finding of the recipe's interrogate run.
+func mustFinding(t *testing.T, root, id string) *state.InterrogateFinding {
+	t.Helper()
+	r, err := state.LoadInterrogateRun(root, id)
+	if err != nil || r == nil || len(r.Findings) == 0 {
+		t.Fatalf("no finding: %v", err)
+	}
+	return r.Findings[0]
 }

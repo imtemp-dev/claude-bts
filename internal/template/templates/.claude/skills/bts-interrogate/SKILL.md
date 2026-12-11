@@ -147,9 +147,12 @@ patch applied (it must fail and print its id), then marks the finding
 it needs no agreement, but the test must really pin the fix.  Pin a
 `fixed` finding the same way when its command can no longer run (a later
 refactor removed what it drove): bts reruns that command first and pins
-only when it stops before its assertion, never when it still passes or
-fails at its assertion (then the fix regressed: recheck and fix it).  The
-pinned test replaces the command in later rechecks.
+only when it stops before its assertion (or runs no test), never when it
+still passes or fails at its assertion (then the fix regressed: recheck
+and fix it).  A finding with no `expect` text cannot tell those apart, so
+any failure is refused: recheck it, which reopens it, then fix it or pin it
+as a reproduced finding.  The pinned test replaces the command in later
+rechecks.
 
 A finding may stay unfixed only if the user agrees. Ask with
 `AskUserQuestion`, then record the user's reason:

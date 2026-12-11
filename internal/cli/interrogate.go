@@ -1214,13 +1214,22 @@ func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pi
 	if err != nil {
 		return fmt.Errorf("%s: %w", f.ID, err)
 	}
+	// The order is the recheck's: a run that ran no test, whatever its
+	// exit, is a stop, and only then does a pass count.
+	stopped := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect) != ""
 	switch {
 	case cr.TimedOut:
 		return fmt.Errorf("%s: its recheck %s after %ds, so it shows nothing; pin it again with a larger --timeout", f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	case stopped:
+		return nil
 	case cr.Passed():
 		return fmt.Errorf("%s is fixed and its recheck still passes, so it needs no pin; run `bts interrogate verify %s --recheck` to refresh it", f.ID, recipeID)
-	case engine.CouldNotRun(out, cr.ExitCode, false, expect) == "":
-		return fmt.Errorf("%s: its recheck fails at its assertion (exit %d), so the fix regressed; run `bts interrogate verify %s --recheck` to reopen it, and fix it", f.ID, cr.ExitCode, recipeID)
+	case strings.TrimSpace(expect) == "":
+		// With no expect text bts cannot tell a regression from a command
+		// whose target is gone.
+		return fmt.Errorf("%s: its recheck fails (exit %d) and the finding names no expect text, so bts cannot tell a regression from a target that is gone. "+
+			"Run `bts interrogate verify %s --recheck`: it reopens the finding, which you then fix, or pin with this regression test if the fix stands",
+			f.ID, cr.ExitCode, recipeID)
 	}
-	return nil
+	return fmt.Errorf("%s: its recheck fails at its assertion (exit %d), so the fix regressed; run `bts interrogate verify %s --recheck` to reopen it, and fix it", f.ID, cr.ExitCode, recipeID)
 }
