@@ -393,10 +393,19 @@ cap below still apply to them.
   offered.  A round that recorded no revision takes one more full round
   recorded with `--doc`.
 
-  A build or fix recipe is outside this order: its completion gates do
-  not read the round's status, and `bts recipe log` gives it the advice
-  it gave before: move the open findings into the spec's Known
-  Uncertainties and start implementing.  When the owner raises
+  A build or fix recipe is outside this order, and nothing is written
+  into its spec: an edit takes it off the text the round read.  A build
+  recipe whose review of final.md stopped finishes with one grant of
+  `build_review_clean` on the text the last round read, naming the open
+  findings, which stay in the findings ledger.  At the round cap the
+  session grants it with the cap as the reason and tells the user
+  nobody approved it; at the convergence budget it puts the two ways
+  (fix them, or finish with them open) to the user and grants on their
+  answer.  The gate takes no override before its review stops.  A fix
+  recipe's FIX DONE does not read the round, so nothing is granted:
+  fix-spec.md stays as the round read it (an edit holds FIX DONE until
+  a full round reads it, which the cap logs as one more failed round),
+  and the recipe goes on to implementing.  When the owner raises
   `verify.max_rounds` above the rounds recorded, or sets it to 0, the
   next round may run, and the stop hook lets the turn end for it.
 

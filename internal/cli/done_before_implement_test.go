@@ -517,11 +517,11 @@ func lastStatus(t *testing.T, root, id string) string {
 	return es[len(es)-1].Status
 }
 
-// A build recipe's DONE does not read the round's status: its
-// build_review_clean reads final.md's review counts and takes no override
-// (#209 is LoopStop's advice for it).  Its refusal must not send it back
-// to "start implementing", the move it refuses; it names the gate and the
-// way DONE gets read.
+// A build recipe's loop capped on draft.md, which its DONE does not read.
+// Its refusal must not send it back to "start implementing", the move it
+// refuses (#219); it prints the stop's order, which goes on with the
+// recipe's steps (a cap on final.md's review has its own order, with
+// build_review_clean's grant, #209), and the way DONE gets read.
 func TestDoneGate_ACappedBuildRecipeIsNotSentToImplement(t *testing.T) {
 	id := "r-done-cap-build"
 	root, _ := capRecipe(t, id, "build", "full")
@@ -533,8 +533,8 @@ func TestDoneGate_ACappedBuildRecipeIsNotSentToImplement(t *testing.T) {
 	if strings.Contains(out, "start implementing") {
 		t.Errorf("the refusal sends a build recipe to the move it refuses:\n%s", out)
 	}
-	if !strings.Contains(out, "build_review_clean reads final.md's review counts") {
-		t.Errorf("the refusal must say which gate holds a build recipe's DONE:\n%s", out)
+	if !strings.Contains(out, "Its verify loop stopped.  The way on:") || !strings.Contains(out, "go on with the recipe's steps to its completion marker") {
+		t.Errorf("the refusal must print the stop's order:\n%s", out)
 	}
 	if !strings.Contains(out, "reads the DONE marker when the turn ends; `bts recipe finish "+id+"`") {
 		t.Errorf("the refusal must name the way DONE gets read:\n%s", out)

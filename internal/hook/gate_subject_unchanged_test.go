@@ -21,11 +21,18 @@ import (
 // but for the changes made since: no grant applies to a round whose
 // document is no longer the text the round read (issue #193), and
 // deferred_minors_declared judges the spec file it reads, as
-// falsifier_assigned does (specFileGatesSince, issue #195).
+// falsifier_assigned does (specFileGatesSince, issue #195).  A gate that
+// took no override at the move has no "before" to equal
+// (gatesOverridableSince).
 
 // specFileGatesSince are the gates moved to the spec file as their
 // subject after the move.
 var specFileGatesSince = map[string]bool{"deferred_minors_declared": true}
+
+// gatesOverridableSince are the gates that took an override only after
+// the move, each with its own subject, tested where it was added:
+// build_review_clean judges final.md's last review round (issue #209).
+var gatesOverridableSince = map[string]bool{"build_review_clean": true}
 
 // oldCodeGateSites are the gates the hook judged by the code's fingerprint
 // before the move: the ones it passed to implementGate.
@@ -172,6 +179,9 @@ func TestGateSubject_TheHookDecidesAsBefore(t *testing.T) {
 					t.Fatal(err)
 				}
 				for _, g := range engine.OverridableGates() {
+					if gatesOverridableSince[g.ID] {
+						continue
+					}
 					got := engine.SubjectOf(root, id, g.ID)
 					var want engine.GateSubject
 					switch {

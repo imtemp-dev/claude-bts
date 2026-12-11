@@ -146,7 +146,7 @@ var HardGates = []HardGate{
 		ID:          "build_review_clean",
 		Markers:     []string{MarkerBuildDone},
 		Rule:        "bts-recipe-build SKILL.md, One review",
-		Enforcement: "internal/hook/stop_build.go:buildReviewClean",
+		Enforcement: "internal/hook/stop_build.go:buildReviewGate",
 		Summary:     "Build recipe DONE blocked unless final.md had a full verify pass, and either that pass has no critical or major and final.md is unchanged since, or every delta pass after it has no critical or major and the last one covers final.md as it is now",
 	},
 	{
@@ -433,6 +433,13 @@ var overridableGates = map[string]bool{
 	"app_proven":              true,
 	"review_before_done":      true,
 	"sync_after_test":         true,
+	// A build recipe's review of final.md, at the round cap: the owner's
+	// call that a capped build recipe goes on to DONE with the review's
+	// findings open, as a capped blueprint does, instead of having no exit
+	// (issue #209).  Pinned to the text final.md's last review round read
+	// (finalReviewGates); only the review's findings and text checks take
+	// it, the record's own consistency stays hard (stop_build.go).
+	"build_review_clean": true,
 }
 
 // codePinnedGates are the overridable gates whose subject is the recipe's
@@ -466,6 +473,17 @@ var specFileGates = map[string]bool{
 // rather than the text a verify round read.
 func GateReadsSpecFile(gate string) bool { return specFileGates[gate] }
 
+// finalReviewGates are the overridable gates whose subject is a build
+// recipe's review of final.md: the text final.md's last review round read,
+// not draft.md's round, which a build recipe does not write.
+var finalReviewGates = map[string]bool{
+	"build_review_clean": true,
+}
+
+// GateReadsFinalReview reports whether gate judges final.md's last review
+// round.
+func GateReadsFinalReview(gate string) bool { return finalReviewGates[gate] }
+
 // IsOverridableGate reports whether gate accepts an override record.
 func IsOverridableGate(gate string) bool { return overridableGates[gate] }
 
@@ -483,6 +501,7 @@ var findingGates = map[string]bool{
 	"absence_is_not_closure":   true,
 	"convergence_budget":       true,
 	"deferred_minors_declared": true,
+	"build_review_clean":       true,
 }
 
 // GateExcusesFindings reports whether an override of gate should

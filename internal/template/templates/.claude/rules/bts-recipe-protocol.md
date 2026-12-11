@@ -156,7 +156,7 @@ Then, in this order:
 - `falsifiers_red`: every invariant domain.md introduces has a falsifier recorded failing on the skeleton
 - `carried_green`: every `[carried]` invariant's existing test is recorded passing there
 - `scope_coverage`: every In Scope item has its row in final.md's Scope coverage
-- `build_review_clean`: one full review of final.md left no critical or major, and final.md is unchanged since or covered by a clean delta review
+- `build_review_clean`: one full review of final.md left no critical or major, and final.md is unchanged since or covered by a clean delta review; at the round cap, the stop's order grants it on the text the last round read
 - `build_verify_clean`: express recipes, in place of `build_review_clean`; `bts verify` of final.md as it is now finds no critical or major
 
 ### Implementation Completion

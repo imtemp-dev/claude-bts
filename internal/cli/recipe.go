@@ -556,6 +556,10 @@ var recipeLogCmd = &cobra.Command{
 			stampContentHashes(root, recipeID, doc, entry)
 
 			status := "continue"
+			// Printed once the round is judged: a round the loop stops on
+			// prints the stop's order instead, which says not to review
+			// again (issue #209's review).
+			buildDeltaNote := ""
 			switch {
 			case !entry.FullPass && isBuild && strings.EqualFold(docBase, "final.md"):
 				// A build recipe's final.md takes one full review, and a
@@ -564,12 +568,12 @@ var recipeLogCmd = &cobra.Command{
 				// advice that rule replaces. build_review_clean judges
 				// the round; "converged" is not the build recipe's bar.
 				if critical != 0 || major != 0 {
-					fmt.Fprintf(os.Stderr, "[bts] note: this delta review of final.md found %d critical and %d major, "+
-						"so it does not count for build_review_clean: fix them and review final.md again at full scope.\n",
+					buildDeltaNote = fmt.Sprintf("[bts] note: this delta review of final.md found %d critical and %d major, "+
+						"so it does not count for build_review_clean: fix them and review final.md again at full scope.",
 						critical, major)
 				} else {
-					fmt.Fprintln(os.Stderr, "[bts] note: a delta review of final.md with no critical or major counts for "+
-						"build_review_clean when a full review came before it and no delta since found a critical or major.")
+					buildDeltaNote = "[bts] note: a delta review of final.md with no critical or major counts for " +
+						"build_review_clean when a full review came before it and no delta since found a critical or major."
 				}
 			case critical != 0 || major != 0 || minorR != 0:
 				// not clean
@@ -729,6 +733,8 @@ var recipeLogCmd = &cobra.Command{
 				if verdict.Exceeded {
 					entry.FailedBy = state.FailedByConvergence
 				}
+			} else if buildDeltaNote != "" {
+				fmt.Fprintln(os.Stderr, buildDeltaNote)
 			}
 
 			// A logged round ends any verify fork still marked in flight
@@ -1336,19 +1342,12 @@ func checkDonePassed(root string, recipe *state.RecipeState, newPhase string, fo
 		fmt.Fprintf(&b, "It was cancelled, and its changelog records no phase change, so it does not say where.  To take it up "+
 			"again, set it back to the spec phase its work reached (`bts recipe log %s --phase <phase>`) and go on with its steps "+
 			"from there.\n", recipe.ID)
-	case stopped && recipe.Type != "build":
+	case stopped:
+		// A build recipe's review stopped by the cap has an order that
+		// reaches DONE too: build_review_clean's grant (#209).
 		b.WriteString("Its verify loop stopped.  The way on:\n")
 		b.WriteString(strings.TrimRight(stop.Remedy(), "\n"))
 		b.WriteString("\n")
-		b.WriteString(doneReadNote(recipe.ID))
-	case stopped:
-		// A build recipe's DONE reads no round's status, and LoopStop's
-		// advice for it ("start implementing") ends at the move refused
-		// here (#209).
-		fmt.Fprintf(&b, "Its review stopped at round %d: tell the user.  A build recipe's DONE does not read the round's status: "+
-			"build_review_clean reads final.md's review counts, so with no critical or major open it passes, and otherwise its block "+
-			"names the fix and the review that clears it.  It takes no override.  Go on with the recipe's steps to its Finalize step.\n",
-			stop.Round.Iteration)
 		b.WriteString(doneReadNote(recipe.ID))
 	default:
 		b.WriteString("Go on with the recipe's steps to its Finalize step.\n")

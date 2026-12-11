@@ -53,7 +53,11 @@ Use settings values if present, otherwise use defaults noted in each step.
      no critical or major and the last one read the current `final.md`.
      Minors do not hold a build recipe;
      they are fixed or carried to `/bts-sync`. Do not ask a build recipe
-     for "converged".
+     for "converged".  The bar is met too when the review stopped (the
+     round cap or the convergence budget) and the stop hook passed DONE
+     under its override: `bts recipe status` lists `build_review_clean`
+     on `final.md` at DONE under `Passed under:`.  Its findings stay
+     open in the findings ledger.
    - **build, express** (`Mode: express` in `bts recipe status`): the gate
      is `build_verify_clean`: `bts verify .bts/specs/recipes/{id}/final.md`
      finds no critical or major.  An express recipe has no review of
