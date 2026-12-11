@@ -43,3 +43,23 @@ func TestOverrideGrant_PinsAnImplementGateToTheCode(t *testing.T) {
 		t.Fatalf("an implement gate is about the code, so --doc must be refused; got %v", err)
 	}
 }
+
+// Issue #196: grant writes no code-gate override it cannot pin.  With no
+// fingerprint (the tasks name no file), it refuses and records nothing.
+// This pins behaviour grant has had since the implement gates took an
+// override; #196's change is in the rule the gates and reports share.
+func TestOverrideGrant_RefusesACodeGrantItCannotPin(t *testing.T) {
+	root, id := newTestRunFixture(t)
+	t.Chdir(root)
+	if h, err := state.RecipeImplHash(root, id); err == nil && h != "" {
+		t.Fatalf("the fixture has a code fingerprint (%s), so it cannot show the case", h)
+	}
+	err := runQuiet(t, recipeOverrideGrantCmd, "recipe", "override", "grant", id,
+		"--gate", "interrogate_clean", "--no-findings", "--reason", "the user decided")
+	if err == nil || !strings.Contains(err.Error(), "could not fingerprint the recipe's code to pin this override") {
+		t.Fatalf("grant must refuse an override it cannot pin to the code, got %v", err)
+	}
+	if recs, _ := state.ReadOverrides(root, id); len(recs) != 0 {
+		t.Fatalf("nothing is recorded, got %+v", recs)
+	}
+}

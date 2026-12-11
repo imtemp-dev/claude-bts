@@ -253,6 +253,8 @@ func (c *OverrideJudge) Verdict(records []state.OverrideRecord, i int) (bool, st
 		return true, ""
 	case rec.Doc != "" && s.Doc != "" && rec.Doc != s.Doc:
 		return false, "granted on " + rec.Doc + ", while the gate reads " + s.Doc
+	case rec.DocHash == "" && s.Doc == state.CodeDoc:
+		return false, "it carries no code fingerprint, and a gate about the code applies only a grant pinned to the code as it is"
 	case rec.DocHash != "" && rec.DocHash != s.Rev:
 		if rec.Doc == state.CodeDoc {
 			return false, "granted on the code as it was, and the code has changed since"
