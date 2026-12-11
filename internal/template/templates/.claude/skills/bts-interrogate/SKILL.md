@@ -122,7 +122,7 @@ regression test from item 2 and a patch that reverts only the fix in the
 code, never a test:
 
 ```bash
-bts interrogate pin {id} --finding F-00N --cmd "<the regression test alone>" --revert <patch> --expect "<its test id>"
+bts interrogate pin {id} --finding F-00N --cmd "<the regression test alone>" --revert <file> --expect "<its test id>"
 ```
 
 bts runs the test on the current code (it must pass) and in a copy with the

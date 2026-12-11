@@ -135,3 +135,39 @@ func TestInterrogatePin_TakesAGitDiffRRevert(t *testing.T) {
 		t.Errorf("the revert changes src/relay.py, got %v", got)
 	}
 }
+
+// --revert takes a file's path, as falsifier mutate's --patch does
+// (bts #192, after #139).  The help says so, and diff text passed in its
+// place is told so rather than read as a file name that does not exist.
+func TestInterrogatePin_RevertTakesAFilePath(t *testing.T) {
+	if u := interrogatePinCmd.Flags().Lookup("revert").Usage; !strings.HasPrefix(u, "Path to a file") {
+		t.Errorf("--revert help does not say it takes a file path: %q", u)
+	}
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "shape.sh"), []byte(shapeRepro), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/shape.sh", "repro_files": []string{"repro/shape.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: revertFixDiff, Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--revert takes the path of a file holding the diff, not the diff text") || strings.Contains(err.Error(), "+++ b/") {
+		t.Errorf("diff text passed as --revert: %v", err)
+	}
+	if err != nil && !strings.Contains(err.Error(), "F-001.patch") {
+		t.Errorf("the refusal should suggest a file named for the finding: %v", err)
+	}
+	missing := filepath.Join(t.TempDir(), "F-001.patch")
+	_, err = executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: missing, Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "--revert file") || !strings.Contains(err.Error(), missing) {
+		t.Errorf("a --revert file that does not exist: %v", err)
+	}
+	if r, _ := state.LoadInterrogateRun(root, id); r.Findings[0].Pin != nil {
+		t.Fatalf("a refused pin must change nothing: %+v", r.Findings[0])
+	}
+}

@@ -534,7 +534,8 @@ func checkMutationPatch(root, recipeID string, patch []byte) ([]string, error) {
 	return files, nil
 }
 
-// looksLikeDiffText reports whether a --patch value is a diff itself rather
+// looksLikeDiffText reports whether a --patch (falsifier mutate) or
+// --revert (interrogate pin) value is a diff itself rather
 // than a file's path: it spans lines, or opens as a diff does.  A path
 // with a stray newline at an end is still a path.
 func looksLikeDiffText(s string) bool {
