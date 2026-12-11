@@ -157,6 +157,67 @@ func TestFeaturePRRefusesTheSameAttemptFromAnotherWorktree(t *testing.T) {
 	}
 }
 
+// The other way round: the copy pushes an amend first (its reflog held
+// the opened head), and the worktree the claim names never held that
+// amend.  Only the record's PushedFrom tells them apart.
+func TestFeaturePRRefusesTheClaimsWorktreeAfterTheCopyPushed(t *testing.T) {
+	bare, main, fid, wa := openedDoor(t)
+	gitT(t, main, "fetch", "-q", "origin")
+	wx := worktree(t, main, "agent/bts-worker/xxx", "origin/me/NA-door")
+	if out, err := exec.Command("cp", "-R", filepath.Join(wa, ".bts", "specs", "recipes")+"/.", filepath.Join(wx, ".bts", "specs", "recipes")).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	_ = os.WriteFile(filepath.Join(wx, "door.txt"), []byte("door, amended in wx\n"), 0644)
+	gitT(t, wx, "add", "door.txt")
+	gitT(t, wx, "commit", "-q", "--amend", "--no-edit")
+	if _, _, err := feature.OpenDraftPR(wx, fid, "i1"); err != nil {
+		t.Fatalf("wx held the opened head (its reflog), so its amend pushes: %v", err)
+	}
+	amended := gitT(t, bare, "rev-parse", "refs/heads/me/NA-door")
+	_ = os.WriteFile(filepath.Join(wa, "door.txt"), []byte("door, amended in wa\n"), 0644)
+	gitT(t, wa, "add", "door.txt")
+	gitT(t, wa, "commit", "-q", "--amend", "--no-edit")
+	if _, _, err := feature.OpenDraftPR(wa, fid, "i1"); err == nil || !strings.Contains(err.Error(), "never held") {
+		t.Fatalf("wa never held wx's amend, so it must refuse: %v", err)
+	}
+	if got := gitT(t, bare, "rev-parse", "refs/heads/me/NA-door"); got != amended {
+		t.Fatalf("wx's amend stays on origin: %s, was %s", got, amended)
+	}
+}
+
+// The base merged in and rebased onto by URL leaves origin/<base> stale;
+// pushItem fetches it, so the merged base commits are known as the base's
+// and the fork moves.
+func TestFeaturePRFetchesTheBaseBeforeReadingTheFork(t *testing.T) {
+	bare, _, fid, wa := openedDoor(t)
+	other := filepath.Join(t.TempDir(), "other")
+	if out, err := exec.Command("git", "clone", "-q", bare, other).CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	commitFile(t, other, "ext1.txt", "ext1\n")
+	gitT(t, other, "push", "-q", "origin", "master")
+	stale := gitT(t, wa, "rev-parse", "refs/remotes/origin/master")
+	gitT(t, wa, "fetch", "-q", bare, "master")
+	gitT(t, wa, "-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-edit", "FETCH_HEAD")
+	if got := gitT(t, wa, "rev-parse", "refs/remotes/origin/master"); got != stale {
+		t.Fatal("setup: the tracking ref must stay stale")
+	}
+	if _, _, err := feature.OpenDraftPR(wa, fid, "i1"); err != nil {
+		t.Fatalf("the merge push: %v", err)
+	}
+	commitFile(t, other, "ext2.txt", "ext2\n")
+	gitT(t, other, "push", "-q", "origin", "master")
+	gitT(t, wa, "fetch", "-q", bare, "master")
+	gitT(t, wa, "rebase", "-q", "FETCH_HEAD")
+	if _, _, err := feature.OpenDraftPR(wa, fid, "i1"); err != nil {
+		t.Fatalf("the rebase push: %v", err)
+	}
+	master := gitT(t, bare, "rev-parse", "refs/heads/master")
+	if list := restacks(t, fid, 1); len(list) == 0 || list[len(list)-1].NewFork != master {
+		t.Fatalf("the fork moves to master %s: %+v", master[:7], list)
+	}
+}
+
 // A restack whose retarget failed in one worktree, retried from another
 // attempt's worktree, copies the record without a push there: a later
 // feature pr from that worktree does not count as having pushed it.

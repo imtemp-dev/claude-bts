@@ -965,7 +965,9 @@ func pushItem(root, dest, lease, fork, base string, held, upstream bool) (newFor
 	baseRef := ""
 	if base != "" {
 		// A stale base ref only holds the fork; the fetch keeps it current.
-		_, _ = gitRun(root, "fetch", "origin", base)
+		// The full ref name keeps a base starting with "-" from reading as
+		// an option.
+		_, _ = gitRun(root, "fetch", "origin", "refs/heads/"+base+":refs/remotes/origin/"+base)
 		baseRef = "refs/remotes/origin/" + base
 	}
 	lost, newFork, lerr := rebaseOf(root, lease, fork, baseRef)
