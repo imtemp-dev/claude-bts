@@ -456,6 +456,10 @@ func GatePinsCode(gate string) bool { return codePinnedGates[gate] }
 // other document gate judges the round (GateSubject).
 var specFileGates = map[string]bool{
 	"falsifier_assigned": true,
+	// It reads the spec file's Known Uncertainties entries, and pinned a
+	// grant to the round's document instead, which excused the spec file
+	// whatever it said (issue #195).
+	"deferred_minors_declared": true,
 }
 
 // GateReadsSpecFile reports whether gate judges the spec file as it is,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/hook"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
@@ -71,6 +72,146 @@ func TestOverrideGrant_RefusesADocumentTheGateDoesNotRead(t *testing.T) {
 	}
 	if err := runQuiet(t, recipeOverrideGrantCmd, grantArgs(id, "falsifier_assigned", "final.md")...); err != nil {
 		t.Fatalf("a grant on final.md is one the gate applies: %v", err)
+	}
+}
+
+// Issue #195: deferred_minors_declared reads the spec file's Known
+// Uncertainties, final.md once it exists.  A grant on draft.md is refused
+// naming final.md, and without --doc the grant is pinned to final.md as
+// it is.
+func TestOverrideGrant_DeferredMinorsIsPinnedToTheSpecFile(t *testing.T) {
+	root, id := overrideRecipe(t, "blueprint", "verify")
+	deferredMinorRound(t, root, id, 1)
+	args := func(doc string) []string {
+		a := []string{"recipe", "override", "grant", id, "--gate", "deferred_minors_declared", "--finding", "F-00000001", "--reason", "the user decided"}
+		if doc != "" {
+			a = append(a, "--doc", doc)
+		}
+		return a
+	}
+	err := runQuiet(t, recipeOverrideGrantCmd, args("draft.md")...)
+	if err == nil || !strings.Contains(err.Error(), "reads final.md") {
+		t.Fatalf("the gate reads final.md, so a grant on draft.md must be refused naming it; got %v", err)
+	}
+	if err := runQuiet(t, recipeOverrideGrantCmd, args("")...); err != nil {
+		t.Fatalf("without --doc the grant takes the file the gate reads: %v", err)
+	}
+	h, ok, herr := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "final.md"))
+	if herr != nil || !ok {
+		t.Fatalf("hash final.md: %v %v", ok, herr)
+	}
+	if recs, _ := state.ReadOverrides(root, id); len(recs) != 1 || recs[0].Doc != "final.md" || recs[0].DocHash != h {
+		t.Fatalf("the grant must be pinned to final.md as it is (%s), got %+v", h, recs)
+	}
+}
+
+// deferredMinorRound records a full verify round of draft.md, the spec
+// round, that deferred minors minor findings, with one deferred minor in
+// the findings ledger, as the round recorded it; it returns that
+// finding's ID.
+func deferredMinorRound(t *testing.T, root, id string, minors int) string {
+	t.Helper()
+	h, ok, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	if err != nil || !ok {
+		t.Fatalf("hash draft.md: %v %v", ok, err)
+	}
+	writeVerifyLogEntries(t, root, id,
+		state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocHash: h, FullPass: true, Status: "continue",
+			Dimensions: []string{"audit", "simulate", "verify"}, Major: 1},
+		state.VerifyLogEntry{Iteration: 2, Doc: "draft.md", DocHash: h, FullPass: true, Status: "converged",
+			Dimensions: []string{"audit", "simulate", "verify"}, Minor: minors, MinorDeferred: minors})
+	title := "the retry budget is a guess"
+	fid := state.FindingID("draft.md", title)
+	if err := state.AppendFindingEvents(root, id, []state.FindingEvent{{
+		ID: fid, Doc: "draft.md", Iteration: 2, Severity: "minor", Title: title, Status: "deferred",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	return fid
+}
+
+// Issue #195, review: the grant the 2c block names is pinned to final.md,
+// but the minors it excuses are in the ledger of the round's document,
+// draft.md.  Looked up under final.md, every real ID was reported unknown,
+// and a typo could not be told from a correct ID.  The record names the
+// round that deferred them.
+func TestOverrideGrant_DeferredMinorsFindsItsFindingsInTheRoundsLedger(t *testing.T) {
+	grant := func(t *testing.T, finding string) (string, state.OverrideRecord) {
+		t.Helper()
+		root, id := overrideRecipe(t, "blueprint", "verify")
+		fid := deferredMinorRound(t, root, id, 1)
+		if finding == "" {
+			finding = fid
+		}
+		var err error
+		stderr := stderrOf(t, func() {
+			err = runQuiet(t, recipeOverrideGrantCmd, "recipe", "override", "grant", id, "--gate", "deferred_minors_declared",
+				"--finding", finding, "--reason", "the user settles it in implementation")
+		})
+		if err != nil {
+			t.Fatalf("grant: %v", err)
+		}
+		recs, _ := state.ReadOverrides(root, id)
+		if len(recs) != 1 {
+			t.Fatalf("one grant recorded, got %+v", recs)
+		}
+		return stderr, recs[0]
+	}
+	stderr, rec := grant(t, "")
+	if strings.Contains(stderr, "not found in the findings ledger") {
+		t.Errorf("the deferred minor is in draft.md's ledger, so its ID is known; stderr: %s", stderr)
+	}
+	if rec.Doc != "final.md" || rec.Iteration != 2 {
+		t.Errorf("the grant is on final.md and names round 2, the round that deferred the minor; got %+v", rec)
+	}
+	if stderr, _ := grant(t, "F-0000beef"); !strings.Contains(stderr, "F-0000beef not found in the findings ledger for draft.md") {
+		t.Errorf("an ID in no ledger is still reported, naming the ledger it was looked up in; stderr: %s", stderr)
+	}
+}
+
+// Issue #195, review: the gate fires only on a spec round that deferred a
+// minor (stop hook step 2c).  With no round, or a round that deferred none,
+// a grant is a record no gate reads, which status, doctor and stats would
+// report in force (#176).
+func TestOverrideGrant_DeferredMinorsIsRefusedWhileTheGateCannotFire(t *testing.T) {
+	grant := func(id string) error {
+		return runQuiet(t, recipeOverrideGrantCmd, "recipe", "override", "grant", id, "--gate", "deferred_minors_declared",
+			"--finding", "F-00000001", "--reason", "the user decided")
+	}
+	t.Run("no round", func(t *testing.T) {
+		root, id := overrideRecipe(t, "blueprint", "verify")
+		err := grant(id)
+		if err == nil || !strings.Contains(err.Error(), "no verify round is recorded") || !strings.Contains(err.Error(), "Run /bts-verify first") {
+			t.Fatalf("with no verify round the gate has nothing to judge, so the grant must be refused; got %v", err)
+		}
+		if recs, _ := state.ReadOverrides(root, id); len(recs) != 0 {
+			t.Fatalf("a refused grant must record nothing, got %+v", recs)
+		}
+	})
+	t.Run("a round that deferred no minor", func(t *testing.T) {
+		root, id := overrideRecipe(t, "blueprint", "verify")
+		deferredMinorRound(t, root, id, 0)
+		err := grant(id)
+		if err == nil || !strings.Contains(err.Error(), "round 2 deferred no minor finding") {
+			t.Fatalf("the gate does not fire on a round that deferred no minor, so the grant must be refused; got %v", err)
+		}
+		if recs, _ := state.ReadOverrides(root, id); len(recs) != 0 {
+			t.Fatalf("a refused grant must record nothing, got %+v", recs)
+		}
+	})
+}
+
+// Issue #195, review: the help names both gates that judge the spec file,
+// so a reader does not take deferred_minors_declared for a gate about the
+// round and grant it on draft.md, which is refused.
+func TestOverrideGrant_HelpNamesTheGatesThatReadTheSpecFile(t *testing.T) {
+	for _, gate := range []string{"falsifier_assigned", "deferred_minors_declared"} {
+		if !engine.GateReadsSpecFile(gate) {
+			t.Fatalf("%s judges the spec file", gate)
+		}
+		if !strings.Contains(recipeOverrideCmd.Long, gate) {
+			t.Errorf("the override help must name %s among the gates that judge the spec file", gate)
+		}
 	}
 }
 

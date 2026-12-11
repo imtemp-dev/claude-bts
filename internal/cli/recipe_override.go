@@ -60,14 +60,17 @@ This makes that bypass explicit and narrow:
 An override names ONE gate, enumerates the findings it excuses, and pins a
 revision: it applies only while the gate judges that revision, since the
 judgement was about that text.  Once the gate judges another (a verify round
-on edited text, or an edit to the spec falsifier_assigned reads), the
-override is stale and the gate is enforced again; an override of a gate about
-the verify round also stops applying once the document is edited after that
-round, since the marker would certify text the round did not read.  It names
-the document the gate reads, at the revision the gate judges (the default for
---doc; another document is refused).  A gate about the verify round judges the text the
-round read, so grant before editing it: an override is refused once the file
-has changed since that round, or while rule 3 blocks DONE on that document
+on edited text, or an edit to the spec file), the override is stale and the
+gate is enforced again; an override of a gate about the verify round also
+stops applying once the document is edited after that round, since the
+marker would certify text the round did not read.  It names the document the
+gate reads, at the revision the gate judges (the default for --doc; another
+document is refused).  Two gates judge the spec file as it is, final.md once
+it exists, else draft.md: falsifier_assigned and deferred_minors_declared,
+which DONE checks only on a round that deferred a minor.  Every other
+document gate is about the verify round and judges the text the round read,
+so grant before editing it: an override is refused once the file has
+changed since that round, or while rule 3 blocks DONE on that document
 whatever is granted, and when grant would refuse on the gate's state, the
 gate's block says why in place of naming the grant.  It is refused for a gate
 the recipe will not reach: one no completion marker of its type checks, one
@@ -193,11 +196,20 @@ var recipeOverrideGrantCmd = &cobra.Command{
 				rec.Iteration = last.Iteration
 			}
 		}
+		// A gate about the spec file is pinned to final.md, which no round
+		// reads, while the findings it excuses are in the ledger of the
+		// round's document: look them up there, and name that round.
+		ledgerDoc := rec.Doc
+		if engine.GateReadsSpecFile(gate) {
+			if round, _ := engine.SpecRound(root, recipeID); round != nil && round.Doc != "" {
+				ledgerDoc, rec.Iteration = round.Doc, round.Iteration
+			}
+		}
 
 		// Warn — do not refuse — when a named finding is not in the
 		// ledger. A typo should be visible; a legitimately hand-named
 		// item should not be blocked.
-		if states, ferr := state.LoadFindings(root, recipeID, rec.Doc); ferr == nil {
+		if states, ferr := state.LoadFindings(root, recipeID, ledgerDoc); ferr == nil {
 			known := map[string]bool{}
 			for _, st := range states {
 				known[st.ID] = true
@@ -211,7 +223,7 @@ var recipeOverrideGrantCmd = &cobra.Command{
 			if len(unknown) > 0 {
 				fmt.Fprintf(os.Stderr,
 					"[bts] warning: %s not found in the findings ledger for %s — check the IDs with `bts recipe findings list %s --open`\n",
-					strings.Join(unknown, ", "), rec.Doc, recipeID)
+					strings.Join(unknown, ", "), ledgerDoc, recipeID)
 			}
 		}
 
