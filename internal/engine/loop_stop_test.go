@@ -112,7 +112,7 @@ func printedGrants(remedy string) []string {
 func TestLoopStop_TheCapRemedyFitsTheRecipeType(t *testing.T) {
 	for typ, tail := range map[string]string{
 		"blueprint": "`/bts-implement r-stop`", "debug": "`/bts-implement r-stop`", "": "`/bts-implement r-stop`",
-		"design": "A design recipe has no implement phase", "analyze": "An analyze recipe has no implement phase",
+		"design": "if the design is to be built here, `/bts-implement r-stop`", "analyze": "An analyze recipe has no implement phase",
 	} {
 		root, id := loopStopFixture(t, typ)
 		s := readStop(t, root, id)
@@ -133,7 +133,7 @@ func TestLoopStop_TheCapRemedyFitsTheRecipeType(t *testing.T) {
 		if !strings.Contains(remedy, tail) {
 			t.Errorf("%q: the remedy does not end with %q:\n%s", typ, tail, remedy)
 		}
-		if (typ == "design" || typ == "analyze") && strings.Contains(remedy, "/bts-implement") {
+		if typ == "analyze" && strings.Contains(remedy, "/bts-implement") {
 			t.Errorf("%q has no implement phase:\n%s", typ, remedy)
 		}
 		if got := strings.Contains(remedy, "`bts sync-check r-stop`"); got != (typ == "blueprint") {

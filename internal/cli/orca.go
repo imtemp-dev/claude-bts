@@ -88,8 +88,10 @@ func continueSkill(r *state.RecipeState) (string, error) {
 	case r.Type == "fix":
 		return "bts-recipe-fix", nil
 	case r.Phase == "finalize" || state.IsImplementPhase(r.Phase):
-		if r.Type == "design" || r.Type == "analyze" {
-			return "", fmt.Errorf("a %s recipe ends at its finalized document: %s has nothing left to continue", r.Type, r.ID)
+		// A design can be implemented in its own recipe (#180); an
+		// analysis ends at its document.
+		if r.Type == "analyze" {
+			return "", fmt.Errorf("an analyze recipe ends at its finalized document: %s has nothing left to continue", r.ID)
 		}
 		return "bts-implement", nil
 	case r.Type == "":

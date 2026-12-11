@@ -37,7 +37,7 @@ domain-model and architect run in blueprint and build recipes.  A build recipe r
 |--------|-------------|--------|
 | build | scoping → research → domain → architect → wireframe → skeleton → falsify → one review → finalize → implement → test → prove → review → sync → complete | build spec (final.md) + skeleton + falsifiers + code |
 | blueprint | discovery → scoping → research → domain → architect → wireframe → adaptive loop → finalize → implement → test → prove → review → sync → complete | Level 3 spec + code |
-| design | research → adaptive loop → finalize | Level 2 design doc |
+| design | research → adaptive loop → finalize (→ implement → test → prove → review → sync → complete, via /bts-implement when the design is to be built here) | Level 2 design doc (+ code) |
 | analyze | research → adaptive loop → finalize | Level 1 analysis doc |
 | fix | diagnose → fix-spec → reproduce → expert review → verify → confirm → implement → test → prove → review → complete | fix-spec.md + code |
 | debug | perspectives → cross-reference → hypothesis → draft → verify → finalize → implement → test → prove → review → sync → complete (via /bts-implement) | debug spec + code |
@@ -52,7 +52,7 @@ Pick by what the work must deliver, top row first; the first that fits wins.
 | a bug whose cause one reading of the code does not show (intermittent, spread across modules) | debug |
 | a feature or a behaviour change built here, where the code can be compiled and tested: new code, or a change to committed code | build |
 | a prose spec someone else builds from, or a subject nothing here can compile or run yet (a protocol between teams, a schema another service owns) | blueprint |
-| a design document, with no implementation in this recipe | design |
+| a design document, with no implementation planned (one can follow here through `/bts-implement`) | design |
 | understanding an existing system, with no change | analyze |
 
 A change that adds or alters intended behaviour is build, not fix, even when it touches only committed code.  Say the type you picked and the row that decided it.
@@ -127,7 +127,10 @@ marker has; the owning skill says how to meet each one.  The IDs are the
 gate registry's, and `bts recipe override list --gates` shows the ones a
 recorded override can pass.  `bts recipe override grant` refuses one for a
 gate no marker of the recipe's type lists, or whose markers the recipe is
-already past: its completion gates would never read it.
+already past: its completion gates would never read it.  A marker the
+recipe's type does not complete with, DONE once the recipe is past
+finalize, and IMPLEMENT DONE while the recipe is still in its spec loop
+are refused with nothing checked or completed.
 
 ### Spec Completion
 `<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,
@@ -160,7 +163,7 @@ Then, in this order:
 - `build_verify_clean`: express recipes, in place of `build_review_clean`; `bts verify` of final.md as it is now finds no critical or major
 
 ### Implementation Completion
-`<bts>IMPLEMENT DONE</bts>` on a blueprint, build or debug recipe:
+`<bts>IMPLEMENT DONE</bts>` on a blueprint, build, design or debug recipe:
 - `spec_before_code`: tasks.json exists, and every task is `done` or `skipped` (none `blocked` or `pending`)
 - `test_after_implement`: test-results.json shows status=pass
 - `tests_cover_current_code`: those tests ran on the code as it is now

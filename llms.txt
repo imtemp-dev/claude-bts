@@ -25,7 +25,7 @@ cd your-project && bts init . && claude     # bts init --exclude . for a reposit
 | debug | a bug whose cause one reading does not show | six perspectives → cross-reference → fix-spec → `/bts-implement` |
 | build | a feature or behaviour change built and tested here | intent → scope → research → domain → architect → wireframe → skeleton → falsify → probes → one review → `<bts>DONE</bts>` → implement → test → able to fail → interrogate → drive the app → review → sync → `<bts>IMPLEMENT DONE</bts>` |
 | blueprint | a prose spec someone else builds from, or a subject nothing here can run yet | intent → scope → research → domain → architect → wireframe → draft ⇄ verify and audit (assess, improve, defend, debate) → `<bts>DONE</bts>` → implement → test → interrogate → drive the app → review → sync |
-| design | a design document, no implementation | research → draft ⇄ verify → finalize (Level 2) |
+| design | a design document, no implementation planned | research → draft ⇄ verify → finalize (Level 2) (→ implement, through `/bts-implement`, when it is to be built here) |
 | analyze | understanding an existing system | research → draft ⇄ verify → finalize (Level 1) |
 
 **Express** (build only): at most three In Scope items, no new external integration, no migration or irreversible step. It drops the architect's runners and debate, the review round on `final.md` (a `bts verify` check instead) and the second interrogate adversary; research covers only questions that decide an invariant's owner. bts offers it when such a scope is confirmed; `bts recipe mode <id> express` works only before the architect step, and `full` is one way.

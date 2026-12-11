@@ -834,10 +834,14 @@ func (s LoopStop) steps(indent, reason string) string {
 		finish += "  " + CapGrantNotice
 	}
 	switch s.Type {
-	case "design", "analyze":
+	case "analyze":
 		kind := RecipeKind(s.Type)
 		finish += fmt.Sprintf("  %s%s has no implement phase: final.md carries the open findings on to the recipe that builds on it.",
 			strings.ToUpper(kind[:1]), kind[1:])
+	case "design":
+		// A design can be implemented in its own recipe (#180, #219).
+		finish += fmt.Sprintf("  Then, if the design is to be built here, `/bts-implement %s` starts implementing; otherwise final.md "+
+			"carries the open findings on to the recipe that builds on it.", s.RecipeID)
 	default:
 		finish += fmt.Sprintf("  Then `/bts-implement %s` starts implementing: a compiler and a test run settle in seconds what another round would argue about.", s.RecipeID)
 	}

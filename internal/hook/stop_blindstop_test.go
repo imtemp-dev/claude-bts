@@ -551,7 +551,7 @@ func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
 	for _, tc := range []struct {
 		recipeType, want, never string
 	}{
-		{"design", "has no implement phase", "/bts-implement"},
+		{"design", "if the design is to be built here, `/bts-implement r-001-test`", "has no implement phase"},
 		{"analyze", "has no implement phase", "/bts-implement"},
 		{"blueprint", "/bts-implement r-001-test", "has no implement phase"},
 		{"build", "go on with the recipe's steps to its completion marker", "override grant"},

@@ -330,7 +330,7 @@ func TestRoundCapRemedy_FollowedAsPrintedReachesDone(t *testing.T) {
 		{"blueprint", "/bts-implement"},
 		{"debug", "/bts-implement"},
 		{"", "/bts-implement"},
-		{"design", "has no implement phase"},
+		{"design", "if the design is to be built here, `/bts-implement"},
 		{"analyze", "has no implement phase"},
 	} {
 		t.Run("type="+tc.typ, func(t *testing.T) {

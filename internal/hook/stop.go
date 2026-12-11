@@ -169,7 +169,13 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 		return &HookOutput{}, nil
 	}
 
-	switch firstCompletionMarker(text) {
+	marker := firstCompletionMarker(text)
+	if marker != "" {
+		if why := markerRefused(root, recipe, marker); why != "" {
+			return blockOutput(why), nil
+		}
+	}
+	switch marker {
 	case engine.MarkerFixDone:
 		return h.handleFixDone(root, recipe)
 	case engine.MarkerImplementDone:

@@ -34,11 +34,15 @@ func TestContinueSkill(t *testing.T) {
 	for _, r := range []*state.RecipeState{
 		{ID: "r-1", Type: "build", Phase: "complete"},
 		{ID: "r-1", Type: "build", Phase: "cancelled"},
-		{ID: "r-1", Type: "design", Phase: "finalize"},
+		{ID: "r-1", Type: "analyze", Phase: "finalize"},
 	} {
 		if _, err := continueSkill(r); err == nil {
 			t.Errorf("%s/%s has nothing to continue", r.Type, r.Phase)
 		}
+	}
+	// A design can be implemented in its own recipe (#180).
+	if got, err := continueSkill(&state.RecipeState{ID: "r-1", Type: "design", Phase: "finalize"}); err != nil || got != "bts-implement" {
+		t.Errorf("design/finalize continues with /bts-implement, got %q, %v", got, err)
 	}
 }
 
