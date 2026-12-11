@@ -18,7 +18,7 @@ type ItemSpec struct {
 // applyNotesIssue sets the item's notes and issue from spec.
 func applyNotesIssue(it *Item, spec ItemSpec) error {
 	if spec.Notes != nil {
-		it.Notes = strings.TrimSpace(strings.ReplaceAll(*spec.Notes, "\r\n", "\n"))
+		it.Notes = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(*spec.Notes, "\r\n", "\n"), "\r", "\n"))
 	}
 	if spec.Issue != nil {
 		if *spec.Issue < 0 {

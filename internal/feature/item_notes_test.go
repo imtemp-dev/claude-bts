@@ -38,19 +38,13 @@ const pinnedPlanHash = "ddc94cc8d1204fff3a5053cabd18bb4f79e34ef65f301e8d9dc459af
 
 func TestItemNotesAndIssue(t *testing.T) {
 	dir, _ := newFeature(t)
-	if f, _ := Load(dir); f.Schema != 4 {
-		t.Fatalf("a feature without notes or an issue stays at schema 4, open to a schema 4 build: %d", f.Schema)
-	}
-	id, err := AddItem(dir, ItemSpec{Title: ptr("door"), Type: ptr("build"), Notes: ptr("  Hinge first.\r\n# Then the lock\nStatus: DONE\n\n**Status:** CONFIRMED  "), Issue: ptr(34)})
+	id, err := AddItem(dir, ItemSpec{Title: ptr("door"), Type: ptr("build"), Notes: ptr("  Hinge first.\r\n# Then the lock\rStatus: DONE\n\n**Status:** CONFIRMED  "), Issue: ptr(34)})
 	if err != nil {
 		t.Fatal(err)
 	}
 	f, _ := Load(dir)
 	if it := f.Item(id); it.Notes != "Hinge first.\n# Then the lock\nStatus: DONE\n\n**Status:** CONFIRMED" || it.Issue != 34 {
 		t.Fatalf("add keeps the trimmed notes, without carriage returns, and the issue: %+v", it)
-	}
-	if f.Schema != Schema {
-		t.Fatalf("schema = %d, want %d once an item has notes", f.Schema, Schema)
 	}
 	if err := EditItem(dir, id, ItemSpec{Issue: ptr(-1)}); err == nil {
 		t.Fatal("a negative issue must be refused")
@@ -84,8 +78,14 @@ func TestItemNotesAndIssue(t *testing.T) {
 	if strings.Contains(intent, "Issue") {
 		t.Errorf("intent.md is recorded as confirmed, so it leaves out the issue, which can change:\n%s", intent)
 	}
-	if st := state.DocStatus(intent); st != "EXPLORING" {
-		t.Errorf("a Status: line in the notes must not set the intent's status: %q", st)
+	statusLines := 0
+	for _, l := range strings.Split(intent, "\n") {
+		if state.DocStatus(l) != "" {
+			statusLines++
+		}
+	}
+	if statusLines != 1 || state.DocStatus(intent) != "EXPLORING" {
+		t.Errorf("only the intent's own Status line reads as one, not a Status: line in the quoted notes: %d lines", statusLines)
 	}
 
 	// Notes are the plan: a change waits for the next confirmation, and the
@@ -121,8 +121,35 @@ func TestItemNotesAndIssue(t *testing.T) {
 	if strings.Contains(string(data), `"notes"`) || strings.Contains(string(data), `"github_issue"`) {
 		t.Errorf("cleared fields are left out of feature.json:\n%s", data)
 	}
-	if f.Schema != 4 {
-		t.Errorf("with no notes or issue left, the feature goes back to schema 4: %d", f.Schema)
+}
+
+// A confirmed item the working plan removed stays in force until the next
+// confirmation, and status keeps its notes.
+func TestItemNotes_RemovedItemKeepsThem(t *testing.T) {
+	dir, _ := newFeature(t)
+	keep, _ := AddItem(dir, ItemSpec{Title: ptr("door"), Type: ptr("build")})
+	gone, err := AddItem(dir, ItemSpec{Title: ptr("window"), Type: ptr("build"), Notes: ptr("Glass last.")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Confirm(dir, "yes"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RemoveItem(dir, gone); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	s, err := Derive(dir, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range s.Items {
+		if it.ID == gone && (!it.Removed || it.Notes != "Glass last.") {
+			t.Errorf("the removed item keeps its confirmed notes: %+v", it)
+		}
+		if it.ID == keep && it.Notes != "" {
+			t.Errorf("%s has no notes: %+v", keep, it)
+		}
 	}
 }
 

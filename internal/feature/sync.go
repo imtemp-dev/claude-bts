@@ -318,7 +318,7 @@ func Sync(root, recipeID string) error {
 		return err
 	}
 	m := &Manifest{
-		Schema: RecordSchema, RecipeID: recipeID, Phase: r.Phase, Type: r.Type, Mode: r.Mode,
+		Schema: Schema, RecipeID: recipeID, Phase: r.Phase, Type: r.Type, Mode: r.Mode,
 		Branch: branch(root), HeadSHA: headSHA(root), Dirty: dirty(root),
 		BtsVersion: version.GetVersion(), ContentHash: hash, SyncedAt: now(),
 	}

@@ -65,6 +65,12 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 				return nil, fmt.Errorf("gh pr view: HTTP 502")
 			}
 			v := map[string]interface{}{"number": 1, "state": "OPEN"}
+			// The body bts wrote when it created the pull request, as a
+			// test may have changed it since.
+			var n int
+			if _, err := fmt.Sscanf(args[2], "https://github.com/org/app/pull/%d", &n); err == nil && n >= 1 && n <= len(g.bodies) {
+				v["body"] = g.bodies[n-1]
+			}
 			if into, ok := g.mergedInto[args[2]]; ok {
 				v["state"], v["baseRefName"], v["mergedAt"] = "MERGED", into, "2026-12-12T00:00:00Z"
 			}

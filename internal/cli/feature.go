@@ -276,11 +276,12 @@ worker, and each worker that reported before its answer reached it.  With
 				line += "  ← " + strings.Join(it.DependsOn, ",")
 			}
 			if it.Issue > 0 {
-				line += fmt.Sprintf("  closes #%d", it.Issue)
+				line += fmt.Sprintf("  issue #%d", it.Issue)
 			}
 			fmt.Println(line)
-			// The user confirms notes, so status shows them (bts #136).
-			if it.Notes != "" {
+			// The user confirms notes, so status shows them while there is
+			// a plan to confirm (bts #136).
+			if it.Notes != "" && (s.Confirmation == 0 || len(s.Pending) > 0) {
 				for _, l := range strings.Split(it.Notes, "\n") {
 					fmt.Println(strings.TrimRight("        notes: "+l, " "))
 				}
@@ -564,6 +565,24 @@ func itemSpec(cmd *cobra.Command) feature.ItemSpec {
 	return s
 }
 
+// issueOnOpenPRNote says, when the item's pull request is already open,
+// that its body is not rewritten for an issue set now (bts #136).
+func issueOnOpenPRNote(dir, item string, issue int) {
+	f, err := feature.Load(dir)
+	if err != nil {
+		return
+	}
+	s, err := feature.Derive(dir, f)
+	if err != nil {
+		return
+	}
+	for _, it := range s.Items {
+		if it.ID == item && it.PR != nil && it.PR.URL != "" && !it.Merged {
+			fmt.Fprintf(os.Stderr, "[bts] %s is already open: bts writes \"Closes #%d\" only when it opens a pull request, so add it to that body by hand (the next bts feature pr checks it)\n", it.PR.URL, issue)
+		}
+	}
+}
+
 func pendingNote(dir string) {
 	if f, err := feature.Load(dir); err == nil && len(f.Confirmations) > 0 {
 		if p := feature.Pending(dir, f); len(p) > 0 {
@@ -600,10 +619,14 @@ var featureItemEditCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		if err := feature.EditItem(dir, args[1], itemSpec(cmd)); err != nil {
+		spec := itemSpec(cmd)
+		if err := feature.EditItem(dir, args[1], spec); err != nil {
 			return err
 		}
 		pendingNote(dir)
+		if spec.Issue != nil && *spec.Issue > 0 {
+			issueOnOpenPRNote(dir, args[1], *spec.Issue)
+		}
 		return nil
 	},
 }

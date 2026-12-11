@@ -244,8 +244,10 @@ never pushed, and pr.json records them.`,
 			fmt.Fprintf(os.Stderr, "[bts] %s was already open, so its body was left as it is: --closes and --body-append apply when bts opens the pull request\n", pr.URL)
 		}
 		if !created {
-			if n := feature.MissingIssue(fid, item, pr); n > 0 {
-				fmt.Fprintf(os.Stderr, "[bts] the item's issue #%d is not in %s's body: bts writes \"Closes #%d\" only when it opens the pull request, so add it by hand\n", n, pr.URL, n)
+			if n, err := feature.MissingIssue(root, fid, item, pr); err != nil {
+				fmt.Fprintf(os.Stderr, "[bts] could not read %s's body to check it closes the item's issue #%d: %v\n", pr.URL, n, err)
+			} else if n > 0 {
+				fmt.Fprintf(os.Stderr, "[bts] %s's body does not close the item's issue #%d: bts writes \"Closes #%d\" only when it opens the pull request, so add it by hand\n", pr.URL, n, n)
 			}
 		}
 		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.Base)

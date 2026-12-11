@@ -62,7 +62,7 @@ var sections = map[string][]string{
 		"What the feature delivers: today and after, drawn side by side (a mock of the output when there is one)",
 		"The items as a dependency graph: each item a box with its type and mode, an arrow for each depends-on, another feature's item outside the graph for each after it waits on to merge, and the order the workers start in",
 		"The delivery shape bts derived from the plan (brief.delivery), its lines as written: one draft pull request per item, the base each starts on or what it waits for, the merge order and the restack after each merge; each stacked item's arrow drawn as a stack",
-		"Each item's slice: what it delivers, and what it leaves for the items after it",
+		"Each item's slice: what it delivers, and what it leaves for the items after it; an item's notes, when it has them, quoted as written, since the confirmation covers them",
 		"The contracts between items, each drawn on the edge it governs: what crosses it, which item provides it and which rely on it",
 		"Key decisions: what was chosen and what was rejected",
 		"Assumptions and open questions the items will settle",

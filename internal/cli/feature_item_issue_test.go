@@ -1,28 +1,63 @@
 package cli
 
 import (
-	"path/filepath"
+	"io"
+	"os"
 	"strings"
 	"testing"
 
 	"github.com/imtemp-dev/claude-bts/internal/feature"
-	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
+// captureStderr returns what fn wrote to stderr.
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	saved := os.Stderr
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = w
+	done := make(chan string)
+	go func() {
+		b, _ := io.ReadAll(r)
+		done <- string(b)
+	}()
+	defer func() {
+		_ = w.Close()
+		os.Stderr = saved
+	}()
+	fn()
+	_ = w.Close()
+	os.Stderr = saved
+	return <-done
+}
+
 // bts #136: `bts feature item edit --issue` sets the issue the item's pull
-// request closes, with no new confirmation, and `bts feature pr` adds it
-// to --closes once.
+// request closes, with no new confirmation; `bts feature pr` writes it
+// before --closes, once, when it opens the pull request, and on a later run
+// names it when the open pull request's body does not close it.
 func TestFeaturePR_ClosesTheItemsIssue(t *testing.T) {
 	wt, fid, i1, gh, dir := completedItem(t)
 	t.Chdir(wt)
 	t.Cleanup(func() {
 		resetFlags(featureItemEditCmd)
 		resetFlags(featurePRCmd)
+		resetFlags(featureStatusCmd)
 		rootCmd.SetArgs(nil)
 	})
-	resetFlags(featureItemEditCmd)
-	rootCmd.SetArgs([]string{"feature", "item", "edit", fid, i1, "--issue", "34"})
-	if err := rootCmd.Execute(); err != nil {
+	cobraRun := func(args ...string) (stdout, stderr string, err error) {
+		resetFlags(featureItemEditCmd)
+		resetFlags(featurePRCmd)
+		resetFlags(featureStatusCmd)
+		rootCmd.SetArgs(args)
+		stderr = captureStderr(t, func() {
+			stdout = captureStdout(t, func() { err = rootCmd.Execute() })
+		})
+		return stdout, stderr, err
+	}
+
+	if _, _, err := cobraRun("feature", "item", "edit", fid, i1, "--issue", "34"); err != nil {
 		t.Fatal(err)
 	}
 	f, _ := feature.Load(dir)
@@ -32,69 +67,71 @@ func TestFeaturePR_ClosesTheItemsIssue(t *testing.T) {
 	if p := feature.Pending(dir, f); len(p) != 0 {
 		t.Fatalf("an issue needs no confirmation: pending %v", p)
 	}
-	resetFlags(featurePRCmd)
-	rootCmd.SetArgs([]string{"feature", "pr", fid, i1, "--closes", "12,34"})
-	var err error
-	captureStdout(t, func() { err = rootCmd.Execute() })
-	if err != nil {
+	if _, _, err := cobraRun("feature", "pr", fid, i1, "--closes", "12,34"); err != nil {
 		t.Fatal(err)
 	}
 	if len(gh.bodies) != 1 || !strings.HasPrefix(gh.bodies[0], "Closes #34\nCloses #12\n\n") {
 		t.Fatalf("the item's issue closes first, once, beside --closes: %q", gh.bodies)
 	}
 
-	// An issue set once the pull request is open is not written: feature
-	// pr names it, so it can be added by hand.
-	pr, created, err := feature.OpenDraftPR(wt, fid, i1)
-	if err != nil || created {
-		t.Fatalf("the second run pushes to the open pull request: %v %v", created, err)
-	}
-	if n := feature.MissingIssue(fid, i1, pr); n != 0 {
-		t.Fatalf("#34 is in the body bts wrote, so nothing is missing: %d", n)
-	}
-	if err := feature.EditItem(dir, i1, feature.ItemSpec{Issue: ptrInt(50), Notes: ptrStr("Hinge first.\nThen the lock.")}); err != nil {
-		t.Fatal(err)
-	}
-	if n := feature.MissingIssue(fid, i1, pr); n != 50 {
-		t.Fatalf("an issue set after the pull request opened is missing from its body: %d", n)
-	}
-	if len(gh.bodies) != 1 {
-		t.Fatalf("no second body is written: %q", gh.bodies)
-	}
-
-	// Status shows the issue and the notes the user confirms.
-	resetFlags(featureStatusCmd)
-	rootCmd.SetArgs([]string{"feature", "status", fid})
-	t.Cleanup(func() { resetFlags(featureStatusCmd) })
-	out := captureStdout(t, func() { err = rootCmd.Execute() })
+	// A second run reads the open pull request's body: #34 is there.
+	_, stderr, err := cobraRun("feature", "pr", fid, i1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "closes #50") || !strings.Contains(out, "notes: Hinge first.\n") || !strings.Contains(out, "notes: Then the lock.\n") {
-		t.Errorf("status shows the item's issue and every line of its notes:\n%s", out)
+	if strings.Contains(stderr, "does not close") || strings.Contains(stderr, "could not read") {
+		t.Errorf("the body closes #34, so nothing is named:\n%s", stderr)
 	}
 
-	// The records a worker writes stay at schema 4, so a worker on a
-	// schema 4 build keeps syncing (bts #136).
-	claims, _ := filepath.Glob(filepath.Join(dir, feature.ItemsDir, i1, "a*", "*.json"))
-	if len(claims) == 0 {
-		t.Fatal("no attempt records")
+	// An issue set once the pull request is open: item edit says the body
+	// is not rewritten, and feature pr names it until the body closes it.
+	_, stderr, err = cobraRun("feature", "item", "edit", fid, i1, "--issue", "50")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, p := range claims {
-		var rec struct {
-			Schema int `json:"schema"`
-		}
-		if err := state.ReadJSON(p, &rec); err == nil && rec.Schema != feature.RecordSchema {
-			t.Errorf("%s: schema %d, want %d", filepath.Base(p), rec.Schema, feature.RecordSchema)
-		}
+	if !strings.Contains(stderr, "already open") || !strings.Contains(stderr, "Closes #50") {
+		t.Errorf("item edit --issue on an open pull request says it is not written:\n%s", stderr)
+	}
+	_, stderr, err = cobraRun("feature", "pr", fid, i1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stderr, "does not close the item's issue #50") {
+		t.Errorf("feature pr names the issue the open body does not close:\n%s", stderr)
+	}
+	if len(gh.bodies) != 1 {
+		t.Fatalf("no second pull request: %q", gh.bodies)
+	}
+	gh.bodies[0] += "\nFixes #50\n" // the user adds it by hand
+	_, stderr, _ = cobraRun("feature", "pr", fid, i1)
+	if strings.Contains(stderr, "#50") {
+		t.Errorf("once the body closes #50 by any closing keyword, nothing is named:\n%s", stderr)
+	}
+	gh.bodies[0] = strings.ReplaceAll(gh.bodies[0], "Fixes #50", "")
+	gh.failViews = 1
+	_, stderr, _ = cobraRun("feature", "pr", fid, i1)
+	if !strings.Contains(stderr, "could not read") || !strings.Contains(stderr, "#50") {
+		t.Errorf("a body that cannot be read is said so:\n%s", stderr)
+	}
+
+	// Status shows the issue, and the notes while the plan waits for a
+	// confirmation that covers them.
+	if err := feature.EditItem(dir, i1, feature.ItemSpec{Notes: ptrStr("Hinge first.\nThen the lock.")}); err != nil {
+		t.Fatal(err)
+	}
+	out, _, err := cobraRun("feature", "status", fid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "issue #50") || !strings.Contains(out, "notes: Hinge first.\n") || !strings.Contains(out, "notes: Then the lock.\n") {
+		t.Errorf("status shows the item's issue and every line of its pending notes:\n%s", out)
 	}
 }
 
-func ptrInt(v int) *int       { return &v }
 func ptrStr(v string) *string { return &v }
 
-// --notes on item add reaches the plan through the command.
-func TestFeatureItemAdd_TakesNotes(t *testing.T) {
+// --notes and --issue on item add reach the item through the command.
+func TestFeatureItemAdd_TakesNotesAndIssue(t *testing.T) {
 	t.Setenv(feature.StoreEnv, t.TempDir())
 	dir, f, _, err := feature.Create(feature.CreateOptions{Title: "Global ask", Repo: &feature.Repo{Key: "github.com/org/app"}})
 	if err != nil {
@@ -110,5 +147,8 @@ func TestFeatureItemAdd_TakesNotes(t *testing.T) {
 	g, _ := feature.Load(dir)
 	if len(g.Items) != 1 || g.Items[0].Notes != "Hinge first." || g.Items[0].Issue != 7 {
 		t.Fatalf("item add --notes --issue: %+v", g.Items)
+	}
+	if p := g.Plan(); len(p) != 1 || p[0].Notes != "Hinge first." {
+		t.Fatalf("the notes are part of the plan: %+v", p)
 	}
 }
