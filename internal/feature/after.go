@@ -279,6 +279,10 @@ func recordAfterMerges(f *Feature, r afterRead) ([]Action, bool) {
 	for _, ref := range sortedKeys(r.notes) {
 		actions = append(actions, Action{What: r.notes[ref], Note: true})
 	}
+	// Only a recorded merge changes the feature: a note alone (a read that
+	// failed, a merge into another branch) repeats on every dispatch and
+	// must not save it each time.
+	changed := false
 	merged := r.merged
 	for _, ref := range sortedKeys(merged) {
 		if f.AfterMerged[ref] != nil {
@@ -288,9 +292,10 @@ func recordAfterMerges(f *Feature, r afterRead) ([]Action, bool) {
 			f.AfterMerged = map[string]*MergeRecord{}
 		}
 		f.AfterMerged[ref] = merged[ref]
+		changed = true
 		actions = append(actions, Action{What: fmt.Sprintf("%s merged into %s (%s), as its pull request says", ref, f.BaseBranch, short(merged[ref].SHA))})
 	}
-	return actions, len(actions) > 0
+	return actions, changed
 }
 
 // afterWaitActions are dispatch's notes for the confirmed items that wait

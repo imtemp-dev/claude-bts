@@ -263,6 +263,14 @@ func TestAfter_ClaimCancelAndAFailedRead(t *testing.T) {
 	if !strings.Contains(actionText(acts), "could not read "+ref+"'s pull request") {
 		t.Errorf("a failed read must be said:\n%s", actionText(acts))
 	}
+	// A note alone changes nothing: dispatching again does not save.
+	before, _ := Load(b)
+	if _, err := DispatchOrca(b, OrcaDispatchOptions{Dir: "/coord"}); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := Load(b); after.Rev != before.Rev {
+		t.Errorf("a dispatch whose only news is a failed read must not save: rev %d -> %d", before.Rev, after.Rev)
+	}
 
 	if err := Close(a, "cancelled", "dropped"); err != nil {
 		t.Fatal(err)
