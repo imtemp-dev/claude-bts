@@ -272,3 +272,15 @@ func TestInterrogateDrift_AFileTheRoundDidNotListIsComparedWithItsBase(t *testin
 		t.Errorf("a comment-only change in a file the round did not list needs no scoped round, got %+v", v)
 	}
 }
+
+// The pin command the gate prints names --revert's value as a file, as the
+// mutate remedies name --patch's (bts #192).
+func TestCheckInterrogateClean_PinRemedyTakesAFile(t *testing.T) {
+	run := &state.InterrogateRun{VerifiedAt: "2026-12-11T00:00:00Z", Findings: []*state.InterrogateFinding{
+		{ID: "F-001", Status: state.InterrogateReproduced},
+	}}
+	got := CheckInterrogateClean(run, "h1", "r-1")
+	if !strings.Contains(got, "--revert <file>") || strings.Contains(got, "--revert <patch>") {
+		t.Errorf("the pin remedy must say --revert takes a file: %q", got)
+	}
+}

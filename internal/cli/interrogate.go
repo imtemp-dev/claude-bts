@@ -27,7 +27,7 @@ import (
 //   bts interrogate verify <id>                      rerun every finding the current round reported
 //   bts interrogate verify <id> --recheck            rerun open and fixed findings after fixes
 //   bts interrogate waive <id> --finding F-001 --reason "..."
-//   bts interrogate pin <id> --finding F-001 --cmd "<test>" --revert <patch> --expect "<test id>"
+//   bts interrogate pin <id> --finding F-001 --cmd "<test>" --revert <file> --expect "<test id>"
 //                                                    a fix that refuses it another way, pinned by a test
 
 // adversaryAngles seed independence: one model family, separate contexts,
@@ -63,7 +63,7 @@ func init() {
 	interrogateCmd.AddCommand(interrogatePinCmd)
 	interrogatePinCmd.Flags().String("finding", "", "Finding id, e.g. F-003 (required)")
 	interrogatePinCmd.Flags().String("cmd", "", "Command that runs the regression test only (required)")
-	interrogatePinCmd.Flags().String("revert", "", "Patch that reverts the fix in the code, never a test (required)")
+	interrogatePinCmd.Flags().String("revert", "", "Path to a file holding a git-style unified diff (a/ and b/ paths) that reverts the fix in the code, never a test; not the diff text itself (required)")
 	interrogatePinCmd.Flags().String("expect", "", "The regression test's id, which its failing run must print (required)")
 	interrogatePinCmd.Flags().String("setup", "", "Command run in the copy before the test, e.g. a dependency install (default: implement.setup_cmd, else the feature's setup)")
 	interrogatePinCmd.Flags().Int("timeout", 600, "Seconds before each run is killed")
@@ -262,7 +262,12 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	}
 	patch, err := os.ReadFile(o.RevertFile)
 	if err != nil {
-		return nil, fmt.Errorf("read --revert: %w", err)
+		// Diff text in place of the path would otherwise fail as a file
+		// name that does not exist, with no word on why (bts #192, #139).
+		if looksLikeDiffText(o.RevertFile) {
+			return nil, fmt.Errorf("--revert takes the path of a file holding the diff, not the diff text: write the diff to a file, e.g. $TMPDIR/%s.patch, and pass its path", f.ID)
+		}
+		return nil, fmt.Errorf("read the --revert file: %w", err)
 	}
 	files, err := checkMutationPatch(root, recipeID, patch)
 	if err != nil {
