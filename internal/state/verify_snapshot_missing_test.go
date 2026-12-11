@@ -61,8 +61,47 @@ func TestDirtyVerifiedDocs_ADeletedDocumentIsDirtyAndMissing(t *testing.T) {
 	if got := MissingVerifiedDocs(root, id, []string{"wireframe.md", "draft.md", "never-verified.md"}); !slices.Equal(got, []string{"draft.md"}) {
 		t.Errorf("only the verified document that is gone is missing, got %v", got)
 	}
-	if got, want := DescribeDirty(root, id, dirty), "draft.md is missing: it was deleted after its last verification"; got != want {
+	want := "draft.md is missing from .bts/specs/recipes/" + id + "/draft.md, where its last verification read it"
+	if got := DescribeDirty(root, id, dirty); got != want {
 		t.Errorf("DescribeDirty = %q, want %q", got, want)
+	}
+}
+
+// A directory put where a verified document was is not that document:
+// `mkdir` is not a way past rule 3.
+func TestDirtyVerifiedDocs_ADirectoryInPlaceOfTheDocumentIsMissing(t *testing.T) {
+	root, id := verifiedDocs(t, map[string]string{"wireframe.md": "# Wireframe\n"})
+	at := filepath.Join(RecipeDir(root, id), "wireframe.md")
+	if err := os.Remove(at); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(at, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := DirtyVerifiedDocs(root, id); err != nil || !slices.Equal(dirty, []string{"wireframe.md"}) {
+		t.Fatalf("a directory in place of wireframe.md is dirty: %v %v", dirty, err)
+	}
+	if got := MissingVerifiedDocs(root, id, []string{"wireframe.md"}); !slices.Equal(got, []string{"wireframe.md"}) {
+		t.Errorf("and missing, got %v", got)
+	}
+}
+
+// Issue #199 review B1: a full pass logged with a --doc path that does
+// not resolve records the path and no revision.  Rule 3 read the earlier
+// pass's revision at that path, found nothing, and called the intact
+// document missing.  The path is the one the revision was read at.
+func TestDirtyVerifiedDocs_APathWithNoRevisionDoesNotMoveTheDocument(t *testing.T) {
+	root, id := verifiedDocs(t, map[string]string{"draft.md": "# Draft\n"})
+	if err := AppendVerifyLog(root, id, &VerifyLogEntry{
+		Iteration: 2, Doc: "draft.md", DocPath: ".bts/specs/recipes/r-typo/draft.md", FullPass: true, Status: "converged",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if dirty, err := DirtyVerifiedDocs(root, id); err != nil || len(dirty) != 0 {
+		t.Fatalf("draft.md is intact where its revision was read: %v %v", dirty, err)
+	}
+	if got := VerifiedDocPath(root, id, "draft.md"); got != ".bts/specs/recipes/"+id+"/draft.md" {
+		t.Errorf("VerifiedDocPath = %s, want the recipe directory's draft.md", got)
 	}
 }
 
@@ -83,7 +122,8 @@ func TestDescribeDirty_SaysChangedAndMissingApart(t *testing.T) {
 	if err != nil || !slices.Equal(dirty, []string{"a.md", "b.md", "draft.md"}) {
 		t.Fatalf("dirty = %v %v", dirty, err)
 	}
-	want := "draft.md changed after its last verification; a.md, b.md are missing: they were deleted after their last verification"
+	want := "draft.md changed after its last verification; a.md, b.md are missing from where their last verification read them (" +
+		".bts/specs/recipes/" + id + "/a.md, .bts/specs/recipes/" + id + "/b.md)"
 	if got := DescribeDirty(root, id, dirty); got != want {
 		t.Errorf("DescribeDirty =\n %q\nwant\n %q", got, want)
 	}

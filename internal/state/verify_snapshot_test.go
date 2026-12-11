@@ -130,7 +130,7 @@ func TestDirtyVerifiedDocs_MultipleDocsSortedAndPartial(t *testing.T) {
 	}
 }
 
-func TestDirtyVerifiedDocs_MissingCurrentDocSkipped(t *testing.T) {
+func TestDirtyVerifiedDocs_AGoneDocKnownOnlyFromASnapshotIsSkipped(t *testing.T) {
 	root := t.TempDir()
 	recipeDir := filepath.Join(root, ".bts", "specs", "recipes", "r-001")
 	if err := os.MkdirAll(recipeDir, 0755); err != nil {

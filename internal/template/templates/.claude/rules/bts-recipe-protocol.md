@@ -182,7 +182,7 @@ are recorded for follow-up and do not block completion.  Its existence is
 
 ### Fix Completion
 `<bts>FIX DONE</bts>` on a fix recipe, once fix-spec.md exists:
-- `verify_after_modification`: the verified fix-spec.md is unchanged since its last round
+- `verify_after_modification`: the verified fix-spec.md is there and unchanged since its last round
 - `test_after_implement`: test-results.json shows status=pass
 - `tests_cover_current_code`: those tests ran on the code as it is now
 - `interrogate_clean`: as for implementation

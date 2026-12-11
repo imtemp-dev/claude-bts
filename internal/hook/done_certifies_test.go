@@ -44,9 +44,9 @@ func TestSpecDone_BlocksWhileTheVerifiedDocumentIsDeleted(t *testing.T) {
 		t.Fatalf("DONE passed with draft.md deleted: %+v", out)
 	}
 	for _, want := range []string{
-		"draft.md is missing: it was deleted after its last verification",
+		"draft.md is missing from .bts/specs/recipes/" + id + "/draft.md, where its last verification read it",
 		"Put draft.md back as its rounds verified it",
-		"`git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md`",
+		"from the project root: `git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md`",
 		"Then re-emit DONE.",
 	} {
 		if !strings.Contains(out.Reason, want) {
@@ -118,36 +118,68 @@ func TestSpecDone_AGrantOnTheRoundDoesNotCoverADeletedDocument(t *testing.T) {
 	}
 }
 
-// A turn that ends with no marker and the verified document deleted is
-// told it is missing and how to put it back, not to re-verify an edit.
-func TestBlindStop_ADeletedVerifiedDocumentIsNamedMissing(t *testing.T) {
-	root, id := setupStopRoot(t)
+// sideDocsFixture is a spec whose draft.md (copied to final.md),
+// wireframe.md and domain.md each had a full pass, draft.md's last, which
+// recorded the verification.md on disk, so the blind stop does not stop
+// first on an unrecorded verification.
+func sideDocsFixture(t *testing.T) (root, id string) {
+	t.Helper()
+	root, id = setupStopRoot(t)
+	dir := state.RecipeDir(root, id)
 	h := writeVerifiedSpec(t, root, id, "# Draft\n")
-	// The round recorded the verification.md on disk, so the blind stop
-	// does not stop first on an unrecorded verification.
-	v, _, err := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "verification.md"))
+	hw := writeAndHash(t, filepath.Join(dir, "wireframe.md"), "# Wireframe\n")
+	hd := writeAndHash(t, filepath.Join(dir, "domain.md"), "# Domain\n")
+	v, _, err := state.FileContentHash(filepath.Join(dir, "verification.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
+		{Iteration: 1, Doc: "wireframe.md", FullPass: true, DocHash: hw, Status: "converged"},
+		{Iteration: 1, Doc: "domain.md", FullPass: true, DocHash: hd, Status: "converged"},
 		{Iteration: 1, Doc: "draft.md", FullPass: true, Dimensions: []string{"audit", "simulate", "verify"},
 			DocHash: h, VerificationHash: v, Status: "converged"},
 	})
-	if err := os.Remove(filepath.Join(state.RecipeDir(root, id), "draft.md")); err != nil {
+	return root, id
+}
+
+// A turn that ends with no marker and a verified document gone is told it
+// is missing and how to put it back, not to re-verify an edit; one left
+// unverified on purpose is not named again, and an edit beside it still
+// asks for a round.
+func TestBlindStop_ADeletedVerifiedDocumentIsNamedMissing(t *testing.T) {
+	root, id := sideDocsFixture(t)
+	dir := state.RecipeDir(root, id)
+	for _, d := range []string{"wireframe.md", "domain.md"} {
+		if err := os.Remove(filepath.Join(dir, d)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := state.RecordLeftUnverified(root, id, "domain.md", "the domain model moves to the next recipe", "s-1"); err != nil {
 		t.Fatal(err)
 	}
 	out := stopWith(t, root, "Done for now.")
-	if out.Decision != "block" || !strings.Contains(out.Reason, "draft.md is missing") ||
-		!strings.Contains(out.Reason, "Put draft.md back") {
-		t.Fatalf("the blind stop must name draft.md missing and the way back, got %q: %s", out.Decision, out.Reason)
+	if out.Decision != "block" || !strings.Contains(out.Reason, "wireframe.md is missing from .bts/specs/recipes/"+id+"/wireframe.md") ||
+		!strings.Contains(out.Reason, "Put wireframe.md back") || !strings.Contains(out.Reason, "If it must stay missing for now") {
+		t.Fatalf("the blind stop must name wireframe.md missing and the way back, got %q: %s", out.Decision, out.Reason)
+	}
+	if strings.Contains(out.Reason, "domain.md") || strings.Contains(out.Reason, "Either re-verify") {
+		t.Errorf("domain.md is left unverified, and a missing document cannot be re-verified: %s", out.Reason)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, "draft.md"), []byte("# Draft, edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := stopWith(t, root, "Done for now."); !strings.Contains(out.Reason, "Either re-verify") || !strings.Contains(out.Reason, "Put wireframe.md back") {
+		t.Errorf("an edited draft.md beside it still asks for a round: %s", out.Reason)
 	}
 }
 
-// The session-start warning names the deleted document missing and the
-// way back, as the stop hook does.
+// The session-start warning names a deleted document missing and the way
+// back, and asks for /bts-verify only when a document also changed.
 func TestDirtyDocWarning_ADeletedVerifiedDocumentIsNamedMissing(t *testing.T) {
-	root, id := verifiedSpecFixture(t, "# Draft\n")
-	if err := os.Remove(filepath.Join(state.RecipeDir(root, id), "draft.md")); err != nil {
+	root, id := sideDocsFixture(t)
+	dir := state.RecipeDir(root, id)
+	if err := os.Remove(filepath.Join(dir, "wireframe.md")); err != nil {
 		t.Fatal(err)
 	}
 	r, err := state.LoadRecipeState(root, id)
@@ -155,8 +187,53 @@ func TestDirtyDocWarning_ADeletedVerifiedDocumentIsNamedMissing(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := dirtyDocWarning(root, r)
-	if !strings.Contains(got, "draft.md is missing") || !strings.Contains(got, "Put draft.md back") {
-		t.Fatalf("the warning must name draft.md missing and the way back, got %q", got)
+	if !strings.Contains(got, "wireframe.md is missing") || !strings.Contains(got, "Put wireframe.md back") || strings.Contains(got, "/bts-verify") {
+		t.Fatalf("only missing: the warning names the way back and no round, got %q", got)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "domain.md"), []byte("# Domain, edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if got := dirtyDocWarning(root, r); !strings.Contains(got, "run /bts-verify") || !strings.Contains(got, "Put wireframe.md back") {
+		t.Errorf("with domain.md edited, the warning asks for a round too, got %q", got)
+	}
+}
+
+// FIX DONE holds a fix recipe's verified documents the same way: one that
+// is gone is named missing with the way back, and an edit beside it still
+// asks for the round.
+func TestFixDone_ADeletedVerifiedDocumentIsNamedMissing(t *testing.T) {
+	root, id := setupStopRoot(t)
+	r, _ := state.LoadRecipeState(root, id)
+	r.Type = "fix"
+	if err := state.SaveRecipeState(root, r); err != nil {
+		t.Fatal(err)
+	}
+	dir := state.RecipeDir(root, id)
+	hf := writeAndHash(t, filepath.Join(dir, "fix-spec.md"), "# Fix\n")
+	hr := writeAndHash(t, filepath.Join(dir, "repro.md"), "# Repro\n")
+	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
+		{Iteration: 1, Doc: "repro.md", FullPass: true, DocHash: hr, Status: "converged"},
+		{Iteration: 1, Doc: "fix-spec.md", FullPass: true, DocHash: hf, Status: "converged"},
+	})
+	tr := `{"recipe_id":"` + id + `","status":"pass","total":1,"passed":1,"failed":0,"skipped":0}`
+	if err := os.WriteFile(filepath.Join(dir, "test-results.json"), []byte(tr), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(dir, "repro.md")); err != nil {
+		t.Fatal(err)
+	}
+
+	out := stopWith(t, root, "<bts>FIX DONE</bts>")
+	if out.Decision != "block" || !strings.Contains(out.Reason, "repro.md is missing") || !strings.Contains(out.Reason, "Put repro.md back") ||
+		!strings.HasSuffix(out.Reason, "Then re-emit FIX DONE.") || strings.Contains(out.Reason, "Re-verify the modified") {
+		t.Fatalf("FIX DONE must name repro.md missing and the way back, got %q: %s", out.Decision, out.Reason)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "fix-spec.md"), []byte("# Fix, edited\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := stopWith(t, root, "<bts>FIX DONE</bts>"); !strings.Contains(out.Reason, "Put repro.md back") ||
+		!strings.Contains(out.Reason, "Re-verify the modified doc(s)") || !strings.HasSuffix(out.Reason, "then re-emit FIX DONE.") {
+		t.Errorf("with fix-spec.md edited too, the block asks for its round: %s", out.Reason)
 	}
 }
 
@@ -218,5 +295,84 @@ func TestSpecDone_ALegacyRoundIsNotHeldToTheCopy(t *testing.T) {
 	})
 	if out := stopWith(t, root, "<bts>DONE</bts>"); out.Decision == "block" {
 		t.Fatalf("a legacy round passes with no final.md, blocked with: %s", out.Reason)
+	}
+}
+
+// Review B2: a round that names draft.md and recorded no revision is held
+// by revision_recorded_before_final, which takes an override; that grant
+// must not switch the final.md gate off with it.
+func TestSpecDone_AGrantForAnUnrecordedRevisionDoesNotSkipTheCopy(t *testing.T) {
+	root, id := setupStopRoot(t)
+	h := writeVerifiedSpec(t, root, id, "# Draft\n")
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "final.md"), []byte("# Other text\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"audit", "simulate", "verify"}
+	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
+		{Iteration: 1, Doc: "draft.md", FullPass: true, Dimensions: all, VerificationHash: "sha256:v1", Status: "converged"},
+		{Iteration: 2, Doc: "draft.md", FullPass: true, Dimensions: all, VerificationHash: "sha256:v2", Status: "converged"},
+	})
+	if err := state.AppendOverride(root, id, &state.OverrideRecord{
+		Gate: "revision_recorded_before_final", Doc: "draft.md", DocHash: h, Reason: "the log predates --doc resolution",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := stopWith(t, root, "<bts>DONE</bts>")
+	if out.Decision != "block" || !strings.Contains(out.Reason, "final.md differs from draft.md") {
+		t.Fatalf("the grant must not carry a final.md from other text, got %q: %s", out.Decision, out.Reason)
+	}
+}
+
+// Review S6: past the spec loop /bts-sync and review proposals rewrite
+// final.md by design, and a stray DONE marker there is not told to copy
+// draft.md over that work.
+func TestSpecDone_PastTheSpecLoopFinalMdIsNotCopiedOver(t *testing.T) {
+	root, id := verifiedSpecFixture(t, "# Draft\n")
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "final.md"), []byte("# Draft\n\nSynced with the code.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := state.LoadRecipeState(root, id)
+	r.Phase = "sync"
+	if err := state.SaveRecipeState(root, r); err != nil {
+		t.Fatal(err)
+	}
+	if out := stopWith(t, root, "<bts>DONE</bts>"); strings.Contains(out.Reason, "final.md differs") || strings.Contains(out.Reason, "Copy it again") {
+		t.Fatalf("in phase sync the final.md gate does not run, got: %s", out.Reason)
+	}
+}
+
+// The final.md gate runs before the deferred-minor and falsifier steps,
+// which read final.md and send an edit to the round's document, not to
+// final.md, which the gate would then refuse.
+func TestSpecDone_TheStepsAfterTheCopyEditTheRoundsDocument(t *testing.T) {
+	root, id := verifiedSpecFixture(t, "## Invariants\n\n| INV-001 | a stored cover is https | `src/cover.ts` |\n")
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "final.md"), []byte("## Invariants\n\nnone\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if out := stopWith(t, root, "<bts>DONE</bts>"); !strings.Contains(out.Reason, "final.md differs from draft.md") {
+		t.Fatalf("the copy is checked first, got: %s", out.Reason)
+	}
+	writeVerifiedSpec(t, root, id, "## Invariants\n\n| INV-001 | a stored cover is https | `src/cover.ts` |\n")
+	out := stopWith(t, root, "<bts>DONE</bts>")
+	if !strings.Contains(out.Reason, "no falsifier") || !strings.Contains(out.Reason, "Add a row in draft.md") ||
+		!strings.Contains(out.Reason, "copy it to final.md again") {
+		t.Fatalf("the falsifier block sends the edit to draft.md, got: %s", out.Reason)
+	}
+}
+
+// With deferred minors on the round, the copy is still checked first.
+func TestSpecDone_DeferredMinorsDoNotSkipTheCopy(t *testing.T) {
+	root, id := setupStopRoot(t)
+	h := writeVerifiedSpec(t, root, id, "# Draft\n")
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "final.md"), []byte("# Other\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	all := []string{"audit", "simulate", "verify"}
+	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
+		{Iteration: 1, Doc: "draft.md", FullPass: true, Dimensions: all, MinorDeferred: 1, DocHash: h, VerificationHash: "sha256:v1", Status: "converged"},
+		{Iteration: 2, Doc: "draft.md", FullPass: true, Dimensions: all, MinorDeferred: 1, DocHash: h, VerificationHash: "sha256:v2", Status: "converged"},
+	})
+	if out := stopWith(t, root, "<bts>DONE</bts>"); !strings.Contains(out.Reason, "final.md differs from draft.md") {
+		t.Fatalf("the copy is checked before the deferred minors, got: %s", out.Reason)
 	}
 }

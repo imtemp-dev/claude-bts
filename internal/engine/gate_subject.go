@@ -128,11 +128,11 @@ func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	if rel, err := filepath.Rel(root, path); err == nil {
 		s.Path = filepath.ToSlash(rel)
 	}
-	h, ok, err := state.FileContentHash(path)
+	h, ok, err := state.VerifiedDocHash(path)
 	switch {
 	case err == nil && !ok:
 		s.None, s.Changed, s.Missing = true, true, true
-		s.Why = s.Doc + " is missing: it was deleted after the verify round the gate judges read it, and an override applies only to the text that round read"
+		s.Why = s.Doc + " is missing from " + s.Path + ", where the verify round the gate judges read it, and an override applies only to the text that round read"
 	case err == nil && h != s.Rev:
 		s.None, s.Changed = true, true
 		s.Why = s.Doc + " changed since the verify round the gate judges read it, and an override applies only to the text that round read"
@@ -140,21 +140,13 @@ func RoundSubject(root, recipeID string, e *state.VerifyLogEntry) GateSubject {
 	return s
 }
 
-// VerifiedDocSubject is doc as rule 3 counts it verified: the revision its
+// verifiedDocSubject is doc as rule 3 counts it verified: the revision its
 // last full pass recorded, or what a clean delta chain absorbed since
 // (state.VerifiedRevision), and where that pass read it.  It is what
 // RestoreCommand puts back when the document is gone (issue #199).
-func VerifiedDocSubject(root, recipeID, doc string) GateSubject {
+func verifiedDocSubject(root, recipeID, doc string) GateSubject {
 	entries, _ := state.ReadVerifyLog(root, recipeID)
-	s := GateSubject{Doc: doc, Rev: state.VerifiedRevision(root, recipeID, entries, doc)}
-	at := filepath.Join(state.RecipeDir(root, recipeID), doc)
-	if p := state.LastFullPassPaths(entries)[doc]; p != "" {
-		at = filepath.Join(root, p)
-	}
-	if rel, err := filepath.Rel(root, at); err == nil {
-		s.Path = filepath.ToSlash(rel)
-	}
-	return s
+	return GateSubject{Doc: doc, Rev: state.VerifiedRevision(root, recipeID, entries, doc), Path: state.VerifiedDocPath(root, recipeID, doc)}
 }
 
 // RestoreMissingDocs says how to put back each verified document of docs
@@ -165,13 +157,13 @@ func VerifiedDocSubject(root, recipeID, doc string) GateSubject {
 func RestoreMissingDocs(root, recipeID string, docs []string) string {
 	var b strings.Builder
 	for _, d := range state.MissingVerifiedDocs(root, recipeID, docs) {
-		s := VerifiedDocSubject(root, recipeID, d)
+		s := verifiedDocSubject(root, recipeID, d)
 		if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
 			fmt.Fprintf(&b, " Put %s back as its rounds verified it, from the project root: `%s`.", d, cmd)
 			continue
 		}
-		fmt.Fprintf(&b, " Put %s back as its rounds verified it (from git if it is tracked: `git checkout HEAD -- %s`, "+
-			"which rule 3 then compares with the verified text), or write it again and run a full verify round on it.", d, s.Path)
+		fmt.Fprintf(&b, " Put %s back as its rounds verified it (from git if it is tracked, from the project root: `git checkout HEAD -- %s`, "+
+			"which rule 3 then compares with the verified text), or write it again and run a full verify round on it.", d, shellWord(s.Path))
 	}
 	return b.String()
 }

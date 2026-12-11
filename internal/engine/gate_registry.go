@@ -52,7 +52,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone, MarkerFixDone},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 3",
 		Enforcement: "internal/hook/stop.go:handleSpecDone + internal/hook/stop.go:handleFixDone (via state.DirtyVerifiedDocs)",
-		Summary:     "Block DONE and FIX DONE while a verified document has changed since the revision its last verify round recorded",
+		Summary:     "Block DONE and FIX DONE while a verified document has changed since the revision its last verify round recorded, or is missing",
 	},
 	{
 		ID:          "final_is_verified_draft",

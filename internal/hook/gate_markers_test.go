@@ -26,19 +26,20 @@ var markerHandlers = map[string]struct{ file, fn string }{
 // "EvaluateCompletionEvidence" is filled from the evaluator's own
 // GateFailure literals, so a new completion-evidence gate needs no entry.
 var gateCalls = map[string][]string{
-	"LoadTaskState":         {"spec_before_code"},
-	"LoadTestResults":       {"test_after_implement"},
-	"testsCoverCurrentCode": {"tests_cover_current_code"},
-	"generatedCurrent":      {"generated_current"},
-	"interrogateClean":      {"interrogate_clean"},
-	"appProven":             {"app_proven"},
-	"reviewCriticalsProven": {"review_criticals_proven"},
-	"uncertaintiesResolved": {"uncertainties_resolved"},
-	"CheckDeviationSchema":  {"deviation_driver_required"},
-	"CheckModifyScope":      {"modify_scope_respected"},
-	"DirtyVerifiedDocs":     {"verify_after_modification"},
-	"ReadChangelog":         {"sync_check_before_final"},
-	"SyncCheckOwed":         {"sync_check_before_final"},
+	"LoadTaskState":             {"spec_before_code"},
+	"LoadTestResults":           {"test_after_implement"},
+	"testsCoverCurrentCode":     {"tests_cover_current_code"},
+	"generatedCurrent":          {"generated_current"},
+	"interrogateClean":          {"interrogate_clean"},
+	"appProven":                 {"app_proven"},
+	"reviewCriticalsProven":     {"review_criticals_proven"},
+	"uncertaintiesResolved":     {"uncertainties_resolved"},
+	"CheckDeviationSchema":      {"deviation_driver_required"},
+	"CheckModifyScope":          {"modify_scope_respected"},
+	"DirtyVerifiedDocs":         {"verify_after_modification"},
+	"CheckFinalIsVerifiedDraft": {"final_is_verified_draft"},
+	"ReadChangelog":             {"sync_check_before_final"},
+	"SyncCheckOwed":             {"sync_check_before_final"},
 }
 
 // buildPreconditions are names buildSpecGate returns for a record it

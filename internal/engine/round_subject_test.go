@@ -90,7 +90,26 @@ func TestRoundSubject_AMissingDocumentIsNotTheRoundsText(t *testing.T) {
 		t.Errorf("the refusal must say to put gone.md back or write it again, got %v", err)
 	}
 
-	if err := os.Mkdir(filepath.Join(state.RecipeDir(root, id), "unreadable.md"), 0755); err != nil {
+	// Read where the round read it: a round with a path is missing there.
+	e = &state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocPath: "docs/gone/draft.md", DocHash: "sha256:g"}
+	if s := RoundSubject(root, id, e); !s.Missing || !strings.Contains(s.Why, "missing from docs/gone/draft.md") {
+		t.Fatalf("draft.md is gone from docs/gone/draft.md where the round read it: got %+v", s)
+	}
+
+	// A directory in its place is not the document either.
+	if err := os.Mkdir(filepath.Join(state.RecipeDir(root, id), "dir.md"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	e = &state.VerifyLogEntry{Iteration: 1, Doc: "dir.md", DocHash: "sha256:d"}
+	if s := RoundSubject(root, id, e); !s.Missing || !s.Changed {
+		t.Fatalf("a directory in place of dir.md is missing: got %+v", s)
+	}
+
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a file with no read permission")
+	}
+	unreadable := filepath.Join(state.RecipeDir(root, id), "unreadable.md")
+	if err := os.WriteFile(unreadable, []byte("x"), 0); err != nil {
 		t.Fatal(err)
 	}
 	e = &state.VerifyLogEntry{Iteration: 1, Doc: "unreadable.md", DocHash: "sha256:u"}

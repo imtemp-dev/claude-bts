@@ -344,9 +344,14 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		if len(open) == 1 {
 			doc = open[0]
 		}
+		// A document that is only missing cannot be re-verified, and once
+		// it is back as verified nothing more is owed (issue #199).
+		way := "Either re-verify and record it, or, if it must stay unverified for now, record why with "
+		if len(state.MissingVerifiedDocs(root, recipe.ID, open)) == len(open) {
+			way = "If it must stay missing for now, record why with "
+		}
 		return blockOutput(fmt.Sprintf(
-			"%s. Rule 3: every modification requires /bts-verify.%s "+
-				"Either re-verify and record it, or, if it must stay unverified for now, record why with "+
+			"%s. Rule 3: every modification requires /bts-verify.%s "+way+
 				"`bts recipe leave-unverified %s --doc %s --reason \"...\"` and tell the user. "+
 				"Do not end the turn as if it were still verified.",
 			state.DescribeDirty(root, recipe.ID, open), engine.RestoreMissingDocs(root, recipe.ID, open), recipe.ID, doc,
@@ -512,13 +517,32 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 			"Then re-emit DONE.")), nil
 	}
 
+	// The document the round read, which the steps below send an edit to:
+	// final.md is its copy, and an edit to final.md alone is refused by
+	// 2b-bis.
+	roundDoc := lastEntry.Doc
+	if roundDoc == "" {
+		roundDoc = "draft.md"
+	}
+
 	// 2b-bis. DONE certifies final.md, the document /bts-implement builds
 	// from: it is the text the round read, apart from its Known
 	// Uncertainties (issue #194).  After rule 3, so the round's document
-	// is there to compare with.
-	if body := engine.CheckFinalIsVerifiedDraft(root, recipe.ID, lastEntry); body != "" {
-		if out, blocked := h.gateBlock(root, recipe.ID, "final_is_verified_draft", body); blocked {
-			return out, nil
+	// is there to compare with.  It takes no override.  Only while the
+	// spec loop runs: past DONE, /bts-sync and review proposals rewrite
+	// final.md by design, and a stray DONE marker there must not be told
+	// to copy draft.md over that work.
+	if state.Rule3Applies(recipe.Phase) {
+		if body := engine.CheckFinalIsVerifiedDraft(root, recipe.ID, lastEntry); body != "" {
+			if stop != nil {
+				// A stopped loop's order writes final.md with the open
+				// findings under its Known Uncertainties (bts #29): a plain
+				// copy would drop them, so the order is the way on.
+				body = fmt.Sprintf("DONE is held by final_is_verified_draft: final.md is not yet round %d's text with the open findings "+
+					"under its '## Known Uncertainties', and the verify loop stopped, so the order writes it.\n%s",
+					lastEntry.Iteration, stop.Remedy())
+			}
+			return blockOutput(body), nil
 		}
 	}
 
@@ -530,8 +554,8 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		specPath := engine.SpecFile(root, recipe.ID)
 		if all, _, uerr := engine.CheckKnownUncertainties(specPath); uerr == nil && len(all) == 0 {
 			body := fmt.Sprintf(
-				"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line, re-run /bts-verify (the append is a modification — rule 3), then re-emit DONE.",
-				lastEntry.MinorDeferred, filepath.Base(specPath))
+				"%d minor [deferred] finding(s) recorded but %s has no '## Known Uncertainties' entries (### U-NNN form). Per blueprint rule 3b, append each deferred minor with its Why-deferred: line to %s, re-run /bts-verify (the append is a modification — rule 3), copy it to final.md again, then re-emit DONE.",
+				lastEntry.MinorDeferred, filepath.Base(specPath), roundDoc)
 			if stop != nil {
 				// The verify loop stopped: an edit to draft.md is the dead
 				// end the round-cap order exists to avoid (bts #29).  The
@@ -573,8 +597,8 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 				// same shape and the same gap; it is left alone here
 				// rather than changed unmeasured: issue #195.)
 				body := fmt.Sprintf(
-					"%s declares %d invariant(s) with no falsifier: %s. Add a row naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify (the edit is a modification — rule 3) and re-emit DONE.",
-					filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "))
+					"%s declares %d invariant(s) with no falsifier: %s. Add a row in %s naming the test, probe or observation that would go red for each — the name only, not what it asserts. Then re-verify %s (the edit is a modification — rule 3), copy it to final.md again, and re-emit DONE.",
+					filepath.Base(specPath), len(uncovered), strings.Join(ids, ", "), roundDoc, roundDoc)
 				if stop != nil {
 					// The verify loop stopped: re-verifying draft.md is not
 					// the way on (bts #29), and final.md is draft.md plus its
