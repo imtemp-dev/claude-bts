@@ -766,7 +766,9 @@ func checkFlowCompliance(recipeDir string, recipe *state.RecipeState, view engin
 	// Check: improve before finalize without verify.  A restore after the
 	// improve put that document back as its rounds read it, so the edit
 	// never reached finalize: a stop's remedy offers it, and the command
-	// it prints records it (issue #210).
+	// it prints records it (issue #210).  An improve a restore excused
+	// does not end the walk: an earlier improve of another document may
+	// still have reached finalize unverified.
 	steps := readChangelogSteps(changelogPath)
 	for i, s := range steps {
 		if s.Action != "finalize" {
@@ -785,8 +787,8 @@ func checkFlowCompliance(recipeDir string, recipe *state.RecipeState, view engin
 					issues = append(issues, doctorIssue{"warning", "flow",
 						"improve before finalize without verify",
 						"Run /bts-verify before finalizing"})
+					break walk
 				}
-				break walk
 			}
 		}
 	}
@@ -843,7 +845,9 @@ type changelogStep struct {
 }
 
 // doc is the step's document by name; draft.md, which improve edits, when
-// it names none.
+// it names none.  Steps are matched by basename, as the verify log names
+// documents: two documents of one name in different directories count as
+// one, which is close enough for an advisory check.
 func (s changelogStep) doc() string {
 	if s.Output == "" {
 		return "draft.md"

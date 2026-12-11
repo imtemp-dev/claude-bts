@@ -58,8 +58,15 @@ func RestoreCommand(root, recipeID string, s GateSubject) string {
 	// The copy is recorded as it is made, so the changelog says the edits
 	// before it never reached DONE, and doctor's flow check reads that
 	// (issue #210).
-	return fmt.Sprintf("cp %s %s && bts recipe log %s --action restore --output %s",
-		shellWord(filepath.ToSlash(rel)), shellWord(s.Path), shellWord(recipeID), shellWord(s.Doc))
+	return fmt.Sprintf("cp %s %s && %s", shellWord(filepath.ToSlash(rel)), shellWord(s.Path), RestoreRecord(recipeID, s.Doc))
+}
+
+// RestoreRecord is the command that records doc put back as its rounds
+// verified it, for a restore made some other way than RestoreCommand's
+// copy (from git, or by hand).  `bts recipe log` refuses it until doc is
+// that text again (issue #210).
+func RestoreRecord(recipeID, doc string) string {
+	return fmt.Sprintf("bts recipe log %s --action restore --output %s", shellWord(recipeID), shellWord(doc))
 }
 
 // shellWord quotes s for a POSIX shell when it needs it, so a printed
@@ -110,7 +117,8 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 			// back, or write the document again (issue #199).
 			remedy = "Write " + s.Doc + " again, run a full verify round on it, then grant on its findings."
 			if RoundTextRestorable(root, recipeID, s) {
-				remedy = "Put back the text the round read, or write " + s.Doc + " again, run a full verify round on it and grant on its findings."
+				remedy = "Put back the text the round read and record it with `" + RestoreRecord(recipeID, s.Doc) + "`, " +
+					"or write " + s.Doc + " again, run a full verify round on it and grant on its findings."
 				if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
 					remedy = "Put back the text the round read with `" + cmd + "`, run from the project root, " +
 						"or write " + s.Doc + " again, run a full verify round on it and grant on its findings."
@@ -121,7 +129,8 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 			// delta round on edited text it lands on the rule-3 refusal.
 			remedy = "Run a full verify round on the current text, then grant on its findings."
 			if RoundTextRestorable(root, recipeID, s) {
-				remedy = "Restore the text the round read, or run a full verify round on the current text and grant on its findings."
+				remedy = "Restore the text the round read and record it with `" + RestoreRecord(recipeID, s.Doc) + "`, " +
+					"or run a full verify round on the current text and grant on its findings."
 				if cmd := RestoreCommand(root, recipeID, s); cmd != "" {
 					remedy = "Restore the text the round read with `" + cmd + "`, run from the project root, which discards the edits made since, " +
 						"or run a full verify round on the current text and grant on its findings."

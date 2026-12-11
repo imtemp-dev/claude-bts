@@ -162,8 +162,9 @@ func RestoreMissingDocs(root, recipeID string, docs []string) string {
 			fmt.Fprintf(&b, " Put %s back as its rounds verified it, from the project root: `%s`.", d, cmd)
 			continue
 		}
-		fmt.Fprintf(&b, " Put %s back as its rounds verified it (from git if it is tracked, from the project root: `git checkout HEAD -- %s`, "+
-			"which rule 3 then compares with the verified text), or write it again and run a full verify round on it.", d, shellWord(s.Path))
+		fmt.Fprintf(&b, " Put %s back as its rounds verified it (from git if it is tracked, from the project root: `git checkout HEAD -- %s && %s`, "+
+			"which records the restore once rule 3 finds the verified text back), or write it again and run a full verify round on it.",
+			d, shellWord(s.Path), RestoreRecord(recipeID, d))
 	}
 	return b.String()
 }

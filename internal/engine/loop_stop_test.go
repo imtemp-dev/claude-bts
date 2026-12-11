@@ -382,7 +382,8 @@ func TestLoopStop_FalsifierAndOtherBlockersAreListed(t *testing.T) {
 	// Rule 3 on wireframe.md: a full round, or its verified text back; not
 	// a delta round, which does not clear it.
 	for _, want := range []string{"resolve the open decision scope",
-		"run a full verify round on wireframe.md (rule 3 takes no override, and a delta round does not clear it), or put back the text its last full pass read"} {
+		"run a full verify round on wireframe.md (rule 3 takes no override, and a delta round does not clear it), or put back the text its last full pass read " +
+			"and record it with `bts recipe log r-stop --action restore --output wireframe.md`"} {
 		if !strings.Contains(remedy, want) {
 			t.Errorf("want %q before the marker:\n%s", want, remedy)
 		}
@@ -414,6 +415,24 @@ func TestLoopStop_AnotherDocumentThatIsGoneIsPutBack(t *testing.T) {
 	}
 	if left := strings.Join(s.left(), ", "); !strings.Contains(left, "wireframe.md put back") {
 		t.Errorf("what is left names wireframe.md put back: %s", left)
+	}
+
+	// Without the snapshot, a restore made some other way is recorded with
+	// the command the copy would have run (issue #210 review S2).
+	if err := os.Remove(state.VerifySnapshotPath(root, id, "wireframe.md")); err != nil {
+		t.Fatal(err)
+	}
+	want = "wireframe.md is missing: put back the text its last full pass read and record it with `bts recipe log " + id +
+		" --action restore --output wireframe.md`, or write it again and run a full verify round on it"
+	if remedy := readStop(t, root, id).Remedy(); !strings.Contains(remedy, want) {
+		t.Errorf("no snapshot: want %q before the marker:\n%s", want, remedy)
+	}
+}
+
+// The record names the recipe and the document as the shell reads them.
+func TestRestoreRecord_QuotesWhatTheShellWouldSplit(t *testing.T) {
+	if got, want := RestoreRecord("r 1", "it's a draft.md"), `bts recipe log 'r 1' --action restore --output 'it'\''s a draft.md'`; got != want {
+		t.Errorf("record = %q, want %q", got, want)
 	}
 }
 
@@ -461,8 +480,33 @@ func TestOverridePinFor_AMissingDocumentsWayBack(t *testing.T) {
 	if err := os.Remove(state.VerifySnapshotPath(root, id, "draft.md")); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := remedy(), "Put back the text the round read, or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
+	if got, want := remedy(), "Put back the text the round read and record it with `bts recipe log "+id+" --action restore --output draft.md`, "+
+		"or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
 		t.Errorf("without it:\n got  %q\n want %q", got, want)
+	}
+}
+
+// The same for a round's document edited since its full round: with no
+// snapshot to copy from, the restore made some other way is recorded with
+// the command the copy would have run (issue #210 review S2).
+func TestOverridePinFor_AnEditedDocumentsWayBackIsRecorded(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	writeHashed(t, filepath.Join(state.RecipeDir(root, id), "draft.md"), "# Draft, edited after the round\n")
+	if err := os.Remove(state.VerifySnapshotPath(root, id, "draft.md")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	entries, err := state.ReadVerifyLog(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = OverridePinFor(root, id, "verification_not_passed", RoundSubject(root, id, &entries[len(entries)-1]))
+	var refusal *PinRefusal
+	if !errors.As(err, &refusal) {
+		t.Fatalf("an edited round document takes no grant, got %v", err)
+	}
+	if want := "Restore the text the round read and record it with `bts recipe log " + id + " --action restore --output draft.md`, " +
+		"or run a full verify round on the current text and grant on its findings."; refusal.Remedy != want {
+		t.Errorf("remedy:\n got  %q\n want %q", refusal.Remedy, want)
 	}
 }
 

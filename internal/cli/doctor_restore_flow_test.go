@@ -30,6 +30,16 @@ func TestCheckFlowCompliance_ARestoreExcusesOnlyTheImproveItUndid(t *testing.T) 
 			{Action: "restore", Output: "draft.md"}, {Action: "improve", Output: "draft.md"}, {Action: "finalize", Output: "final.md"}}, true},
 		{"improve, verify, finalize", []state.ChangelogEntry{
 			{Action: "improve", Output: "draft.md"}, {Action: "verify"}, {Action: "finalize", Output: "final.md"}}, false},
+		// An improve a restore excused does not hide an earlier one that
+		// reached finalize unverified (review S1).
+		{"improve of draft.md, improve of wireframe.md, restore of wireframe.md, finalize", []state.ChangelogEntry{
+			{Action: "improve", Output: "draft.md"}, {Action: "improve", Output: "wireframe.md"},
+			{Action: "restore", Output: "wireframe.md"}, {Action: "finalize", Output: "final.md"}}, true},
+		{"improve by path, restore by name, finalize", []state.ChangelogEntry{
+			{Action: "improve", Output: ".bts/specs/recipes/r-001-flow/draft.md"}, {Action: "restore", Output: "draft.md"},
+			{Action: "finalize", Output: "final.md"}}, false},
+		{"improve, sync-check, finalize", []state.ChangelogEntry{
+			{Action: "improve", Output: "draft.md"}, {Action: "sync-check"}, {Action: "finalize", Output: "final.md"}}, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			root, id := t.TempDir(), "r-001-flow"

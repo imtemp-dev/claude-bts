@@ -191,7 +191,8 @@ func TestCheckDirtyVerifiedDocs_ADeletedDocumentIsNamedMissing(t *testing.T) {
 	}
 	issues := checkDirtyVerifiedDocs(root, id)
 	restore := "Put draft.md back as its rounds verified it (from git if it is tracked, from the project root: " +
-		"`git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md`, which rule 3 then compares with the verified text), " +
+		"`git checkout HEAD -- .bts/specs/recipes/" + id + "/draft.md && bts recipe log " + id + " --action restore --output draft.md`, " +
+		"which records the restore once rule 3 finds the verified text back), " +
 		"or write it again and run a full verify round on it."
 	if len(issues) != 1 || !strings.Contains(issues[0].message, "draft.md is missing") || issues[0].fix != restore {
 		t.Fatalf("doctor must name draft.md missing with the way back, and only that, as the fix, got %+v", issues)

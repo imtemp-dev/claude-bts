@@ -385,8 +385,10 @@ cap below still apply to them.
   When no override can apply to the capped round, what is printed names
   the way out first, then the order.  If draft.md changed since the
   round, put back the text it read (a `cp` from the local verify
-  snapshot, printed when the snapshot holds that text) or run one more
-  full round.  If the round was a delta round on text edited since the
+  snapshot, printed when the snapshot holds that text, with the `bts
+  recipe log <id> --action restore --output <doc>` that records it; a
+  restore made another way is recorded with the same command, which
+  refuses until the verified text is back) or run one more full round.  If the round was a delta round on text edited since the
   last full pass, only the full round clears rule 3, so no restore is
   offered.  A round that recorded no revision takes one more full round
   recorded with `--doc`.

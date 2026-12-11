@@ -289,7 +289,16 @@ var recipeLogCmd = &cobra.Command{
 
 			// A restore names the document it put back as its rounds read
 			// it, which the manifest has already (issue #210): it is
-			// recorded in the changelog only.
+			// recorded in the changelog only, and only once that text is
+			// back, since the record excuses the edits logged before it.
+			if action == "restore" {
+				if docType != "" {
+					return fmt.Errorf("--action restore registers no document, so --doc-type does not apply")
+				}
+				if err := checkRestored(root, recipeID, output); err != nil {
+					return err
+				}
+			}
 			registers := output != "" && action != "restore"
 			var manifestType string
 			if registers {
@@ -1151,7 +1160,7 @@ func init() {
 	recipeLogCmd.Flags().String("scope", "full", "Verification scope of this round: full (whole document), delta (changed sections + reference closure), or confirm (only the previous round's minors, after a round with no critical or major; raises nothing new). Only a full pass may satisfy the completion gate.")
 	recipeLogCmd.Flags().StringSlice("dimension", nil, "Semantic pass(es) that produced this round's counts: verify, audit (simulate is a legacy name, accepted and ignored). Repeatable or comma-separated. Rounds are only compared against rounds of the same dimensions+scope, and completion needs all three.")
 	// Changelog flags
-	recipeLogCmd.Flags().String("action", "", "Action type (research, improve, verify, debate, audit, assess, implement, test, sync, status, restore)")
+	recipeLogCmd.Flags().String("action", "", "Action type (research, improve, verify, debate, audit, assess, implement, test, sync, status, restore; restore's --output names the document put back as its rounds verified it, and registers none)")
 	recipeLogCmd.Flags().String("output", "", "Output file path")
 	recipeLogCmd.Flags().String("based-on", "", "Dependency document path")
 	recipeLogCmd.Flags().String("doc-type", "", "Manifest document type (overrides auto-detection from action)")
@@ -1969,6 +1978,41 @@ func backupRecipeJSON(path string) error {
 		return err
 	}
 	return os.WriteFile(path+".bak", data, 0644)
+}
+
+// checkRestored refuses to record a restore of doc unless doc is back
+// where its rounds read it, as the text rule 3 counts as verified
+// (state.VerifiedRevision).  The record excuses the edits of doc logged
+// before it in doctor's flow check, so a restore that did not happen, or
+// put back other text, is not recorded (issue #210).
+func checkRestored(root, recipeID, doc string) error {
+	if doc == "" {
+		return fmt.Errorf("--action restore needs --output, the document put back")
+	}
+	name := filepath.Base(doc)
+	entries, err := state.ReadVerifyLog(root, recipeID)
+	if err != nil {
+		return fmt.Errorf("--action restore: read the verify log: %w", err)
+	}
+	want := state.VerifiedRevision(root, recipeID, entries, name)
+	if want == "" {
+		return fmt.Errorf("--action restore: no full verify round of %s is recorded, so it has no verified text to put back; nothing was logged", name)
+	}
+	at := state.VerifiedDocPath(root, recipeID, name)
+	path := at
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(root, path)
+	}
+	got, ok, herr := state.VerifiedDocHash(path)
+	switch {
+	case herr != nil:
+		return fmt.Errorf("--action restore: read %s: %w", at, herr)
+	case !ok:
+		return fmt.Errorf("--action restore: %s is not at %s, where its rounds read it; put it back first, then log the restore", name, at)
+	case got != want:
+		return fmt.Errorf("--action restore: %s at %s is not the text its rounds verified, so the edits made since are still there; nothing was logged", name, at)
+	}
+	return nil
 }
 
 // outputDocType is the manifest type `bts recipe log --output` records:

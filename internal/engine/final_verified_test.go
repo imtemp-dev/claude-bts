@@ -143,7 +143,7 @@ func TestRestoreMissingDocs(t *testing.T) {
 	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "draft.md"))
 	for _, want := range []string{
 		"Put draft.md back as its rounds verified it, from the project root: `cp " + filepath.ToSlash(snap) + " .bts/specs/recipes/" + id + "/draft.md" + restoreLog(id, "draft.md") + "`.",
-		"Put api.md back as its rounds verified it (from git if it is tracked, from the project root: `git checkout HEAD -- docs/api.md`",
+		"Put api.md back as its rounds verified it (from git if it is tracked, from the project root: `git checkout HEAD -- docs/api.md" + restoreLog(id, "api.md") + "`",
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("want %q in %q", want, got)
