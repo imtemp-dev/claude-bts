@@ -88,7 +88,7 @@ var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[s
 // reference to another repository's issue does not count.
 func closesIssue(body string, n int, repoKey string) bool {
 	own := strings.ToLower(strings.TrimPrefix(repoKey, "github.com/"))
-	for _, m := range closingRef.FindAllStringSubmatch(body, -1) {
+	for _, m := range closingRef.FindAllStringSubmatch(renderedText(body), -1) {
 		if m[3] != strconv.Itoa(n) {
 			continue
 		}
@@ -101,6 +101,22 @@ func closesIssue(body string, n int, repoKey string) bool {
 		}
 	}
 	return false
+}
+
+// hiddenText approximates what GitHub does not read as prose: an HTML
+// comment, a fenced code block closed on a later line, and a one-line
+// code span.  It is an approximation: fence lengths, a span of two or more
+// backticks, an unclosed fence, an indented code block and <pre> are not
+// told apart, so the advisory it serves can stay quiet, or speak, where
+// GitHub would do otherwise.
+var hiddenText = regexp.MustCompile("(?s)<!--.*?-->|(?m)^ {0,3}(```|~~~).*?^ {0,3}(```|~~~)[^\n]*$|`[^`\n]+`")
+
+// renderedText is body without what GitHub does not read as prose, where
+// a closing keyword closes nothing (bts #265).  The placeholder is not a
+// space, so a keyword before a removed span is not joined to a reference
+// after it.
+func renderedText(body string) string {
+	return hiddenText.ReplaceAllString(body, " · ")
 }
 
 // RestackRecord is one rebase of the item's branch that bts pushed: onto

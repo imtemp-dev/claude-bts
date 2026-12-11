@@ -123,7 +123,11 @@ type Seen struct {
 	At          string `json:"at"`
 }
 
-// PlanItem is the part of an item a confirmation covers.
+// PlanItem is the part of an item a confirmation covers.  A field added
+// here is hashed into the plan, so it comes with a Schema bump: an older
+// build drops the field, reads the plan as changed, and only the newer
+// schema lets ReadConfirmed say to upgrade (bts #265).  Make it omitempty,
+// so plans without it keep their hash.
 type PlanItem struct {
 	ID        string   `json:"id"`
 	Title     string   `json:"title"`
@@ -666,6 +670,12 @@ func ReadConfirmed(dir string, f *Feature) (*Snapshot, error) {
 		bad = append(bad, PlanFile)
 	}
 	if len(bad) > 0 {
+		// A newer bts may hash plan fields this build does not know, so
+		// its plan reads as changed here (bts #265).  An intent or a
+		// contracts file that changed is changed whatever wrote it.
+		if f.Schema > Schema && len(bad) == 1 && bad[0] == PlanFile {
+			return nil, fmt.Errorf("confirmation %d of %s was written by a newer bts (schema %d, this build knows %d), whose plan this build cannot check; upgrade bts", c.N, f.ID, f.Schema, Schema)
+		}
 		return nil, fmt.Errorf("confirmation %d was changed after the user confirmed it (%s in %s); restore it, or change the working copies and confirm again", c.N, strings.Join(bad, ", "), cdir)
 	}
 	return s, nil
