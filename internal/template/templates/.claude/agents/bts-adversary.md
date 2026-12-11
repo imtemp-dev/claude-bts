@@ -29,6 +29,13 @@ files you list, and keeps the finding only if it fails there too.
 
 - Put any test or script you write under `repro/` in your copy (or the
   project's test directory), and list each such file in `repro_files`.
+- A test runs only where the project's runner config collects it: jest's
+  `roots` and `testMatch`, vitest's `include` or pytest's `testpaths` may
+  leave `repro/` out, and the runner then says no tests were found.  Read
+  that config first; put the test in a directory it collects, or name the
+  file on the command with the config overridden.  Run the exact command
+  and see it fail at your assertion before you report it: a run that found
+  no test proves nothing, and bts drops it.
 - Never edit the code under test to make a bug appear. A repro may add
   files; it may not change the code files in the scope.
 - Leave out what you did not run: style, naming, structure, and risks that
