@@ -59,7 +59,7 @@ Run the recipe's own skill, `/bts-recipe-{{.Type}}`{{if .Express}} (the recipe i
 
 ## Finish
 
-1. `bts feature pr {{.Feature}} {{.Item}}` opens the item's draft pull request on `{{.Base}}`.
+1. `bts feature pr {{.Feature}} {{.Item}}` opens the item's draft pull request on `{{.Base}}`.  When it refuses on uncommitted files the item did not make (a lockfile a tool rewrote, never a new source file or test the item needs), run it again with `--leave-uncommitted` and name the files in your `worker_done`.
 2. Report `worker_done --outcome succeeded` with the pull request's URL and a few lines on what the item delivered; report `--outcome failed` with the reason if you cannot finish.
 
 A later message from the coordinator may ask for a restack (`bts feature restack {{.Feature}} {{.Item}}`) or a fix (`bts recipe create --feature {{.Feature}} --item {{.Item}} --type fix`).  Do it in this worktree and report `worker_done` again.  When the coordinator asks you to rebase the item's branch on its base, `bts feature pr` pushes the rebased branch to the same pull request; it refuses when the branch dropped a commit bts pushed or origin has commits bts did not push.  After the item you are stacked on merged, restack rather than rebase by hand.

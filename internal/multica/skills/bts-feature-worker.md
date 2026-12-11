@@ -61,7 +61,7 @@ Run the recipe's own skill: `/bts-recipe-build`, `/bts-recipe-blueprint`, `/bts-
 
 The recipe is finished when `bts recipe finish <recipe>` passes in its last phase and prints `→ complete`.  Its records reach the feature store by themselves; if a message says they did not, run `bts feature harvest`.  Then, in the repository:
 
-1. Commit anything left, then `bts feature pr <feature> <item>`.  It names the branch, pushes it, and opens a draft pull request against the item's base; it prints the URL.  If it refuses, report its message.
+1. Commit anything left, then `bts feature pr <feature> <item>`.  It names the branch, pushes it, and opens a draft pull request against the item's base; it prints the URL.  When it refuses on uncommitted files the item did not make (a lockfile a tool rewrote, never a new source file or test the item needs), run it again with `--leave-uncommitted` and name the files in your comment; if it refuses otherwise, report its message.
 2. Post one comment: what the item delivered, the tests, any deviation from the spec, and the draft pull request's URL.
 3. Set the issue to `in_review`.  Never `done`, never ready for review: those are the user's.
 

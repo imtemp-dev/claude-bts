@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
+	"github.com/imtemp-dev/claude-bts/internal/template"
 	"github.com/imtemp-dev/claude-bts/pkg/version"
 )
 
@@ -36,7 +37,44 @@ func branch(dir string) string  { return git(dir, "branch", "--show-current") }
 // own files: in a project that tracks .bts/, recipe.json changes at every
 // completion.
 func dirty(dir string) bool {
-	return git(dir, "status", "--porcelain", "--", ".", ":(exclude).bts", ":(exclude).claude", ":(exclude).verify") != ""
+	return len(dirtyFiles(dir)) > 0
+}
+
+// dirtyFiles lists the uncommitted paths dirty counts, as git status
+// prints them: everything but bts's own files, which are .bts/, .claude/,
+// .verify/ and the files a template update overwrites elsewhere
+// (.vscode/markdown.code-snippets), so an update at session start does not
+// read as the item's unfinished work (bts #159).
+func dirtyFiles(dir string) []string {
+	args := []string{"status", "--porcelain", "-z", "--", ".", ":(exclude).bts", ":(exclude).claude", ":(exclude).verify"}
+	for _, p := range template.ForceWrittenOutside() {
+		args = append(args, ":(exclude)"+p)
+	}
+	out, err := gitCmd(dir, args...).Output()
+	if err != nil {
+		return nil
+	}
+	return porcelainZ(out)
+}
+
+// porcelainZ parses `git status --porcelain -z`: each entry is "XY path",
+// unquoted; a rename or copy is followed by its source path, which is
+// listed too, since either may be a file the item touched.
+func porcelainZ(out []byte) []string {
+	var files []string
+	fields := strings.Split(string(out), "\x00")
+	for i := 0; i < len(fields); i++ {
+		e := fields[i]
+		if len(e) < 4 {
+			continue
+		}
+		files = append(files, e[3:])
+		if (e[0] == 'R' || e[0] == 'C') && i+1 < len(fields) && fields[i+1] != "" {
+			i++
+			files = append(files, fields[i])
+		}
+	}
+	return files
 }
 
 // isAncestor reports whether sha is in HEAD's history; ok is false when git
