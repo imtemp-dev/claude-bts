@@ -111,13 +111,18 @@ func refineDrift(root string, seen *state.CodeSeen, raw state.CodeChange) state.
 	return out
 }
 
-// unlistedUnchangedCode sets aside a file the round's record did not list,
-// because the recipe's task list named it only later (bts #56), when its
-// code is the same as at the commit the round recorded: unchanged, it is
-// no change; with comments changed, it goes to CommentOnly.  The record
-// kept no content for it, so that commit stands for what the adversaries'
-// copies held.  It reports false, and leaves the file to be counted as
-// new, when the commit lacks the file or its code differs.
+// unlistedUnchangedCode sorts a file the round's record did not list,
+// because the recipe's task list named it only later (bts #56), against
+// the commit the round recorded: the record kept no content for it, so
+// that commit stands for what the adversaries' copies held.  The same
+// code is no change; with comments changed, it goes to CommentOnly; with
+// its code changed, it is a changed file, with its hunks against that
+// commit, not a new one: the adversaries' copies held it, and a one-line
+// fix to it counted as a file they never saw and forced a round whatever
+// interrogate.rescope_files allows (issue #140).  It reports false, and
+// leaves the file to be counted as new, when there is no such commit, the
+// commit lacks the file, or the file cannot be read.  (An unlisted file
+// that is gone now is no change in the raw drift, so it never comes here.)
 func unlistedUnchangedCode(root string, seen *state.CodeSeen, rd *state.SeenContent, path string, out *state.CodeChange) bool {
 	if seen.Tree || seen.Base == "" {
 		return false
@@ -132,12 +137,18 @@ func unlistedUnchangedCode(root string, seen *state.CodeSeen, rd *state.SeenCont
 	}
 	switch {
 	case bytes.Equal(then, now):
-		return true
 	case CodeEquivalent(path, then, now):
 		out.CommentOnly = append(out.CommentOnly, path)
-		return true
+	default:
+		out.Changed = append(out.Changed, path)
+		if ranges := codeHunks(path, then, now); len(ranges) > 0 {
+			if out.Hunks == nil {
+				out.Hunks = map[string][]state.LineRange{}
+			}
+			out.Hunks[path] = ranges
+		}
 	}
-	return false
+	return true
 }
 
 // carryUpstream applies the upstream change old → cur to what the

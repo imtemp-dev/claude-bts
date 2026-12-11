@@ -13,6 +13,12 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
+// rescopeSettings is interrogate's settings with the default file limit
+// and budget scoped rounds.
+func rescopeSettings(budget int) engine.InterrogateSettings {
+	return engine.InterrogateSettings{MaxRescopeRounds: budget, RescopeFiles: engine.DefaultSettings().Interrogate.RescopeFiles}
+}
+
 // Trial problem #52: after a large change a verified run takes a scoped
 // round, one seat on the files changed since; its findings join the run's,
 // and once it is verified the gate reads the change as attacked.
@@ -47,7 +53,7 @@ func TestInterrogateRescope_AttacksTheChangeInANewRound(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("drift: %v %v", ok, err)
 	}
-	if v := engine.CheckInterrogateRescope(change, loaded, 2, id); !strings.Contains(v.Block, "src/retry.py") {
+	if v := engine.CheckInterrogateRescope(change, loaded, rescopeSettings(2), id); !strings.Contains(v.Block, "src/retry.py") {
 		t.Fatalf("a new code file must ask for a rescope, got %+v", v)
 	}
 
@@ -93,7 +99,7 @@ func TestInterrogateRescope_AttacksTheChangeInANewRound(t *testing.T) {
 		t.Fatalf("round 2's finding is F-002 after round 1's, which keeps its status; got %+v", verified.Findings)
 	}
 	change, ok, err = engine.InterrogateDrift(root, id, verified)
-	if err != nil || !ok || engine.CheckInterrogateRescope(change, verified, 2, id) != (engine.RescopeVerdict{}) {
+	if err != nil || !ok || engine.CheckInterrogateRescope(change, verified, rescopeSettings(2), id) != (engine.RescopeVerdict{}) {
 		t.Fatalf("after the scoped round the change counts as attacked, got %+v %v %v", change, ok, err)
 	}
 	if reason := engine.CheckInterrogateClean(root, verified, hash, id); reason != "" {
@@ -156,23 +162,24 @@ func TestInterrogateRescope_NamesTheChangedLines(t *testing.T) {
 	}
 }
 
-// The rescope rule: a new code file, or more than two changed code files.
+// The rescope rule: a new code file, or more than interrogate.rescope_files
+// (2 by default) changed code files.
 func TestCheckInterrogateRescope_TheRule(t *testing.T) {
 	first := &state.InterrogateRun{Round: 1}
 	small := state.CodeChange{Changed: []string{"a.go", "b.go"}}
-	if v := engine.CheckInterrogateRescope(small, first, 2, "r-1"); v != (engine.RescopeVerdict{}) {
+	if v := engine.CheckInterrogateRescope(small, first, rescopeSettings(2), "r-1"); v != (engine.RescopeVerdict{}) {
 		t.Fatalf("two changed files keep the cheap path, got %+v", v)
 	}
 	large := state.CodeChange{Changed: []string{"a.go", "b.go", "c.go"}}
-	if v := engine.CheckInterrogateRescope(large, first, 2, "r-1"); !strings.Contains(v.Block, "bts interrogate prepare r-1 --rescope") {
+	if v := engine.CheckInterrogateRescope(large, first, rescopeSettings(2), "r-1"); !strings.Contains(v.Block, "bts interrogate prepare r-1 --rescope") {
 		t.Fatalf("three changed files need a rescope, got %+v", v)
 	}
 	added := state.CodeChange{Added: []string{"n.go"}}
-	if v := engine.CheckInterrogateRescope(added, first, 2, "r-1"); !strings.Contains(v.Block, "n.go") {
+	if v := engine.CheckInterrogateRescope(added, first, rescopeSettings(2), "r-1"); !strings.Contains(v.Block, "n.go") {
 		t.Fatalf("a new file needs a rescope, got %+v", v)
 	}
 	aside := state.CodeChange{Changed: []string{"a.go", "b.go", "c.go"}, CommentOnly: []string{"d.go"}, Upstream: []string{"e.go"}}
-	if v := engine.CheckInterrogateRescope(aside, first, 2, "r-1"); !strings.Contains(v.Block, "comments only: d.go") || !strings.Contains(v.Block, "changed only upstream: e.go") {
+	if v := engine.CheckInterrogateRescope(aside, first, rescopeSettings(2), "r-1"); !strings.Contains(v.Block, "comments only: d.go") || !strings.Contains(v.Block, "changed only upstream: e.go") {
 		t.Fatalf("the message names the files it did not count, got %+v", v)
 	}
 }
@@ -183,7 +190,7 @@ func TestCheckInterrogateRescope_TheRule(t *testing.T) {
 func TestCheckInterrogateRescope_BudgetEndsTheRounds(t *testing.T) {
 	large := state.CodeChange{Changed: []string{"a.go", "b.go", "c.go"}}
 	for round, wantBlock := range map[int]bool{1: true, 2: true, 3: false, 7: false} {
-		v := engine.CheckInterrogateRescope(large, &state.InterrogateRun{Round: round}, 2, "r-1")
+		v := engine.CheckInterrogateRescope(large, &state.InterrogateRun{Round: round}, rescopeSettings(2), "r-1")
 		if wantBlock && (v.Block == "" || v.Notice != "") {
 			t.Errorf("round %d, %d scoped rounds held of 2: a large change needs a scoped round, got %+v", round, round-1, v)
 		}
@@ -191,7 +198,7 @@ func TestCheckInterrogateRescope_BudgetEndsTheRounds(t *testing.T) {
 			t.Errorf("round %d: the budget is spent, so the gate passes with a notice, got %+v", round, v)
 		}
 	}
-	if v := engine.CheckInterrogateRescope(large, &state.InterrogateRun{Round: 3}, 5, "r-1"); v.Block == "" {
+	if v := engine.CheckInterrogateRescope(large, &state.InterrogateRun{Round: 3}, rescopeSettings(5), "r-1"); v.Block == "" {
 		t.Errorf("a larger budget keeps asking, got %+v", v)
 	}
 }

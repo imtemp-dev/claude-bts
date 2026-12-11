@@ -225,9 +225,12 @@ orca:
 # Interrogate (prove stage, P3)
 interrogate:
   max_rescope_rounds: 4          # After a verified interrogate run, a large change (a new code file, or
-                                 # more than two code files whose code changed; comments, docstrings
-                                 # and what a rebase brought in do not count) needs a scoped round
-                                 # (`bts interrogate prepare --rescope`). Once a recipe has held this
+                                 # more than rescope_files code files whose code changed; comments,
+                                 # docstrings and what a rebase brought in do not count) needs a scoped
+                                 # round (`bts interrogate prepare --rescope`). Once a recipe has held this
                                  # many scoped rounds, a further large change passes interrogate_clean
                                  # with a notice instead; the tests, falsifiers and drives still rerun
                                  # on the current code. 1 or more.
+  rescope_files: 2               # How many code files the adversaries saw may change their code before
+                                 # the change counts as large. A file count does not measure size: at 3,
+                                 # three whole-file rewrites pass with no round. 1 or more.

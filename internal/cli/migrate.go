@@ -1378,6 +1378,13 @@ var settingsInsertions = []settingsInsertion{
 		Since:   "v0.25.0",
 	},
 	{
+		Parent:  "interrogate",
+		Key:     "rescope_files",
+		Value:   "2",
+		Comment: "Code files the adversaries saw that may change before the change needs a scoped interrogate round; 1 or more.",
+		Since:   "v0.46.0",
+	},
+	{
 		Parent:  "orca",
 		Key:     "launch",
 		Value:   "ask",

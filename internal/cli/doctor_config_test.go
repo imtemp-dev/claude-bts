@@ -106,6 +106,21 @@ defend:
 	}
 }
 
+// Every key the shipped template sets is one something reads: a key added
+// to the template and not to settingsKeysRead made a stock project's
+// doctor report its own default as a knob that does nothing.
+func TestCheckUnreadSettings_TheShippedTemplateIsQuiet(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "template", "templates", ".bts", "config", "settings.yaml"))
+	if err != nil {
+		t.Fatalf("read the shipped settings template: %v", err)
+	}
+	root := t.TempDir()
+	writeFile(t, filepath.Join(root, ".bts", "config", "settings.yaml"), string(data))
+	if issues := checkUnreadSettings(root); len(issues) != 0 {
+		t.Fatalf("the shipped settings.yaml sets keys doctor does not know are read: %+v", issues)
+	}
+}
+
 // The user scope is a real scope and must be counted — but as an
 // argument, not by reading whatever machine the tests happen to run on.
 func TestDuplicateHookRegistration_CountsTheUserScope(t *testing.T) {

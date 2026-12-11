@@ -57,6 +57,7 @@ cd your-project && bts init . && claude     # bts init --exclude . for a reposit
 | `verify.max_iterations` | 3 no-progress rounds | the loop stops and asks the user (`bts recipe decision hold`) |
 | `verify.confirm_passes` | 2 | clean full passes over one revision needed for blueprint DONE |
 | `interrogate.max_rescope_rounds` | 4 | scoped interrogate rounds after code changes, then a notice instead of a block |
+| `interrogate.rescope_files` | 2 | code files the adversaries saw that may change before the change needs a scoped interrogate round |
 
 Never raise a limit to get past it.
 
