@@ -3,6 +3,7 @@ package feature
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // bts #147: feature dispatch started every ready item at once, and on one
@@ -37,7 +38,7 @@ func TestDispatchOrca_MaxActiveQueuesTheRest(t *testing.T) {
 	}
 	text := actionText(acts)
 	for _, id := range ids[2:] {
-		if !strings.Contains(text, id+": queued: 2 of 2 slots in use ("+ids[0]+", "+ids[1]+")") {
+		if !strings.Contains(text, id+": queued: 2 of 2 slots in use (starting: "+ids[0]+", "+ids[1]+")") {
 			t.Errorf("%s must be queued, naming the items in flight:\n%s", id, text)
 		}
 	}
@@ -154,8 +155,22 @@ func TestDispatchOrca_ARestartIsMadeOnce(t *testing.T) {
 	if len(fo.starts) != 2 || f.Orca.Items[i1].Starts != 2 || fo.startedFor(f, i2) != nil {
 		t.Fatalf("one restart, and it holds the only slot: %d starts, %+v", len(fo.starts), f.Orca.Items[i1])
 	}
-	if !strings.Contains(actionText(acts), i2+": queued: 1 of 1 slots in use ("+i1+")") {
-		t.Errorf("i2 is queued behind the restarted i1:\n%s", actionText(acts))
+	text := actionText(acts)
+	if !strings.Contains(text, i2+": queued: 1 of 1 slots in use (in flight: "+i1+")") || !strings.Contains(text, i1+": restart pending: worker ctx_2") {
+		t.Errorf("i2 is queued behind the restarted i1, and i1's pending restart is named:\n%s", text)
+	}
+
+	// Past the grace the restart no longer holds the slot, and it is made
+	// once more, not at every dispatch.
+	agePending(t, dir, i1)
+	for i := 0; i < 2; i++ {
+		if _, err := DispatchOrca(dir, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f, _ = Load(dir)
+	if len(fo.starts) != 3 || f.Orca.Items[i1].Starts != 3 {
+		t.Fatalf("after the grace the restart is made once: %d starts, %+v", len(fo.starts), f.Orca.Items[i1])
 	}
 }
 
@@ -198,5 +213,111 @@ func TestMaxActive_SettingAndStatus(t *testing.T) {
 	}
 	if f, _ := Load(dir); f.MaxActive != 0 {
 		t.Errorf("0 clears the limit: %d", f.MaxActive)
+	}
+}
+
+// agePending moves the item's latest worker start past startGrace.
+func agePending(t *testing.T, dir, item string) {
+	t.Helper()
+	if _, err := Mutate(dir, "test", func(f *Feature) (string, error) {
+		f.Orca.Items[item].At = time.Now().Add(-startGrace - time.Minute).UTC().Format(time.RFC3339)
+		return "aged", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A first worker that never claims its item frees its slot after the
+// grace, and dispatch says so instead of leaving it silent.
+func TestDispatchOrca_AnUnclaimedStartIsNamedAfterTheGrace(t *testing.T) {
+	newFakeMultica(t)
+	fo := newFakeOrca(t)
+	dir, _ := newFeature(t)
+	i1, _ := AddItem(dir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	i2, _ := AddItem(dir, ItemSpec{Title: ptr("two"), Type: ptr("build")})
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMaxActive(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	opts := OrcaDispatchOptions{Dir: "/coord"}
+	if _, err := DispatchOrca(dir, opts); err != nil {
+		t.Fatal(err)
+	}
+	agePending(t, dir, i1)
+	acts, err := DispatchOrca(dir, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	if len(fo.starts) != 2 || fo.startedFor(f, i2) == nil || !strings.Contains(actionText(acts), i1+": worker ctx_1") {
+		t.Fatalf("i2 takes the slot and i1's silent worker is named: %d starts\n%s", len(fo.starts), actionText(acts))
+	}
+}
+
+// With no limit, ready items start by stage too, and a pending restart is
+// made once.
+func TestDispatchOrca_NoLimitStartsByStageAndRestartsOnce(t *testing.T) {
+	newFakeMultica(t)
+	fo := newFakeOrca(t)
+	dir, _ := newFeature(t)
+	a, _ := AddItem(dir, ItemSpec{Title: ptr("a"), Type: ptr("build")})
+	b, _ := AddItem(dir, ItemSpec{Title: ptr("b"), Type: ptr("build")})
+	d, _ := AddItem(dir, ItemSpec{Title: ptr("d"), Type: ptr("build")})
+	if err := EditItem(dir, a, ItemSpec{DependsOn: &[]string{d}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+	writeAttempt(t, dir, d, 1, "complete", "done", "gate")
+	writePR(t, dir, d, 1, "bd", "main")
+	opts := OrcaDispatchOptions{Dir: "/coord"}
+	if _, err := DispatchOrca(dir, opts); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	if len(fo.starts) != 2 || flag(fo.starts[0], "--name") != orcaWorktreeName(f, b) {
+		t.Fatalf("the stage-1 item %s starts first: %q", b, fo.starts)
+	}
+	writeAttempt(t, dir, b, 1, "cancelled", "cancelled", "gate")
+	for i := 0; i < 3; i++ {
+		if _, err := DispatchOrca(dir, opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(fo.starts) != 3 {
+		t.Fatalf("one restart for one cancel: %d starts", len(fo.starts))
+	}
+}
+
+// A feature on Multica records the limit but shows no queue: Multica's
+// dispatch starts every ready item.
+func TestMaxActive_MulticaShowsNoQueue(t *testing.T) {
+	dir, _ := newFeature(t)
+	i1, _ := AddItem(dir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	_, _ = AddItem(dir, ItemSpec{Title: ptr("two"), Type: ptr("build")})
+	if _, err := Confirm(dir, "go"); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetMaxActive(dir, 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Mutate(dir, "test", func(f *Feature) (string, error) {
+		f.Multica = &MulticaLink{Parent: "p", Items: map[string]*MulticaItem{i1: {Issue: "x"}}}
+		return "published", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ := Load(dir)
+	s, _ := Derive(dir, f)
+	if err := MarkQueued(dir, f, s); err != nil {
+		t.Fatal(err)
+	}
+	for _, is := range s.Items {
+		if is.Waits != "" || s.MaxActive != 0 {
+			t.Fatalf("a Multica feature shows no queue: %d %q", s.MaxActive, is.Waits)
+		}
 	}
 }

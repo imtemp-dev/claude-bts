@@ -245,7 +245,9 @@ worker, and each worker that reported before its answer reached it.  With
 			if len(s.InFlight) > 0 {
 				held = strings.Join(s.InFlight, ", ")
 			}
-			fmt.Printf("  Max active: %d items in flight at once; in flight now: %s\n", s.MaxActive, held)
+			fmt.Printf("  Max active: %d items in flight at once; in flight now: %s (as of the last dispatch)\n", s.MaxActive, held)
+		} else if f.MaxActive > 0 && feature.OnMultica(f) {
+			fmt.Printf("  Max active: %d, not applied: dispatch to Multica starts every ready item\n", f.MaxActive)
 		}
 		if len(s.Pending) > 0 {
 			fmt.Printf("  Pending (not confirmed): %s\n", strings.Join(s.Pending, ", "))
@@ -410,9 +412,15 @@ n it prints the limit.`,
 		if err := feature.SetMaxActive(dir, n); err != nil {
 			return err
 		}
-		if n == 0 {
+		f, err := feature.Load(dir)
+		switch {
+		case err != nil:
+			return err
+		case n == 0:
 			fmt.Fprintf(os.Stderr, "[bts] %s: no limit on the items in flight\n", args[0])
-		} else {
+		case feature.OnMultica(f):
+			fmt.Fprintf(os.Stderr, "[bts] %s: max active %d recorded, but not applied: the feature runs on Multica, whose dispatch starts every ready item\n", args[0], n)
+		default:
 			fmt.Fprintf(os.Stderr, "[bts] %s: at most %d items in flight; dispatch queues the rest\n", args[0], n)
 		}
 		return nil

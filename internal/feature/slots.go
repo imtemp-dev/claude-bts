@@ -45,7 +45,7 @@ func startPending(oi *OrcaItem, is *ItemStatus) bool {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, oi.At)
-	return err != nil || time.Since(at) < startGrace
+	return err == nil && time.Since(at) < startGrace
 }
 
 // inFlight lists, in the status's order, the items whose work holds one of
@@ -89,16 +89,29 @@ type orcaStart struct {
 	base, baseItem string
 	wait           string // chooseBase: it waits for its base
 	queued         string // max_active: it waits for a slot
+	note           string // nothing starts: why, for a worker started earlier
 }
 
 // orcaStarts decides, in start order, what a dispatch starts: the items
 // ready with no worker, and the claimable ones whose restart is not
 // pending, each on its base or waiting for it; past max_active, the rest
-// are queued.
+// are queued.  A worker started earlier that has not claimed its item gets
+// a note instead.
 func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[string]bool) []orcaStart {
 	var starts []orcaStart
 	held := inFlight(f, s)
 	free := f.MaxActive - len(held)
+	var starting []string // what this pass starts, holding slots after it
+	slots := func() string {
+		var parts []string
+		if len(held) > 0 {
+			parts = append(parts, "in flight: "+strings.Join(held, ", "))
+		}
+		if len(starting) > 0 {
+			parts = append(parts, "starting: "+strings.Join(starting, ", "))
+		}
+		return fmt.Sprintf("queued: %d of %d slots in use (%s)", f.MaxActive-free, f.MaxActive, strings.Join(parts, "; "))
+	}
 	for _, p := range startOrder(plan) {
 		is := s.item(p.ID)
 		if is == nil || is.Removed || !ready[p.ID] {
@@ -122,15 +135,32 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 				base, baseItem = f.BaseBranch, ""
 			}
 			c = orcaStart{p: p, verb: "restarted", base: base, baseItem: baseItem}
+		case oi.Dispatch != "" && is.Attempts <= oi.StartAttempts:
+			// A worker bts started has not claimed the item: say so rather
+			// than nothing, since dispatch starts no other.
+			if startPending(oi, is) {
+				if is.State == StateClaimable {
+					starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
+						"restart pending: worker %s, started %s, has not claimed it yet; it holds its slot until it claims or %s pass",
+						oi.Dispatch, oi.At, startGrace)})
+				}
+				continue
+			}
+			if is.State == StatePlanned {
+				starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
+					"worker %s, started %s, has not claimed it in %s, so it holds no slot and dispatch starts no other: "+
+						"read it (orca orchestration worker-read --dispatch %s) and tell the user", oi.Dispatch, oi.At, startGrace, oi.Dispatch)})
+			}
+			continue
 		default:
 			continue
 		}
 		if c.wait == "" && f.MaxActive > 0 {
 			if free <= 0 {
-				c.queued = fmt.Sprintf("queued: %d of %d slots in use (%s)", f.MaxActive-free, f.MaxActive, strings.Join(held, ", "))
+				c.queued = slots()
 			} else {
 				free--
-				held = append(held, p.ID)
+				starting = append(starting, p.ID)
 			}
 		}
 		starts = append(starts, c)
@@ -140,30 +170,49 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 
 // MarkQueued adds what the feature's max_active does to its status: the
 // limit, the items in flight, and on each ready item that a dispatch would
-// queue, why it waits.  It does nothing for a feature with no limit.
+// queue, why it waits.  It does nothing for a feature with no limit, or one
+// published to Multica, whose dispatch does not apply the limit.  It reads
+// the feature as the last dispatch left it: a merge or a hand-started item
+// it has not seen yet can change what the next one starts.
 func MarkQueued(dir string, f *Feature, s *Status) error {
-	if f.MaxActive == 0 {
+	if f.MaxActive == 0 || OnMultica(f) {
 		return nil
 	}
 	s.MaxActive = f.MaxActive
 	s.InFlight = inFlight(f, s)
+	if f.Closed != nil || s.Confirmation == 0 {
+		return nil
+	}
 	snap, err := ReadConfirmed(dir, f)
 	if err != nil || snap == nil {
 		return err
 	}
-	ready, _, err := Next(dir, f)
-	if err != nil {
-		return err
-	}
-	isReady := map[string]bool{}
-	for _, r := range ready {
-		isReady[r.ID] = true
-	}
-	starts := orcaStarts(dir, f, s, snap.Plan, isReady)
-	for _, c := range starts {
-		if c.queued != "" {
+	for _, c := range orcaStarts(dir, f, s, snap.Plan, readyIn(s, snap.Plan)) {
+		switch {
+		case c.queued != "":
 			s.item(c.p.ID).Waits = c.queued
+		case c.note != "":
+			s.item(c.p.ID).Waits = c.note
 		}
 	}
 	return nil
+}
+
+// OnMultica reports whether the feature is published to Multica, whose
+// dispatch starts every ready item whatever max_active says.
+func OnMultica(f *Feature) bool {
+	return f.Multica != nil && f.Multica.Parent != ""
+}
+
+// readyIn is the plan's items ready to start, as Next decides: planned or
+// claimable, with every dependency done or skipped.
+func readyIn(s *Status, plan []PlanItem) map[string]bool {
+	ready := map[string]bool{}
+	for _, p := range plan {
+		is := s.item(p.ID)
+		if is != nil && (is.State == StatePlanned || is.State == StateClaimable) && len(s.unmetDeps(p.DependsOn)) == 0 {
+			ready[p.ID] = true
+		}
+	}
+	return ready
 }

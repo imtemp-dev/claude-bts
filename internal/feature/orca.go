@@ -279,6 +279,8 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		// made again.
 		for _, c := range orcaStarts(dir, f, s, snap.Plan, isReady) {
 			switch {
+			case c.note != "":
+				actions = append(actions, Action{Item: c.p.ID, What: c.note, Note: true})
 			case c.wait != "":
 				actions = append(actions, Action{Item: c.p.ID, What: "waits: " + c.wait, Note: true})
 			case c.queued != "":
