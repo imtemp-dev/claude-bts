@@ -333,6 +333,9 @@ func recordedChecks(root, recipeID string) []string {
 				line += fmt.Sprintf(", %d failed", tr.Failed)
 			}
 		}
+		if tr.TimedOut {
+			line += ", " + state.TimedOutText
+		}
 		out = append(out, line)
 	}
 	if run, err := state.LoadInterrogateRun(root, recipeID); err == nil && run != nil && run.VerifiedAt != "" {

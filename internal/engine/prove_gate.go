@@ -105,7 +105,7 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var undriven, failing, stale []string
+	var undriven, failing, timedOut, stale []string
 	for _, n := range names {
 		j := rec.Journeys[n]
 		switch {
@@ -113,6 +113,9 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 			continue
 		case j.Run == nil:
 			undriven = append(undriven, n)
+		case j.Run.TimedOut:
+			// The drive never finished, so its checks say nothing (bts #224).
+			timedOut = append(timedOut, n)
 		case !j.Passed():
 			failing = append(failing, n)
 		case currentHash != "" && j.Run.CodeHash != currentHash:
@@ -125,6 +128,9 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 	}
 	if len(failing) > 0 {
 		parts = append(parts, fmt.Sprintf("%s failed, recorded no passing checks, or left evidence missing (see `bts prove status`)", strings.Join(failing, ", ")))
+	}
+	if len(timedOut) > 0 {
+		parts = append(parts, fmt.Sprintf("%s %s: drive it again, with a larger --timeout if it waits for a device or lane", strings.Join(timedOut, ", "), state.TimedOutText))
 	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after %s was driven", strings.Join(stale, ", ")))

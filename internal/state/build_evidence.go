@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -79,6 +80,20 @@ type CommandRun struct {
 	// that is gone (bts #28).  Such a run is neither green nor red,
 	// whatever its exit code; the gates read it before Passed.
 	NoTests string `json:"no_tests,omitempty"`
+}
+
+// TimedOutText names a run the timeout killed wherever bts reports one: it
+// was still running, so it neither passed nor failed on its own (bts #107,
+// #191, #224).
+const TimedOutText = "timed out (killed while still running)"
+
+// ExitText is a run's exit as a summary or changelog states it: "exit=1",
+// or "exit=137 (timed out)" for a run the timeout killed.
+func ExitText(exitCode int, timedOut bool) string {
+	if timedOut {
+		return fmt.Sprintf("exit=%d (timed out)", exitCode)
+	}
+	return fmt.Sprintf("exit=%d", exitCode)
 }
 
 // Passed reports whether the run exited 0 without timing out.  It reads

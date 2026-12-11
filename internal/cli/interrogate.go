@@ -277,6 +277,10 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if err != nil {
 		return nil, err
 	}
+	if cr.TimedOut {
+		return nil, fmt.Errorf("%s: the regression test %s on the current code after %ds, so it shows nothing yet; pin it again with a larger --timeout if it needs one",
+			f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	}
 	if !cr.Passed() {
 		return nil, fmt.Errorf("%s: the regression test fails on the current code (exit %d); pin a test that passes with the fix in place", f.ID, cr.ExitCode)
 	}
@@ -293,7 +297,8 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	m := res.Run
 	switch {
 	case m.TimedOut:
-		return nil, fmt.Errorf("%s: the regression test timed out with the fix reverted; it must fail, not hang", f.ID)
+		return nil, fmt.Errorf("%s: the regression test %s with the fix reverted after %ds; it must fail, not hang (a larger --timeout helps only if it was still on its way to the assertion)",
+			f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
 	case m.ExitCode == 0:
 		return nil, fmt.Errorf("%s: the regression test still passes with the fix reverted, so it does not pin this fix", f.ID)
 	case !m.Matched:
@@ -568,6 +573,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	}
 	var found []*state.InterrogateFinding
 	var suspects []suspectRun
+	verifyTimedOut := 0
 	var seen *seenCode // read on the first finding that passes now
 	for i, rep := range reports {
 		adv := seats[i]
@@ -595,7 +601,11 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 			f.Verify = cr
 			switch {
 			case cr.TimedOut:
+				// Dropped with no verdict, as documented; the summary and the
+				// changelog name it (bts #224).
 				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy"
+				fmt.Fprintf(sink, "[bts]   %s %s after %ds: dropped with no verdict\n", f.ID, state.TimedOutText, runTimeout(timeoutSec))
+				verifyTimedOut++
 			case cr.ExitCode == 0:
 				f.Status, f.DropReason = state.InterrogateDropped, "passed on a fresh copy of the current code"
 				if seen == nil {
@@ -617,10 +627,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 		}
 	}
 	if len(suspects) > 0 {
-		if passed, control, ok := controlCopyRun(root, recipeID, setup, timeoutSec); !passed {
-			if !ok {
-				control = ""
-			}
+		if control := controlCopyRun(root, recipeID, setup, timeoutSec); !control.passed {
 			return nil, couldNotRunError(recipeID, setup, control, suspects, false)
 		}
 		fmt.Fprintf(sink, "\n[bts] the recipe's own tests pass in a fresh copy, so what %s found missing is the finding's own\n", suspectIDs(suspects))
@@ -647,6 +654,9 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	summary := fmt.Sprintf("verified: %d reproduced, %d dropped", reproduced, dropped)
 	if n := fixedBeforeVerify(found); n > 0 {
 		summary = fmt.Sprintf("verified: %d reproduced, %d fixed before verify, %d dropped", reproduced, n, dropped)
+	}
+	if verifyTimedOut > 0 {
+		summary += fmt.Sprintf(" (%d timed out)", verifyTimedOut)
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
@@ -754,7 +764,11 @@ func rerunOnSeen(root, recipeID string, f *state.InterrogateFinding, cr *state.C
 		return err
 	}
 	printRunLine(sink, root, f.ID, sr.ExitCode, sr.TimedOut, logPath)
-	if sr.ExitCode == 0 || sr.TimedOut {
+	if sr.TimedOut {
+		f.DropReason += fmt.Sprintf("; its rerun on the code the adversaries saw %s after %ds, so it shows nothing there", state.TimedOutText, runTimeout(timeoutSec))
+		return nil
+	}
+	if sr.ExitCode == 0 {
 		return nil
 	}
 	if why := engine.CouldNotRun(sr.Output, sr.ExitCode, sr.TimedOut, f.Expect); why != "" {
@@ -795,6 +809,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	var suspects []suspectRun
 	var stopped []stoppedRun
+	var timedOut []string
 	reruns := map[string]*state.CommandRun{}
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	for _, f := range run.Findings {
@@ -817,7 +832,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		} else {
 			fmt.Fprintf(sink, "\n[bts] recheck %s: %s\n", f.ID, f.Command)
 			cr, out, err = rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
-			if err == nil && !cr.Passed() {
+			if err == nil && !cr.Passed() && !cr.TimedOut {
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
 					suspects = append(suspects, suspectRun{id: f.ID, why: why})
 					suspect = true
@@ -826,6 +841,14 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
+		}
+		// A rerun the timeout stopped never reached its assertion either:
+		// no verdict, so a fixed finding does not read as reproduced
+		// (bts #224).
+		if cr.TimedOut {
+			fmt.Fprintf(sink, "[bts]   %s %s after %ds: not recorded\n", f.ID, state.TimedOutText, runTimeout(timeoutSec))
+			timedOut = append(timedOut, f.ID)
+			continue
 		}
 		// A rerun that failed before its assertion is no verdict: the
 		// finding keeps its status and its last recheck (bts #34).  A
@@ -842,10 +865,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	var notRun error
 	if len(suspects) > 0 {
-		if passed, control, ok := controlCopyRun(root, recipeID, setup, timeoutSec); !passed {
-			if !ok {
-				control = ""
-			}
+		if control := controlCopyRun(root, recipeID, setup, timeoutSec); !control.passed {
 			for _, s := range suspects {
 				delete(reruns, s.id)
 			}
@@ -898,6 +918,13 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		notRun = errors.Join(notRun, &stoppedRunsError{
 			runs: stopped, kept: "its status and its last recheck", again: "bts interrogate verify " + recipeID + " --recheck",
 		})
+	}
+	if len(timedOut) > 0 {
+		ids := strings.Join(timedOut, ", ")
+		summary += fmt.Sprintf("; %s timed out, not recorded", ids)
+		notRun = errors.Join(notRun, fmt.Errorf("%s %s after %ds, so not recorded: each keeps its status and its last recheck. "+
+			"Run `bts interrogate verify %s --recheck --timeout <larger>` to give them longer; if one times out again, run its command by hand, since a hang may be the defect itself",
+			ids, state.TimedOutText, runTimeout(timeoutSec), recipeID))
 	}
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
 	return run, notRun

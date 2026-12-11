@@ -397,7 +397,7 @@ Located at `.bts/specs/recipes/{id}/test-results.json`:
 
 The core is written by `bts test run {id} --cmd "..."` — it executes
 the command and derives `status` from the ACTUAL exit code
-(`recorded_by: "bts"`). `status`, `exit_code`, `iterations`,
+(`recorded_by: "bts"`). `status`, `exit_code`, `timed_out`, `iterations`,
 `recorded_by`, `impl_hash` MUST NOT be hand-edited; supplement only the
 descriptive fields (counts, test_files, scenario_coverage, failures,
 notes) after the final run. `bts doctor` flags hand-recorded files
@@ -428,6 +428,11 @@ Required fields:
 - `skipped` (number): skipped test count
 
 Optional fields:
+- `timed_out` (boolean): written by `bts test run` when `--timeout` stopped
+  the command while it still ran; `status` is then "fail" and `exit_code`
+  137.  A wait before the tests (a lock, a device) counts toward the
+  timeout, so a timed-out run says nothing about the tests: rerun it with
+  a larger `--timeout`.
 - `test_files` (array of strings): test file paths
 - `failures` (array of objects): failure details `{"test": "name", "error": "message"}`
 - `notes` (array of strings): observations for sync step

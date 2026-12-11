@@ -110,13 +110,7 @@ var proveRunCmd = &cobra.Command{
 			return err
 		}
 		if !j.Passed() {
-			fmt.Printf("\n[bts] %s FAILED: exit=%d, checks %d, failed %v, evidence missing %v", journey, j.Run.ExitCode, j.Checks, j.ChecksFailed, j.EvidenceMissing)
-			if j.VerdictError != "" {
-				fmt.Printf(", verdict: %s", j.VerdictError)
-			} else if j.Checks == 0 {
-				fmt.Print(", verdict: no checks recorded")
-			}
-			fmt.Println(" → prove.json")
+			fmt.Println("\n" + proveFailedLine(journey, j, timeout))
 			os.Exit(1)
 		}
 		fmt.Printf("\n[bts] %s driven: exit=0, %d checks passed, evidence %v → prove.json\n", journey, j.Checks, j.Evidence)
@@ -296,6 +290,27 @@ func mergeInvariants(have []string, add []string) []string {
 	return out
 }
 
+// proveFailedLine is the line `bts prove run` prints for a drive that did
+// not pass.
+func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
+	exit := fmt.Sprintf("exit=%d", j.Run.ExitCode)
+	if j.Run.TimedOut {
+		// The drive never finished, a wait for a device or lane included
+		// (bts #154, #224).
+		exit += fmt.Sprintf(" TIMED OUT after %ds (killed while still running; pass a larger --timeout if the drive waits for a device or lane)", runTimeout(timeoutSec))
+	}
+	l := fmt.Sprintf("[bts] %s FAILED: %s, checks %d, failed %v, evidence missing %v", journey, exit, j.Checks, j.ChecksFailed, j.EvidenceMissing)
+	// A verdict file the drive never finished writing says nothing.
+	switch {
+	case j.Run.TimedOut:
+	case j.VerdictError != "":
+		l += ", verdict: " + j.VerdictError
+	case j.Checks == 0:
+		l += ", verdict: no checks recorded"
+	}
+	return l + " → prove.json"
+}
+
 func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, verdict string, timeoutSec int, sink io.Writer) (*state.Journey, error) {
 	rec, err := loadOrNewProve(root, recipeID)
 	if err != nil {
@@ -346,7 +361,7 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 		result = "failed"
 	}
 	appendEvidenceChangelog(root, recipeID, "prove",
-		fmt.Sprintf("run %s %s: exit=%d, checks %d (%d failed), evidence %d/%d", journey, result, run.ExitCode,
+		fmt.Sprintf("run %s %s: %s, checks %d (%d failed), evidence %d/%d", journey, result, state.ExitText(run.ExitCode, run.TimedOut),
 			j.Checks, len(j.ChecksFailed), len(evidence)-len(missing), len(evidence)), run.CodeHash)
 	return j, nil
 }
@@ -456,6 +471,8 @@ func printProveStatus(rec *state.ProveRecord) {
 		case j.Run != nil:
 			status = "failed"
 			switch {
+			case j.Run.TimedOut:
+				status += ": the drive " + state.TimedOutText
 			case j.VerdictError != "":
 				status += ": " + j.VerdictError
 			case len(j.ChecksFailed) > 0:

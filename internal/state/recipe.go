@@ -159,7 +159,11 @@ type TestResults struct {
 	// means Status was derived from the actual exit code by the CLI, not
 	// transcribed by the orchestrator. Legacy hand-written files lack
 	// these; `bts doctor` flags them.
-	ExitCode   int    `json:"exit_code"`
+	ExitCode int `json:"exit_code"`
+	// TimedOut: the run was still going when --timeout stopped it, so its
+	// exit code says nothing about the tests (bts #89, #224).  Status is
+	// fail.
+	TimedOut   bool   `json:"timed_out,omitempty"`
 	Command    string `json:"command,omitempty"`
 	RecordedBy string `json:"recorded_by,omitempty"`
 	// ImplHash is RecipeImplHash at the moment `bts test run` ran: the

@@ -142,6 +142,8 @@ func CheckGeneratedCurrent(g *state.GeneratedRun, rows []GenerateRow, codeHash s
 	case g == nil:
 		return fmt.Sprintf("The wireframe has generate rows (%s) and no generated check is recorded. After the last code change run %s: it reruns each generator and records what it wrote.",
 			strings.Join(paths, ", "), rerun)
+	case !g.Passed() && generatorTimedOut(g):
+		return fmt.Sprintf("The last generated check did not finish: %s. Run %s again.", generatedFailure(g), rerun)
 	case !g.Passed():
 		return fmt.Sprintf("The last generated check did not pass (%s). Fix the generator or the code it reads, then run %s again.", generatedFailure(g), rerun)
 	case !sameStrings(g.Files, paths) || !sameStrings(runCommands(g.Runs), GenerateRowCommands(rows)):
@@ -179,10 +181,25 @@ func changedFiles(recorded, current map[string]string) []string {
 	return out
 }
 
+// generatorTimedOut reports whether a generator the check ran was stopped
+// by the timeout.
+func generatorTimedOut(g *state.GeneratedRun) bool {
+	for _, r := range g.Runs {
+		if r.TimedOut {
+			return true
+		}
+	}
+	return false
+}
+
 func generatedFailure(g *state.GeneratedRun) string {
 	var parts []string
 	for _, r := range g.Runs {
-		if !r.Passed() {
+		switch {
+		case r.TimedOut:
+			// It never finished (bts #224).
+			parts = append(parts, fmt.Sprintf("%q %s, so give it a larger --timeout if it needs one", r.Command, state.TimedOutText))
+		case !r.Passed():
 			parts = append(parts, fmt.Sprintf("%q exited %d", r.Command, r.ExitCode))
 		}
 	}

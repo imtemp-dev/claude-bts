@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -112,21 +113,26 @@ func runCopySetupIn(ctx context.Context, dir, setup string, env []string, timeou
 		return fmt.Errorf("setup %q: %w", setup, err)
 	}
 	if s.ExitCode != 0 || s.TimedOut {
-		return &copySetupError{setup: setup, exit: s.ExitCode, tail: lastLines(s.Output, 3)}
+		return &copySetupError{setup: setup, exit: s.ExitCode, timedOut: s.TimedOut, sec: runTimeout(timeoutSec), tail: lastLines(s.Output, 3)}
 	}
 	return nil
 }
 
 // copySetupError is a setup that ran in a copy and failed: the copy's
 // environment failed, not the code, so what was to run there did not run
-// (bts #94).
+// (bts #94).  A setup the timeout stopped says so (bts #224).
 type copySetupError struct {
-	setup string
-	exit  int
-	tail  string
+	setup    string
+	exit     int
+	timedOut bool
+	sec      int
+	tail     string
 }
 
 func (e *copySetupError) Error() string {
+	if e.timedOut {
+		return fmt.Sprintf("setup %q timed out in the copy after %ds (killed while still running; a larger --timeout gives it longer): %s", e.setup, e.sec, e.tail)
+	}
 	return fmt.Sprintf("setup %q failed in the copy (exit=%d): %s", e.setup, e.exit, e.tail)
 }
 
@@ -147,53 +153,82 @@ type suspectRun struct {
 // controlCopyRun runs the recipe's own tests, as test-results.json recorded
 // them, in a fresh copy with the same setup.  It tells a copy that lacks
 // the project's environment (the tests fail there too) from a finding whose
-// own scenario needs what is missing (the tests pass).  ok is false when
-// there is no recorded test command to run.
-func controlCopyRun(root, recipeID, setup string, timeoutSec int) (passed bool, detail string, ok bool) {
+// own scenario needs what is missing (the tests pass).
+type controlRun struct {
+	passed bool
+	// ok is false when there is no recorded test command to run.
+	ok bool
+	// timedOut: the timeout stopped the control's setup or tests, so it
+	// tells nothing either way (bts #224).
+	timedOut bool
+	// detail is a sentence on what the control run showed.
+	detail string
+}
+
+func controlCopyRun(root, recipeID, setup string, timeoutSec int) controlRun {
+	failsToo := func(s string) controlRun {
+		return controlRun{ok: true, detail: "The recipe's own tests fail in such a copy too: " + s + "."}
+	}
+	timedOut := func(what string) controlRun {
+		return controlRun{ok: true, timedOut: true, detail: fmt.Sprintf(
+			"The control run of the recipe's own tests could not tell whether the copy lacks the environment: %s %s in such a copy after %ds.",
+			what, state.TimedOutText, runTimeout(timeoutSec))}
+	}
 	tr, err := state.LoadTestResults(root, recipeID)
 	if err != nil || tr == nil || strings.TrimSpace(tr.Command) == "" {
-		return false, "", false
+		return controlRun{}
 	}
 	dir, err := os.MkdirTemp("", "bts-control-*")
 	if err != nil {
-		return false, err.Error(), true
+		return failsToo(err.Error())
 	}
 	defer os.RemoveAll(dir)
 	if _, err := copyProjectTo(root, dir); err != nil {
-		return false, "copy project: " + err.Error(), true
+		return failsToo("copy project: " + err.Error())
 	}
 	if err := runCopySetup(dir, setup, timeoutSec, io.Discard); err != nil {
-		return false, err.Error(), true
+		var se *copySetupError
+		if errors.As(err, &se) && se.timedOut {
+			return timedOut(fmt.Sprintf("its setup, %q,", setup))
+		}
+		return failsToo(err.Error())
 	}
 	run, err := runShellCommand(dir, tr.Command, timeoutSec, io.Discard)
 	if err != nil {
-		return false, err.Error(), true
+		return failsToo(err.Error())
 	}
 	if run.ExitCode == 0 && !run.TimedOut {
-		return true, "", true
+		return controlRun{passed: true, ok: true}
 	}
-	detail = fmt.Sprintf("`%s` exits %d there", tr.Command, run.ExitCode)
+	if run.TimedOut {
+		return timedOut(fmt.Sprintf("`%s`", tr.Command))
+	}
+	detail := fmt.Sprintf("`%s` exits %d there", tr.Command, run.ExitCode)
 	if why := engine.MissingDependency(run.Output, run.ExitCode); why != "" {
 		detail += " (" + why + ")"
 	}
-	return false, detail, true
+	return failsToo(detail)
 }
 
 // couldNotRunError names findings whose reruns could not run in a copy, and
-// how to give the copies the project's environment.
-func couldNotRunError(recipeID, setup, control string, suspects []suspectRun, recheck bool) error {
+// how to give the copies the project's environment.  A control run the
+// timeout stopped blames nothing, so it asks only for a longer timeout.
+func couldNotRunError(recipeID, setup string, control controlRun, suspects []suspectRun, recheck bool) error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "%d finding(s) could not run in a fresh copy of the project:", len(suspects))
 	for _, s := range suspects {
 		fmt.Fprintf(&b, "\n  %s: %s", s.id, s.why)
 	}
-	if control != "" {
-		fmt.Fprintf(&b, "\nThe recipe's own tests fail in such a copy too: %s.", control)
+	if control.detail != "" {
+		b.WriteString("\n" + control.detail)
 	}
-	if setup == "" {
+	switch {
+	case control.timedOut:
+		b.WriteString("\nGive it longer with a larger --timeout")
+	case setup == "":
 		b.WriteString("\nThe copies ran no setup, and a copy holds only what git lists (no ignored virtualenv or node_modules).  " +
 			"Give them one: implement.setup_cmd in .bts/config/settings.yaml, the feature's (bts feature setup <feature> \"<command>\"), or --setup here")
-	} else {
+	default:
 		fmt.Fprintf(&b, "\nThe copies ran setup %q, which did not provide it; fix the setup", setup)
 	}
 	if recheck {
