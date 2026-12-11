@@ -3,28 +3,30 @@ package hook
 import (
 	"fmt"
 
+	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
-// FinishResult is what `bts recipe finish` did: the marker it judged, and
-// the recipe's phase before and after, or the gate's block reason.
+// FinishResult is what `bts recipe finish` did: the marker it judged (the
+// engine's name, engine.MarkerLabel prints it), and the recipe's phase
+// before and after, or the gate's block reason.
 type FinishResult struct {
 	Marker   string
 	From, To string
 	Blocked  string
 }
 
-// FinishMarker is the completion marker a recipe would print now: FIX DONE
-// for a fix recipe, IMPLEMENT DONE in an implement phase, DONE in the spec
-// loop.
+// FinishMarker is the completion marker a recipe would print now, as the
+// engine names it: FIX DONE for a fix recipe, IMPLEMENT DONE in an
+// implement phase, DONE in the spec loop.
 func FinishMarker(r *state.RecipeState) string {
 	switch {
 	case r.Type == "fix":
-		return "<bts>FIX DONE</bts>"
+		return engine.MarkerFixDone
 	case state.IsImplementPhase(r.Phase):
-		return "<bts>IMPLEMENT DONE</bts>"
+		return engine.MarkerImplementDone
 	}
-	return "<bts>DONE</bts>"
+	return engine.MarkerDone
 }
 
 // Finish runs, now, the completion gate the Stop hook runs when a turn ends
@@ -53,7 +55,7 @@ func Finish(root, recipeID, sessionID string) (*FinishResult, error) {
 	}
 	res := &FinishResult{Marker: FinishMarker(r), From: r.Phase}
 	out, err := (&stopHandler{}).decide(root, &HookInput{
-		SessionID: sessionID, CWD: root, HookEventName: "Stop", LastAssistantMessage: res.Marker,
+		SessionID: sessionID, CWD: root, HookEventName: "Stop", LastAssistantMessage: markerTag(res.Marker),
 	})
 	if err != nil {
 		return nil, err

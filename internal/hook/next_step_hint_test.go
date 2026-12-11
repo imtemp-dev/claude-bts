@@ -44,8 +44,8 @@ func TestNextStepHint_BuildTailNamesTheFirstUnmetGate(t *testing.T) {
 	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
 		{Iteration: 1, Doc: "final.md", FullPass: true, Status: "continue"},
 	})
-	if h := hintFor(t, root, id); !strings.Contains(h, "<bts>DONE</bts>") {
-		t.Fatalf("every gate holds: DONE is next, got %q", h)
+	if h := hintFor(t, root, id); !strings.Contains(h, "output the DONE marker") || strings.Contains(h, "bts>") {
+		t.Fatalf("every gate holds: DONE is next, named without its tags (#204), got %q", h)
 	}
 }
 

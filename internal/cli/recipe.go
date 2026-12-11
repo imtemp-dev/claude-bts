@@ -1792,8 +1792,8 @@ type reconcilePlan struct {
 
 var recipeReconcileCmd = &cobra.Command{
 	Use:   "reconcile [recipe-id]",
-	Short: "Normalize recipe.json state from verify-log (recover from missed <bts>DONE</bts>)",
-	Long: `When a session ends without the <bts>DONE</bts> marker being emitted,
+	Short: "Normalize recipe.json state from verify-log (recover from a missed DONE marker)",
+	Long: `When a session ends without the DONE marker being emitted,
 the stop hook never runs and recipe.json stays in a mid-blueprint phase
 (e.g. phase=audit, level=0, iteration=0) while verify-log.jsonl
 already shows 'converged'. Reconcile inspects verify-log and, when the

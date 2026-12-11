@@ -27,7 +27,7 @@ func TestStop_MarkerWithAnUnreadableRecipeBlocks(t *testing.T) {
 		t.Fatal("a completion marker with an unreadable recipe.json must not pass as if no recipe were running")
 	}
 	rel := ".bts/specs/recipes/" + recipeID + "/recipe.json"
-	if !strings.Contains(out.Reason, "<bts>IMPLEMENT DONE</bts> was not applied") || !strings.Contains(out.Reason, rel) {
+	if !strings.Contains(out.Reason, "The IMPLEMENT DONE marker was not applied") || !strings.Contains(out.Reason, rel) || strings.Contains(out.Reason, "bts>") {
 		t.Errorf("the block must name the marker and the unreadable file, got: %s", out.Reason)
 	}
 

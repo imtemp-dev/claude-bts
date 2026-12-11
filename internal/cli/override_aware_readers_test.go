@@ -124,7 +124,7 @@ func TestOverrideAwareReaders_AStepSkippedUnderAnOverrideIMPLEMENTDONEPassed(t *
 			if len(got["error"])+len(got["warning"]) > 0 {
 				t.Errorf("doctor reports %v though IMPLEMENT DONE passed under an override of %s", got, step.gate)
 			}
-			if want := step.file + " — missing, but " + step.gate + " is overridden (passed <bts>IMPLEMENT DONE</bts> under it)"; len(got["info"]) != 1 || got["info"][0] != want {
+			if want := step.file + " — missing, but " + step.gate + " is overridden (passed IMPLEMENT DONE under it)"; len(got["info"]) != 1 || got["info"][0] != want {
 				t.Errorf("doctor must note %q, got %v", want, got)
 			}
 		})
@@ -333,7 +333,7 @@ func TestOverrideAwareReaders_TheVerifyLogAfterDonePassedUnderAnOverride(t *test
 		if len(got["error"])+len(got["warning"]) > 0 {
 			t.Errorf("phase %s: DONE passed under an override of verification_not_passed, yet doctor reports %v", phase, got)
 		}
-		want := "verify-log: 0 critical, 2 major unresolved, but verification_not_passed is overridden (passed <bts>DONE</bts> under it)"
+		want := "verify-log: 0 critical, 2 major unresolved, but verification_not_passed is overridden (passed DONE under it)"
 		if len(got["info"]) != 1 || got["info"][0] != want {
 			t.Errorf("phase %s: doctor must note %q, got %v", phase, want, got)
 		}

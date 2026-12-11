@@ -397,11 +397,11 @@ func precheckBuild(stdout, stderr io.Writer, root string, recipe *state.RecipeSt
 	gate, reason := hook.BuildSpecGate(root, recipe)
 	if gate == "" {
 		writeDecision(stdout, "FINALIZE", "finalize", "build gates",
-			"every DONE gate of the build recipe holds on final.md and the code as they are now: output <bts>DONE</bts>")
+			"every DONE gate of the build recipe holds on final.md and the code as they are now: output the DONE marker (bts-recipe-build step 13)")
 		return 0
 	}
 	fmt.Fprintf(stdout, "UNDECIDED: build gate %s is not met: %s\n"+
-		"A build recipe has no /bts-assess round: do what the gate asks, then run this again or output <bts>DONE</bts>.\n",
+		"A build recipe has no /bts-assess round: do what the gate asks, then run this again or output the DONE marker (bts-recipe-build step 13).\n",
 		gate, reason)
 	return 10
 }

@@ -52,7 +52,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone, MarkerFixDone},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 3",
 		Enforcement: "internal/hook/stop.go:handleSpecDone + internal/hook/stop.go:handleFixDone (via state.DirtyVerifiedDocs)",
-		Summary:     "Block <bts>DONE</bts> and <bts>FIX DONE</bts> while a verified document has changed since the revision its last verify round recorded",
+		Summary:     "Block DONE and FIX DONE while a verified document has changed since the revision its last verify round recorded",
 	},
 	{
 		ID:          "log_every_action",
@@ -72,14 +72,14 @@ var HardGates = []HardGate{
 		Types:       []string{"blueprint"},
 		Rule:        "bts-recipe-protocol.md §Mandatory Rules rule 8",
 		Enforcement: "internal/cli/sync_check.go (changelog append) + internal/hook/stop.go:handleSpecDone (pass-after-last-modification ordering gate, blueprint)",
-		Summary:     "Block <bts>DONE</bts> unless a passing sync-check changelog entry postdates the last draft/improve/comment-apply action",
+		Summary:     "Block DONE unless a passing sync-check changelog entry postdates the last draft/improve/comment-apply action",
 	},
 	{
 		ID:          "deferred_minors_declared",
 		Markers:     []string{MarkerDone},
 		Rule:        "bts-recipe-blueprint SKILL.md §Quality Rules 3b",
 		Enforcement: "internal/hook/stop.go:handleSpecDone (via engine.CheckKnownUncertainties)",
-		Summary:     "Block <bts>DONE</bts> when the last verify entry has minor_deferred>0 but the spec carries no ## Known Uncertainties (### U-NNN) entries",
+		Summary:     "Block DONE when the last verify entry has minor_deferred>0 but the spec carries no ## Known Uncertainties (### U-NNN) entries",
 	},
 	{
 		ID:          "status_at_finalization",
@@ -263,7 +263,7 @@ var HardGates = []HardGate{
 		ID:          "recipe_state_normalized",
 		Rule:        "bts-recipe-protocol.md §Completion (Phase 21)",
 		Enforcement: "internal/hook/stop.go:handleSpecDone + internal/cli/recipe.go:recipeReconcileCmd",
-		Summary:     "On <bts>DONE</bts> recipe.json level→3.0 and iteration←max(curr, last_verify); `bts recipe reconcile` recovers missed DONE",
+		Summary:     "On DONE recipe.json level→3.0 and iteration←max(curr, last_verify); `bts recipe reconcile` recovers missed DONE",
 	},
 	{
 		ID:          "verification_log_consistency",
@@ -282,7 +282,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/hook/stop.go:handleSpecDone",
-		Summary:     "Block <bts>DONE</bts> while the spec document's last verify round still reports critical, major or resolvable-minor findings",
+		Summary:     "Block DONE while the spec document's last verify round still reports critical, major or resolvable-minor findings",
 	},
 	{
 		ID:          "convergence_budget",
@@ -296,7 +296,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/engine/completion_evidence.go:EvaluateCompletionEvidence + internal/hook/stop.go:handleSpecDone",
-		Summary:     "Block <bts>DONE</bts> when the spec's last verify entry is a scoped delta pass rather than a full-document pass",
+		Summary:     "Block DONE when the spec's last verify entry is a scoped delta pass rather than a full-document pass",
 	},
 	{
 		ID:          "measurement_class_comparability",
@@ -316,7 +316,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Completion Evidence",
 		Enforcement: "internal/engine/completion_evidence.go:EvaluateCompletionEvidence + internal/hook/stop.go:handleSpecDone",
-		Summary:     "verify.confirm_passes consecutive qualifying clean rounds on the SAME recorded doc_hash are required before <bts>DONE</bts>; a single clean round is a sample, not a measurement",
+		Summary:     "verify.confirm_passes consecutive qualifying clean rounds on the SAME recorded doc_hash are required before DONE; a single clean round is a sample, not a measurement",
 	},
 	{
 		ID:          "revision_recorded_before_final",
@@ -336,7 +336,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerDone},
 		Rule:        "bts-verification-protocol.md §Finding Identity",
 		Enforcement: "internal/state/findings.go:SyncFindings + internal/hook/stop.go:handleSpecDone",
-		Summary:     "A finding that stops being reported goes to `unreported`, blocks <bts>DONE</bts> while it stays there, and closes only after a second silent round on an anchor that has stopped producing findings — so a restated finding cannot fold into `fixed` and read as progress",
+		Summary:     "A finding that stops being reported goes to `unreported`, blocks DONE while it stays there, and closes only after a second silent round on an anchor that has stopped producing findings — so a restated finding cannot fold into `fixed` and read as progress",
 	},
 	{
 		ID:          "per_document_verify_state",
@@ -658,7 +658,10 @@ func GatePassed(gate string, r *state.RecipeState) bool {
 	return len(markers) > 0
 }
 
-// MarkerLabel is the marker as a session prints it, for messages.
+// MarkerLabel is the marker's name for messages: DONE, IMPLEMENT DONE or
+// FIX DONE, without the tags a session prints.  The stop hook matches a
+// tagged marker anywhere in the last message, so output that carried one
+// completed a stage when a session pasted it back (issue #204).
 func MarkerLabel(marker string) string {
-	return "<bts>" + strings.TrimSuffix(marker, " build") + "</bts>"
+	return strings.TrimSuffix(marker, " build")
 }
