@@ -102,10 +102,13 @@ func confirmAnswer(root, recipeID, which, by, answer string) (string, error) {
 		if answer == "" {
 			return "", errors.New("--answer is required: the user's confirmation, in their words")
 		}
-		return checkMark(answer, by, which, 0)
+		return checkMark(answer, by, which, userPathLatest(root, recipeID))
 	case "feature", "manager":
 	default:
 		return "", fmt.Errorf("--by takes user, feature or manager, got %q", by)
+	}
+	if userPathLatest(root, recipeID) < 0 {
+		return "", standaloneConfirmError(recipeID, by, which)
 	}
 	f, c, item, err := featureConfirmation(root, recipeID, by)
 	if err != nil {
@@ -145,6 +148,47 @@ func confirmByRequired(r *state.RecipeState, which string) error {
 	return fmt.Errorf("%s: say whose confirmation this is.  --by manager when the coordinator confirmed the %s, marked \"%s confirmed within confirmation <n>:\"; --by user when --answer is the user's own words, marked \"%s confirmed by the user:\" when the coordinator relays them.  With neither, ask the coordinator.  Nothing was recorded", who, which, strings.ToUpper(which[:1])+which[1:], strings.ToUpper(which[:1])+which[1:])
 }
 
+// userPathLatest is checkMark's latest on the user's path: -1 on a recipe
+// bound to no feature, where a coordinator's mark has nothing to be
+// recorded with, else 0.
+func userPathLatest(root, recipeID string) int {
+	if r, err := state.LoadRecipeState(root, recipeID); err == nil && r != nil && r.Feature == "" {
+		return -1
+	}
+	return 0
+}
+
+// standaloneByError refuses --by manager or --by feature on a recipe bound
+// to no feature.  The coordinator's authority comes from the user's
+// confirmation of a feature, so on a standalone recipe, a dispatched fix
+// included, confirmations and decisions stay with the user; it names how
+// to record the user's words, relayed or not, and how to hold the
+// question when no user is there (bts #280).
+func standaloneByError(recipeID, by string) error {
+	return fmt.Errorf("--by %s: a coordinator answers only within a feature it manages, and %s is bound to no feature, so this stays with the user: record the user's own words without --by.  Nothing was recorded", by, recipeID)
+}
+
+// standaloneConfirmError is standaloneByError for `recipe confirm`: it
+// names the command, the relay mark and the hold that fit the document.
+func standaloneConfirmError(recipeID, by, which string) error {
+	relay := ""
+	if which == "scope" || which == "spec" {
+		relay = fmt.Sprintf("; when the coordinator relays them, the answer starts \"%s confirmed by the user:\"", strings.ToUpper(which[:1])+which[1:])
+	}
+	return fmt.Errorf("--by %s: a coordinator confirms only within a feature it manages, and %s is bound to no feature, so its %s confirmation stays with the user.  "+
+		"Record the user's own words: `bts recipe confirm %s %s --answer \"<their words>\"`, or `--via review --hash <fingerprint>` from the review page%s.  "+
+		"With no user to ask, hold it: `bts recipe decision hold %s --key %s-confirm --question \"Confirm %s?\"`.  Nothing was recorded",
+		by, recipeID, which, recipeID, which, relay, recipeID, which, which)
+}
+
+// standaloneResolveError is standaloneByError for `decision resolve`: the
+// decision is already held, so it stays open until the user answers.
+func standaloneResolveError(recipeID, key string) error {
+	return fmt.Errorf("--by manager: a coordinator answers only within a feature it manages, and %s is bound to no feature, so %s stays with the user and stays open until they answer.  "+
+		"Record their own words: `bts recipe decision resolve %s %s --answer \"<their words>\"`; when the coordinator relays them, the answer starts \"The user's answer:\".  Nothing was recorded",
+		recipeID, key, recipeID, key)
+}
+
 // featureConfirmation is the feature confirmation a feature item's recipe
 // works within: the recipe must be bound to a feature, the feature
 // confirmed, and the item in that confirmation's plan.  by names the --by
@@ -156,7 +200,7 @@ func featureConfirmation(root, recipeID, by string) (*feature.Feature, feature.C
 		return nil, none, "", err
 	}
 	if r.Feature == "" {
-		return nil, none, "", fmt.Errorf("--by %s is for a feature item's recipe; %s is bound to no feature", by, recipeID)
+		return nil, none, "", standaloneByError(recipeID, by)
 	}
 	dir, err := feature.Find(r.Feature)
 	if err != nil {
