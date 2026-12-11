@@ -42,6 +42,23 @@ type PRRecord struct {
 	// PushedFrom is the worktree bts pushed HeadSHA from: a forced push
 	// from it needs no reflog to show it held that head (bts #214).
 	PushedFrom string `json:"pushed_from,omitempty"`
+	// FollowUpOf is the item's earlier pull request, which merged, when
+	// this one follows it up; its Merged is that merge (bts #305).
+	FollowUpOf *PRRecord    `json:"follow_up_of,omitempty"`
+	Merged     *MergeRecord `json:"merged,omitempty"`
+}
+
+// priorMerge is the item's merge when this pull request follows up merged
+// ones: the oldest merge in the chain, which is when the item's work first
+// reached the base branch.  nil when it follows up none.
+func (p *PRRecord) priorMerge() *MergeRecord {
+	var m *MergeRecord
+	for q := p; q != nil; q = q.FollowUpOf {
+		if q != p && q.Merged != nil {
+			m = q.Merged
+		}
+	}
+	return m
 }
 
 // MissingIssue reads the open pull request's body and returns the item's
@@ -618,6 +635,9 @@ type PROptions struct {
 	// item did not commit are uncommitted (a lockfile a tool rewrote): they
 	// are never pushed, and are recorded in pr.json (bts #159).
 	LeaveUncommitted bool
+	// FollowUp opens a new pull request, from a new branch, for an item
+	// whose own pull request merged: the user's decision (bts #305).
+	FollowUp bool
 }
 
 // maxListed caps the files a refusal names.
@@ -835,6 +855,18 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		}
 	}
 
+	// A follow-up: the item's newest pull request, from whichever attempt,
+	// merged, and the user decided on another (bts #305).  Nothing is
+	// recorded until the new one has a URL, so a failed try leaves the
+	// merged one the item's, and the retry needs the flag again.
+	if o.FollowUp {
+		prior, err := followUpPrior(pc, item)
+		if err != nil {
+			return nil, false, err
+		}
+		return openFollowUp(pc, o, prior, cur, head, fork, left, issueKey)
+	}
+
 	if existing != nil {
 		if err := ownPROpen(root, existing); err != nil {
 			return nil, false, err
@@ -940,6 +972,161 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		created = true
 	}
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
+		return nil, false, err
+	}
+	return rec, created, nil
+}
+
+// followUpPrior is the pull request a follow-up follows: the item's newest,
+// from whichever attempt, which must have merged into the feature's base
+// branch.  It returns a copy with that merge recorded.  A later attempt's
+// pull request is the item's, so a follow-up from an earlier attempt's
+// worktree would open one the item never sees.
+func followUpPrior(pc *prContext, item string) (*PRRecord, error) {
+	it := pc.f.Item(item)
+	if it == nil {
+		return nil, fmt.Errorf("item %s is not in feature %s", item, pc.f.ID)
+	}
+	atts := Attempts(pc.dir, it)
+	p, a := itemPR(pc.dir, it)
+	if p == nil {
+		return nil, fmt.Errorf("--follow-up opens a pull request after the item's own merged, and item %s has none: run bts feature pr without it", item)
+	}
+	if a != nil && attemptIndex(atts, a.Dir) > attemptIndex(atts, pc.ad) {
+		return nil, fmt.Errorf("the item's pull request %s is a later attempt's (%s): open the follow-up from that attempt's worktree", p.URL, filepath.Base(a.Dir))
+	}
+	s, err := prState(p.URL)
+	if err != nil {
+		return nil, fmt.Errorf("the item's pull request %s could not be read (%v): nothing was pushed; run this again", p.URL, err)
+	}
+	if s.State != "MERGED" {
+		return nil, fmt.Errorf("--follow-up opens a pull request after the item's own merged, and %s is %s: push to it with bts feature pr, without --follow-up", p.URL, strings.ToLower(s.State))
+	}
+	if s.BaseRefName != pc.f.BaseBranch {
+		return nil, fmt.Errorf("the item's pull request %s merged into %s, not %s: a follow-up targets %s, which does not hold that work yet", p.URL, s.BaseRefName, pc.f.BaseBranch, pc.f.BaseBranch)
+	}
+	prior := *p
+	prior.Merged = &MergeRecord{SHA: s.MergeCommit.OID, At: s.MergedAt, Into: s.BaseRefName}
+	return &prior, nil
+}
+
+// followUpBranch is name-follow-up, or name-follow-up-<n> for the first n
+// that no pull request in prior's chain used and no local or origin branch
+// holds.
+func followUpBranch(root, name string, prior *PRRecord) string {
+	used := map[string]bool{}
+	for q := prior; q != nil; q = q.FollowUpOf {
+		used[q.Branch] = true
+	}
+	taken := func(b string) bool {
+		return used[b] ||
+			gitCmd(root, "show-ref", "--verify", "--quiet", "refs/heads/"+b).Run() == nil ||
+			gitCmd(root, "show-ref", "--verify", "--quiet", "refs/remotes/origin/"+b).Run() == nil
+	}
+	want := name + "-follow-up"
+	for n := 2; taken(want); n++ {
+		want = fmt.Sprintf("%s-follow-up-%d", name, n)
+	}
+	return want
+}
+
+// attemptIndex is the place of the attempt directory ad among atts, or -1.
+func attemptIndex(atts []*Attempt, ad string) int {
+	for i, a := range atts {
+		if samePath(a.Dir, ad) {
+			return i
+		}
+	}
+	return -1
+}
+
+// openFollowUp opens a draft against the feature's base branch for an item
+// whose own pull request, prior, merged (bts #305).  The worktree is on a
+// new branch that holds none of prior's commits from before the merge; the
+// item's commits on it begin where it left the base branch, which is
+// recorded as a restack so later pushes and restacks read it.
+func openFollowUp(pc *prContext, o PROptions, prior *PRRecord, cur, head, oldFork string, left []string, issueKey string) (*PRRecord, bool, error) {
+	root, base := pc.root, pc.f.BaseBranch
+	if _, err := gitRun(root, "fetch", "origin", "refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
+		return nil, false, fmt.Errorf("cannot tell where the follow-up's commits begin: %w", err)
+	}
+	baseRef := "refs/remotes/origin/" + base
+	// prior's commits from before its merge (a squash or rebase merge left
+	// them out of the base branch) must not be in the follow-up.
+	if gitCmd(root, "cat-file", "-e", prior.HeadSHA+"^{commit}").Run() == nil {
+		old, err := gitRun(root, "rev-list", "--no-merges", prior.HeadSHA, "^"+baseRef)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, c := range strings.Fields(old) {
+			if gitCmd(root, "merge-base", "--is-ancestor", c, "HEAD").Run() == nil {
+				return nil, false, fmt.Errorf("this branch still holds the commits of %s from before its merge (%s), which the follow-up would show again: keep only the new commits on origin/%s (git rebase --onto origin/%s %s), then run bts feature pr --follow-up again.  Nothing was pushed", prior.URL, short(c), base, base, short(prior.HeadSHA))
+			}
+		}
+	}
+	fork, err := gitRun(root, "merge-base", "HEAD", baseRef)
+	if err != nil || fork == "" {
+		return nil, false, fmt.Errorf("this branch shares no history with origin/%s", base)
+	}
+	if fork == head {
+		return nil, false, fmt.Errorf("no commits for the follow-up: HEAD is on origin/%s (%s)", base, short(fork))
+	}
+	prefix := ""
+	if cfg, err := LoadMulticaConfig(); err == nil {
+		prefix = cfg.BranchPrefix
+	}
+	var open *openPR
+	if strings.HasPrefix(cur, "agent/") || (prefix != "" && !strings.HasPrefix(cur, prefix)) {
+		if open = openPROn(root, cur); open == nil {
+			// Not the merged pull request's name, which BranchName gives,
+			// nor an earlier follow-up's.
+			want := followUpBranch(root, BranchName(prefix, pc.f.Ticket, issueKey, pc.plan.Title), prior)
+			if _, err := gitRun(root, "branch", "-m", want); err != nil {
+				return nil, false, err
+			}
+			cur = want
+		}
+	}
+	if cur == prior.Branch {
+		return nil, false, fmt.Errorf("the worktree is on %s, the branch of %s, which merged: a follow-up goes on a new branch (git switch -c <name> origin/%s, then the new commits).  Nothing was pushed", cur, prior.URL, base)
+	}
+	// A plain push of a new branch: nothing is recorded until the pull
+	// request has a URL, so the merged one stays the item's until then.
+	if _, err := pushItem(root, cur, "", fork, base, false, true); err != nil {
+		return nil, false, err
+	}
+	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left, PushedFrom: root, FollowUpOf: prior}
+	if open == nil {
+		open = openPROn(root, cur)
+	}
+	created := false
+	if open != nil {
+		rec.URL, rec.Number = open.URL, open.Number
+		if open.Base != "" {
+			rec.Base = open.Base
+		}
+	} else {
+		lead := fmt.Sprintf("Follow-up to %s, which merged into %s.  The records below are the item's recipe's; they did not run on this follow-up's commits.\n\n", prior.URL, base)
+		title := prTitle(pc.f.Ticket, pc.plan.Title) + " (follow-up)"
+		out, err := ghRun(root, withOptions(lead+prBody(pc, issueKey), o), "pr", "create", "--draft", "--base", base, "--head", cur, "--title", title, "--body-file", "-")
+		if err != nil {
+			return nil, false, err
+		}
+		rec.URL = lastLine(string(out))
+		if out, err := ghRun(root, "", "pr", "view", rec.URL, "--json", "number"); err == nil {
+			var v struct {
+				Number int `json:"number"`
+			}
+			if json.Unmarshal(out, &v) == nil {
+				rec.Number = v.Number
+			}
+		}
+		created = true
+	}
+	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
+		return nil, false, err
+	}
+	if err := recordRebase(pc.ad, base, oldFork, fork, head); err != nil {
 		return nil, false, err
 	}
 	return rec, created, nil
@@ -1271,7 +1458,13 @@ func parentFork(pc *prContext, b *ItemBranch) string {
 	}
 	mb := ""
 	if under := pc.f.Item(b.BaseItem); under != nil {
-		if upr, _ := itemPR(pc.dir, under); upr != nil && upr.HeadSHA != "" {
+		upr, _ := itemPR(pc.dir, under)
+		// A follow-up's head is not what this item was built on: the
+		// pull request on the branch it was stacked on is (bts #305).
+		for q := upr; q != nil && q.FollowUpOf != nil && q.Branch != b.Base; q = q.FollowUpOf {
+			upr = q.FollowUpOf
+		}
+		if upr != nil && upr.HeadSHA != "" {
 			mb, _ = gitRun(pc.root, "merge-base", upr.HeadSHA, "HEAD")
 		}
 	}
@@ -1357,6 +1550,13 @@ func (pc *prContext) parentMerged(b *ItemBranch) (merged bool, why string, err e
 	upr, _ := itemPR(pc.dir, it)
 	if upr == nil || upr.URL == "" {
 		return false, fmt.Sprintf("%s has not merged (no merge is recorded, and it has no pull request)", id), nil
+	}
+	// A follow-up's record holds the item's merge (bts #305).
+	if m := upr.priorMerge(); m != nil {
+		if m.Into == base {
+			return true, "", nil
+		}
+		return false, fmt.Sprintf("%s's pull request merged into %s, not %s", id, m.Into, base), nil
 	}
 	s, err := prState(upr.URL)
 	if err != nil {
@@ -1485,7 +1685,7 @@ func ownPROpen(root string, pr *PRRecord) error {
 	}
 	switch s.State {
 	case "MERGED":
-		return fmt.Errorf("the item's pull request %s has merged into %s, so nothing was pushed.  A further change needs its own pull request, which the user decides", pr.URL, base)
+		return fmt.Errorf("the item's pull request %s has merged into %s, so nothing was pushed.  A further change needs its own pull request, which the user decides: with their go, bts feature pr --follow-up opens it from a new branch off origin/%s", pr.URL, base, base)
 	case "CLOSED":
 		reopen := "The user can reopen it on GitHub, then run this again"
 		why := ""

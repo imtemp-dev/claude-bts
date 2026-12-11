@@ -232,7 +232,8 @@ never pushed, and pr.json records them.`,
 		closes, _ := cmd.Flags().GetIntSlice("closes")
 		appendText, _ := cmd.Flags().GetString("body-append")
 		leave, _ := cmd.Flags().GetBool("leave-uncommitted")
-		pr, created, err := feature.OpenDraftPRWith(root, fid, item, feature.PROptions{Closes: closes, BodyAppend: appendText, LeaveUncommitted: leave})
+		followUp, _ := cmd.Flags().GetBool("follow-up")
+		pr, created, err := feature.OpenDraftPRWith(root, fid, item, feature.PROptions{Closes: closes, BodyAppend: appendText, LeaveUncommitted: leave, FollowUp: followUp})
 		if err != nil {
 			cmd.SilenceUsage = true
 			return err
@@ -299,6 +300,7 @@ func init() {
 	featurePRCmd.Flags().IntSlice("closes", nil, "GitHub issue the pull request closes, e.g. the item's tracking issue (repeatable); writes \"Closes #<n>\" at the top of the body")
 	featurePRCmd.Flags().String("body-append", "", "Text added at the end of the pull request body bts writes")
 	featurePRCmd.Flags().Bool("leave-uncommitted", false, "Go ahead with uncommitted files the item's commits did not touch (a lockfile a tool rewrote) left out of the pull request")
+	featurePRCmd.Flags().Bool("follow-up", false, "Open a new draft pull request for an item whose own merged into the feature's base branch, from a new branch off origin/<base> holding only the new commits (the user decides on a further pull request)")
 	featurePublishCmd.Flags().String("manager", "", "Manager agent id (default: the store's, from bts multica setup)")
 	featurePublishCmd.Flags().String("worker", "", "Worker agent id (default: the store's)")
 	featureCmd.AddCommand(featurePublishCmd, featureDispatchCmd)

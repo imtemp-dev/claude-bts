@@ -266,6 +266,15 @@ func readAfterMerges(dir string) afterRead {
 			if pr == nil {
 				continue
 			}
+			// A follow-up's record holds the item's merge (bts #305).
+			if m := pr.priorMerge(); m != nil {
+				if m.Into == f.BaseBranch || m.Into == "" {
+					r.merged[ref] = m
+				} else {
+					r.notes[ref] = fmt.Sprintf("%s's pull request merged into %s, not %s, so it does not count", ref, m.Into, f.BaseBranch)
+				}
+				continue
+			}
 			st, err := prState(pr.URL)
 			switch {
 			case err != nil:

@@ -488,6 +488,14 @@ func recordMerges(dir string, f *Feature, prs map[string]prRead, key func(id str
 			continue
 		}
 		pr, _ := itemPR(dir, it)
+		// A follow-up's record holds the merge of the pull request it
+		// follows: that is the item's merge (bts #305).
+		if m := pr.priorMerge(); m != nil {
+			b.Merged = m
+			changed = true
+			actions = append(actions, Action{Item: id, Issue: key(id), What: "merged " + short(m.SHA) + " (its pull request " + pr.URL + " is a follow-up)"})
+			continue
+		}
 		rd, ok := prs[id]
 		if pr == nil || !ok || rd.URL != pr.URL {
 			continue // opened since the read: the next dispatch reads it
