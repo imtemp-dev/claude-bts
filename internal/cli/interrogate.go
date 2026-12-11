@@ -817,6 +817,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	var stopped []stoppedRun
 	var timedOut []string
 	reruns := map[string]*state.CommandRun{}
+	stoppedDrops := map[string]string{} // timed out at verify, stopped now: dropped
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	for _, f := range run.Findings {
 		if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
@@ -860,6 +861,15 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		// finding keeps its status and its last recheck (bts #34).  A
 		// missing dependency in a copy is told apart by the control run.
 		if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect); why != "" && !suspect {
+			if neverRan(f) {
+				// Its verify rerun timed out, so this is its first run to
+				// an end: verify's rule applies, and a run that stops
+				// before its assertion drops it (bts #229).
+				reason := stoppedReason("on a recheck given longer, after timing out at verify", why, out)
+				fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, reason)
+				stoppedDrops[f.ID] = reason
+				continue
+			}
 			fmt.Fprintf(sink, "[bts]   %s stopped before its assertion: %s\n", f.ID, why)
 			stopped = append(stopped, stoppedRun{id: f.ID, why: why, tail: lastLines(out, 3)})
 			continue
@@ -884,6 +894,15 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	var changed []string
 	err = state.UpdateInterrogateRun(root, recipeID, func(cur *state.InterrogateRun) error {
 		for _, f := range cur.Findings {
+			if reason, ok := stoppedDrops[f.ID]; ok {
+				if !neverRan(f) {
+					changed = append(changed, f.ID)
+					continue
+				}
+				f.Status, f.DropReason = state.InterrogateDropped, reason
+				dropped++
+				continue
+			}
 			cr, ok := reruns[f.ID]
 			if !ok {
 				continue
@@ -896,14 +915,16 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 				changed = append(changed, f.ID)
 				continue
 			}
-			prev := f.Recheck
+			first := neverRan(f)
 			f.Recheck = cr
 			switch {
-			case cr.Passed() && prev == nil && f.Status == state.InterrogateReproduced && f.Verify != nil && f.Verify.TimedOut && !f.FixedBeforeVerify:
-				// Its verify rerun timed out and no recheck has failed it,
-				// so it never failed: given longer it passes, and there was
-				// nothing to fix (bts #229).
-				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy at verify, and passed once given longer"
+			case cr.Passed() && first && cr.CodeHash != "" && cr.CodeHash == f.Verify.CodeHash:
+				// Its verify rerun timed out and it has had no run to an
+				// end since: given longer on the same code it passes, so it
+				// never failed and there was nothing to fix (bts #229).  On
+				// changed code the pass may be a fix of the hang itself, so
+				// it is fixed and a later recheck still guards it.
+				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy at verify, and passed on the same code once given longer"
 				dropped++
 			case cr.Passed():
 				f.Status = state.InterrogateFixed
@@ -925,7 +946,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	hash, _ := engine.CodeHash(root, recipeID)
 	summary := fmt.Sprintf("recheck: %d fixed, %d open", fixed, open)
 	if dropped > 0 {
-		summary += fmt.Sprintf(", %d dropped (timed out at verify, passed once given longer)", dropped)
+		summary += fmt.Sprintf(", %d dropped (timed out at verify, then passed on the same code or stopped before its assertion)", dropped)
 	}
 	if notRun != nil {
 		summary += fmt.Sprintf("; %s could not run in a fresh copy", suspectIDs(suspects))
@@ -1142,4 +1163,11 @@ func printInterrogateFindings(run *state.InterrogateRun) {
 		}
 		fmt.Println(line)
 	}
+}
+
+// neverRan reports whether a finding's only run is a verify rerun the
+// timeout stopped: it is open with no verdict, and no recheck has run it
+// to an end (bts #229).
+func neverRan(f *state.InterrogateFinding) bool {
+	return f.Status == state.InterrogateReproduced && f.Pin == nil && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut
 }

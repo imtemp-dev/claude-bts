@@ -72,7 +72,7 @@ func (a *Adversary) InRound(n int) bool {
 
 // Finding statuses.
 const (
-	InterrogateReproduced = "reproduced" // failed again on a fresh copy: open until fixed or waived
+	InterrogateReproduced = "reproduced" // failed again on a fresh copy, or timed out there (bts #229): open until fixed or waived
 	InterrogateDropped    = "dropped"    // did not fail again, or had no command
 	InterrogateFixed      = "fixed"      // its command passes on the current code
 	InterrogateWaived     = "waived"     // left unfixed with a reason the user accepted

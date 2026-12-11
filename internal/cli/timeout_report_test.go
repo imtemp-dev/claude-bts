@@ -194,7 +194,7 @@ func TestInterrogateVerify_ATimeoutKeepsTheFindingOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := rc.Findings[0]; f.Status != state.InterrogateDropped || !strings.Contains(f.DropReason, "passed once given longer") {
+	if f := rc.Findings[0]; f.Status != state.InterrogateDropped || !strings.Contains(f.DropReason, "passed on the same code once given longer") {
 		t.Fatalf("a finding that timed out and then passes is dropped: %+v", f)
 	}
 	if r := engine.CheckInterrogateClean(rc, hash, id); r != "" {
@@ -223,5 +223,54 @@ func TestInterrogateRecheck_ATimedOutFindingThatFailedIsFixed(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
 	if rc, err = executeInterrogateRecheck(root, id, 30, io.Discard); err != nil || rc.Findings[0].Status != state.InterrogateFixed {
 		t.Fatalf("its fix makes it fixed: %+v %v", rc.Findings[0], err)
+	}
+}
+
+// The hang was the defect: the code changes to fix it, and the first
+// recheck to an end passes.  That is a fix, not a finding that never
+// failed, so it is fixed and a later recheck still guards it: undoing the
+// fix reopens it.
+func TestInterrogateRecheck_AFixedHangIsFixedNotDropped(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	hang := `grep -q 'return x > 0' src/relay.py || sleep 5`
+	writeReport(t, root, id, run.Adversaries[0], []map[string]any{{"title": "allow(0) hangs", "command": hang}})
+	writeReport(t, root, id, run.Adversaries[1], []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := executeInterrogateRecheck(root, id, 1, io.Discard); err == nil {
+		t.Fatal("a recheck that times out again is not recorded, and says so")
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	rc, err := executeInterrogateRecheck(root, id, 30, io.Discard)
+	if err != nil || rc.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("the hang's fix makes it fixed: %+v %v", rc.Findings[0], err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(buggyCode), 0644)
+	hash, _ := engine.CodeHash(root, id)
+	r, _ := state.LoadInterrogateRun(root, id)
+	if reason := engine.CheckInterrogateClean(r, hash, id); reason == "" {
+		t.Fatal("with the fix undone the gate must not be met")
+	}
+}
+
+// Given longer, a finding that timed out at verify stops before its
+// assertion: verify's rule applies, and it is dropped rather than kept open
+// for good.
+func TestInterrogateRecheck_ATimedOutFindingThatStopsIsDropped(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	writeReport(t, root, id, run.Adversaries[0], []map[string]any{
+		{"title": "it hangs", "command": "sleep 2; echo boom; exit 1", "expect": "test_zero_is_refused"},
+	})
+	writeReport(t, root, id, run.Adversaries[1], []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := executeInterrogateRecheck(root, id, 30, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := rc.Findings[0]; f.Status != state.InterrogateDropped || !strings.Contains(f.DropReason, "after timing out at verify") {
+		t.Fatalf("it is dropped as verify would have: %+v", f)
 	}
 }

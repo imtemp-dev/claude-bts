@@ -78,8 +78,11 @@ code under test).  A run stopped before its assertion when it failed
 without printing the finding's `expect` text.  A rerun the timeout stopped
 has no verdict, and a hang may be the defect itself, so that finding stays
 open (`reproduced`, named as timed out): recheck it with
-`bts interrogate verify {id} --recheck --timeout <larger>`.  If it passes
-then, it never failed and is dropped; if it fails, fix it as below.
+`bts interrogate verify {id} --recheck --timeout <larger>` before changing
+any code.  If it passes then on the same code, it never failed and is
+dropped, as is one that stops before its assertion; if it fails, fix it as
+below.  If the hang is the defect, fix it: the recheck that passes after
+the fix marks it `fixed`.
 Read the dropped reasons; do not argue them back in.
 
 A command that passes because a fix landed before verify is rerun on the
