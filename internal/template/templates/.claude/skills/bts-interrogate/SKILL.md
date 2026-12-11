@@ -73,9 +73,13 @@ bts interrogate verify {id}
 
 bts reruns each finding's command in a fresh copy of the current code with
 its repro files and marks it `reproduced` (failed again) or `dropped` (no
-command, passed, timed out, stopped before its assertion, or a repro that
-replaced code under test).  A run stopped before its assertion when it
-failed without printing the finding's `expect` text.
+command, passed, stopped before its assertion, or a repro that replaced
+code under test).  A run stopped before its assertion when it failed
+without printing the finding's `expect` text.  A rerun the timeout stopped
+has no verdict, and a hang may be the defect itself, so that finding stays
+open (`reproduced`, named as timed out): recheck it with
+`bts interrogate verify {id} --recheck --timeout <larger>`.  If it passes
+then, it never failed and is dropped; if it fails, fix it as below.
 Read the dropped reasons; do not argue them back in.
 
 A command that passes because a fix landed before verify is rerun on the
