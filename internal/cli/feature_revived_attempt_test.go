@@ -74,6 +74,10 @@ func TestFeature_ARevivedAttemptAfterALaterClaimStaysCancelled(t *testing.T) {
 	if len(atts) != 2 || atts[0].Manifest == nil || atts[0].Manifest.Outcome != "cancelled" {
 		t.Fatalf("a1 stays cancelled in the store, got %+v", atts[0].Manifest)
 	}
+	assertRemedyClears(t, wa, a1, "cancelled")
+	if why := feature.Superseded(wa, a1); !strings.Contains(why, "leave it cancelled") {
+		t.Errorf("for a recipe still cancelled the text says to leave it so, got %q", why)
+	}
 }
 
 // The revived a1, completed, cannot open the item's pull request: it would
@@ -114,11 +118,31 @@ func TestFeature_ADoneAttemptMovedBackAfterAFixForwardStaysDone(t *testing.T) {
 		t.Fatalf("a fix-forward claims a done item: %v", err)
 	}
 	movePhase(t, wa, a1, "implement")
-	if err := feature.Sync(wa, a1); err == nil || !strings.Contains(err.Error(), "finished") {
-		t.Fatalf("the sync must refuse to reopen the done a1, got %v", err)
+	err = feature.Sync(wa, a1)
+	if err == nil || !strings.Contains(err.Error(), "finished") || !strings.Contains(err.Error(), "bts recipe log "+a1+" --phase complete --force") {
+		t.Fatalf("the sync must refuse to reopen the done a1 and say how to put it back, got %v", err)
 	}
 	if is := itemState(t, fid, items[0]); is.State != feature.StateDone || is.DoneAttempt == nil || is.DoneAttempt.N != 1 {
 		t.Fatalf("a1 stays the done attempt, got %s, done %+v", is.State, is.DoneAttempt)
+	}
+	assertRemedyClears(t, wa, a1, "complete")
+}
+
+// assertRemedyClears moves the recipe back to the phase its attempt ended
+// in, as the refusal advises, and checks the sync then succeeds and the
+// snapshot is no longer behind.
+func assertRemedyClears(t *testing.T, root, id, phase string) {
+	t.Helper()
+	movePhase(t, root, id, phase)
+	if err := feature.Sync(root, id); err != nil {
+		t.Fatalf("the advised move back to %s must clear the refusal, got %v", phase, err)
+	}
+	r, _ := state.LoadRecipeState(root, id)
+	if feature.Behind(root, r) {
+		t.Fatalf("after the move back to %s the snapshot is not behind", phase)
+	}
+	if _, err := feature.SyncPending(root); err != nil {
+		t.Fatalf("no sync error is left, got %v", err)
 	}
 }
 

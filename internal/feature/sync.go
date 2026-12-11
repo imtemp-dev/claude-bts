@@ -143,8 +143,11 @@ func frozen(old *Manifest, r *state.RecipeState) bool {
 // leaves the old one out.  "" when the recipe is not bound to a feature,
 // its attempt has not ended, or no later attempt is in the store.  It
 // does not read the recipe's phase, so a caller that moves a recipe out
-// of cancelled or complete can refuse the move with it up front, before
-// the move is saved.
+// of the phase its attempt ended in (cancelled, or complete, or finalize
+// for a spec-only type) can refuse the move with it up front, before the
+// move is saved.  It is not a status check: a done attempt a fix-forward
+// followed answers here in its steady state, and a move back into the
+// ended phase is the remedy, never to be refused.
 func Superseded(root, recipeID string) string {
 	r, err := state.LoadRecipeState(root, recipeID)
 	if err != nil || r == nil || r.Feature == "" || r.FeatureDir == "" {
@@ -178,12 +181,21 @@ func supersededText(ad string, old *Manifest, r *state.RecipeState) string {
 	if newest == 0 {
 		return ""
 	}
-	ended := "was cancelled"
-	if old.Outcome == "done" {
+	// The remedy puts the recipe back in the phase its attempt ended in,
+	// where its snapshot is a record again (frozen).
+	ended, remedy := "was cancelled", fmt.Sprintf("cancel it again (bts recipe log %s --phase cancelled)", r.ID)
+	switch {
+	case old.Outcome == "done":
 		ended = "finished"
+		remedy = fmt.Sprintf("set it back to %s, where it finished (bts recipe log %s --phase %s --force)", old.Phase, r.ID, old.Phase)
+		if r.Phase == old.Phase {
+			remedy = "leave it in " + old.Phase
+		}
+	case r.Phase == "cancelled":
+		remedy = "leave it cancelled"
 	}
-	return fmt.Sprintf("attempt a%d of item %s %s, and the item's attempts went on without it (the newest is a%d), so this recipe's work no longer reaches the feature: cancel it (bts recipe log %s --phase cancelled), and carry its work into the attempt that holds the item, or into a new claim when none does",
-		r.FeatureAttempt, r.FeatureItem, ended, newest, r.ID)
+	return fmt.Sprintf("attempt a%d of item %s %s, and the item's attempts went on without it (the newest is a%d), so this recipe's work no longer reaches the feature: %s, and carry new work into the attempt that holds the item, or into a new claim when none does",
+		r.FeatureAttempt, r.FeatureItem, ended, newest, remedy)
 }
 
 // newestLaterAttempt is the newest attempt of the same item after attempt
