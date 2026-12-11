@@ -2,6 +2,7 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -29,7 +30,8 @@ func init() {
 	recipeDecisionListCmd.Flags().Bool("open", false, "Only decisions still waiting on the user")
 	recipeDecisionListCmd.Flags().Bool("json", false, "Emit JSON")
 
-	recipeDecisionResolveCmd.Flags().String("answer", "", "The user's decision, in their words and in the project's record language; a translation is marked as one, e.g. \"approved (translated from Korean)\"")
+	recipeDecisionResolveCmd.Flags().String("by", "user", "Who answers: user (the default; --answer is their words) or manager (a feature item's recipe: the feature manager's words, from the feature's confirmed intent and contracts; not a confirmation, nor code-edit-go)")
+	recipeDecisionResolveCmd.Flags().String("answer", "", "The decision, in the words of whoever --by names (the user by default) and in the project's record language; a translation is marked as one, e.g. \"approved (translated from Korean)\"")
 	_ = recipeDecisionResolveCmd.MarkFlagRequired("answer")
 
 	recipeDecisionDropCmd.Flags().String("reason", "", "Why the question no longer needs an answer")
@@ -146,15 +148,21 @@ var recipeDecisionListCmd = &cobra.Command{
 }
 
 var recipeDecisionResolveCmd = &cobra.Command{
-	Use:   "resolve <recipe-id> <key>",
-	Short: "Record the user's answer and unblock the recipe",
-	Args:  cobra.ExactArgs(2),
+	Use:          "resolve <recipe-id> <key>",
+	Short:        "Record the user's answer (or, with --by manager, the feature manager's) and unblock the recipe",
+	Args:         cobra.ExactArgs(2),
+	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, err := projectRoot()
 		if err != nil {
 			return err
 		}
 		answer, _ := cmd.Flags().GetString("answer")
+		by, _ := cmd.Flags().GetString("by")
+		answer, err = resolveAnswer(root, args[0], args[1], by, answer)
+		if err != nil {
+			return err
+		}
 		if err := state.ResolveDecision(root, args[0], args[1], answer); err != nil {
 			return err
 		}
@@ -166,6 +174,57 @@ var recipeDecisionResolveCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// confirmedDoc is the document a confirmation key confirms (intent, scope
+// or spec), or "": the key `bts recipe confirm` records, or one after it,
+// as the gates read them (checkIntentConfirmed, checkSpecConfirmed).
+func confirmedDoc(key string) string {
+	for _, which := range []string{"intent", "scope", "spec"} {
+		base := which + "-confirm"
+		if key == base || strings.HasPrefix(key, base+"-") {
+			return which
+		}
+	}
+	return ""
+}
+
+// resolveAnswer is the answer resolve records for by (bts #151): the
+// user's words as given, or the feature manager's, marked as the
+// manager's and tied to the feature confirmation they answer within, as
+// `recipe confirm --by manager` records a confirmation.  A confirmation
+// goes through `recipe confirm`, which also sets the document's Status
+// line, and the go-ahead to write code is the user's.
+func resolveAnswer(root, recipeID, key, by, answer string) (string, error) {
+	switch by {
+	case "", "user":
+		return answer, nil
+	case "manager":
+	default:
+		return "", fmt.Errorf("--by takes user or manager, got %q (a feature's confirmation answers no decision of its own: the manager answers from it with --by manager)", by)
+	}
+	answer = strings.TrimSpace(answer)
+	if answer == "" {
+		return "", errors.New("--by manager needs --answer: the manager's words")
+	}
+	f, c, _, err := featureConfirmation(root, recipeID, by)
+	if err != nil {
+		return "", err
+	}
+	switch which := confirmedDoc(key); which {
+	case "intent":
+		return "", fmt.Errorf("%s is a confirmation: a feature item's intent is confirmed through the feature, `bts recipe confirm %s intent --by feature`, which also sets the Status line", key, recipeID)
+	case "scope", "spec":
+		return "", fmt.Errorf("%s is a confirmation: record the manager's with `bts recipe confirm %s %s --by manager --answer \"...\"`, which also sets the document's Status line", key, recipeID, which)
+	}
+	if key == codeEditGoKey {
+		return "", fmt.Errorf("%s is the user's go-ahead to write code, not the manager's: record the user's words without --by", key)
+	}
+	prefix := fmt.Sprintf("Resolved by the feature manager within feature %s, confirmation %d: ", f.ID, c.N)
+	if strings.HasPrefix(answer, prefix) {
+		return answer, nil
+	}
+	return prefix + answer, nil
 }
 
 var recipeDecisionDropCmd = &cobra.Command{
