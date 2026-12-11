@@ -43,6 +43,26 @@ func TestActiveOverrideAppliesOnlyToItsGateAndDoc(t *testing.T) {
 	}
 }
 
+// Issue #196: a grant of a gate about the code with no fingerprint
+// applies at no revision of the code, while a pinned one applies at its
+// own; an unpinned document grant keeps its old meaning.
+func TestActiveOverride_AnUnpinnedCodeGrantAppliesNowhere(t *testing.T) {
+	for _, doc := range []string{CodeDoc, ""} {
+		recs := []OverrideRecord{{Gate: "interrogate_clean", Doc: doc, Reason: "by hand"}}
+		if st := ActiveOverride(recs, "interrogate_clean", CodeDoc, "sha256:code"); st.Active || !st.Stale {
+			t.Errorf("doc %q: an unpinned code grant must be stale, not active: %+v", doc, st)
+		}
+	}
+	pinned := []OverrideRecord{{Gate: "interrogate_clean", Doc: CodeDoc, DocHash: "sha256:code", Reason: "granted"}}
+	if st := ActiveOverride(pinned, "interrogate_clean", CodeDoc, "sha256:code"); !st.Active {
+		t.Errorf("a grant pinned to the code as it is applies: %+v", st)
+	}
+	doc := []OverrideRecord{{Gate: "replicated_clean_pass", Doc: "draft.md", Reason: "legacy"}}
+	if st := ActiveOverride(doc, "replicated_clean_pass", "draft.md", "sha256:aaa"); !st.Active {
+		t.Errorf("an unpinned document grant is left as it was: %+v", st)
+	}
+}
+
 // The operator weighed a specific text. An edit since then is exactly
 // when that judgement has to be made again.
 func TestOverrideGoesStaleWhenTheRevisionChanges(t *testing.T) {

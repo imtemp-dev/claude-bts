@@ -154,6 +154,14 @@ func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) Ove
 			st = OverrideStatus{} // a revocation clears what came before
 			continue
 		}
+		if r.DocHash == "" && docBase == CodeDoc {
+			// A gate about the code applies a grant pinned to the code's
+			// fingerprint, which is all `override grant` writes.  One with
+			// none, written by hand, would keep applying after the code
+			// changes, so it applies at no revision (issue #196).
+			st = OverrideStatus{Stale: true, Record: r, Index: i}
+			continue
+		}
 		if r.DocHash != "" && r.DocHash != docHash {
 			st = OverrideStatus{Stale: true, Record: r, Index: i, Granted: r.DocHash}
 			continue

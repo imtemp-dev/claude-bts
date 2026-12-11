@@ -1233,6 +1233,10 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 		}
 		note += ": " + firstLine(st.Record.Reason)
 		return &st.Record, note
+	case st.Stale && st.Granted == "" && docBase == state.CodeDoc:
+		fmt.Fprintf(os.Stderr,
+			"[bts] the %s override is not pinned to the code, so it does not apply — "+
+				"if the judgement holds for the code as it is, grant it again: grant pins it to the code\n", gate)
 	case st.Stale:
 		on := "an unrecorded revision"
 		if docHash != "" {
