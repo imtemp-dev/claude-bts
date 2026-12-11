@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"sort"
+	"strings"
 )
 
 // sameSend says whether a page's round document and bts's record of a
@@ -65,7 +66,18 @@ func SyncPage(sub Subject) (map[int]int, error) {
 	for id := range rounds {
 		ids = append(ids, id)
 	}
-	sort.Strings(ids)
+	sort.Slice(ids, func(i, j int) bool {
+		a, b := num(rounds[ids[i]], "round"), num(rounds[ids[j]], "round")
+		if a != b {
+			return a < b
+		}
+		return ids[i] < ids[j]
+	})
+	// sendKey names a send whatever number it is under, so a move a crash
+	// left half done is finished, not made twice.
+	sendKey := func(d map[string]interface{}) string {
+		return str(d, "submitted") + "|" + strings.Join(strs(d, "ids"), ",")
+	}
 	for _, id := range ids {
 		d := rounds[id]
 		n := num(d, "round")
@@ -73,18 +85,26 @@ func SyncPage(sub Subject) (map[int]int, error) {
 		if n <= 0 || rec == nil || str(d, "status") != "submitted" || sameSend(str(d, "submitted"), rec.Submitted) {
 			continue
 		}
-		top++
-		m := top
-		newID := fmt.Sprintf("r-%d", m)
-		doc := map[string]interface{}{}
-		for k, v := range d {
-			doc[k] = v
+		m := 0
+		for oid, o := range rounds {
+			if oid != id && num(o, "round") != n && sendKey(o) == sendKey(d) {
+				m = num(o, "round")
+			}
 		}
-		doc["round"] = m
-		// The new document first, then its notes, then the old document
-		// goes: no note is ever without its round on the way.
-		if err := writeDoc(sub, "rounds", newID, doc); err != nil {
-			return nil, err
+		if m == 0 {
+			top++
+			m = top
+			doc := map[string]interface{}{}
+			for k, v := range d {
+				doc[k] = v
+			}
+			doc["round"] = m
+			// The new document first, then its notes, then the old one
+			// is replaced: no note is ever without its round on the way.
+			if err := writeDoc(sub, "rounds", fmt.Sprintf("r-%d", m), doc); err != nil {
+				return nil, err
+			}
+			rounds[fmt.Sprintf("r-%d", m)] = doc
 		}
 		for _, nid := range strs(d, "ids") {
 			note := notes[nid]
@@ -96,13 +116,19 @@ func SyncPage(sub Subject) (map[int]int, error) {
 				return nil, err
 			}
 		}
-		if id != newID {
+		// The recorded round takes its number back on the page.
+		if id == fmt.Sprintf("r-%d", n) {
+			seed := seedDoc(rec)
+			if err := writeDoc(sub, "rounds", id, seed); err != nil {
+				return nil, err
+			}
+			rounds[id] = seed
+		} else {
 			if err := removeDoc(sub, "rounds", id); err != nil {
 				return nil, err
 			}
 			delete(rounds, id)
 		}
-		rounds[newID] = doc
 		moved[n] = m
 	}
 

@@ -151,7 +151,7 @@ func TestImport_RefusesAnotherSendUnderARecordedNumber(t *testing.T) {
 			"claude-r1b": {"round": 1, "ids": []string{"n-c"}, "count": 1, "status": "submitted", "kind": "review", "submitted": sentLocally},
 		}, map[string]map[string]interface{}{"n-c": {"label": "Other", "text": "x", "kind": "comment", "status": "submitted", "round": 1}})
 		for _, only := range []int{0, 1} {
-			if _, err := Import(sub, dir, only); err == nil || !strings.Contains(err.Error(), "another send") {
+			if _, err := Import(sub, dir, only); err == nil || !strings.Contains(err.Error(), "would overwrite that record") {
 				t.Errorf("done=%v only=%d: a different send under round 1 must be refused: %v", done, only, err)
 			}
 		}
@@ -168,6 +168,11 @@ func TestMovedReview_OpenRecordWithoutItsNotes(t *testing.T) {
 	if d, _ := ReadDoc(sub, "rounds", "r-1"); d == nil || d["status"] != "picked" {
 		t.Fatalf("an open record is seeded as picked: %v", d)
 	}
+	// The session answers the note: on a local page the reply lands on a
+	// note document the page did not have, which holds only the reply.
+	if _, err := ReplyNote(sub, "n-a", Answered, "Done: it names the reader."); err != nil {
+		t.Fatal(err)
+	}
 	sendLocally(t, sub, 2, "n-b")
 	got, err := Import(sub, "", 0)
 	if err != nil {
@@ -176,8 +181,105 @@ func TestMovedReview_OpenRecordWithoutItsNotes(t *testing.T) {
 	if len(got) == 0 || got[len(got)-1].Round != 2 {
 		t.Fatalf("round 2 imports: %+v", got)
 	}
-	if r1, _ := LoadRound(sub, 1); r1 == nil || len(r1.Items) != 1 || r1.Items[0].Note != "n-a" {
+	r1, _ := LoadRound(sub, 1)
+	if r1 == nil || len(r1.Items) != 1 {
 		t.Fatalf("the open record keeps its items: %+v", r1)
+	}
+	if it := r1.Items[0]; it.Note != "n-a" || it.Text != "Say who reads it" || it.Anchor != "Purpose" || it.Kind != "comment" {
+		t.Fatalf("the item keeps what the user wrote, not the reply-only document: %+v", it)
+	}
+}
+
+// A refused import writes no record, whichever round the export lists
+// first.
+func TestImport_RefusalWritesNothing(t *testing.T) {
+	sub := claudeReview(t, true, false, false)
+	dir := t.TempDir()
+	export(t, dir, map[string]map[string]interface{}{
+		"a-r3": {"round": 3, "ids": []string{"n-e"}, "count": 1, "status": "submitted", "kind": "review", "submitted": "2026-12-10T12:00:00.000Z"},
+		"z-r1": {"round": 1, "ids": []string{"n-c"}, "count": 1, "status": "submitted", "kind": "review", "submitted": sentLocally},
+	}, map[string]map[string]interface{}{
+		"n-c": {"label": "Other", "text": "x", "kind": "comment", "status": "submitted", "round": 1},
+		"n-e": {"label": "Third", "text": "y", "kind": "comment", "status": "submitted", "round": 3},
+	})
+	if _, err := Import(sub, dir, 0); err == nil {
+		t.Fatal("the collision on round 1 must be refused")
+	}
+	if r3, _ := LoadRound(sub, 3); r3 != nil {
+		t.Fatalf("no round is recorded before the refusal: %+v", r3)
+	}
+}
+
+// The refusal names a way on that fits where the round came from.
+func TestImport_RefusalSaysWhatToDo(t *testing.T) {
+	t.Run("claude.ai page", func(t *testing.T) {
+		sub := claudeReview(t, true, false, false)
+		dir := t.TempDir()
+		export(t, dir, map[string]map[string]interface{}{
+			"x": {"round": 1, "ids": []string{"n-c"}, "count": 1, "status": "submitted", "kind": "review", "submitted": sentLocally},
+		}, map[string]map[string]interface{}{"n-c": {"label": "Other", "text": "x", "kind": "comment", "status": "submitted", "round": 1}})
+		if _, err := Import(sub, dir, 0); err == nil || !strings.Contains(err.Error(), "bts review open") {
+			t.Errorf("a claude.ai page that numbers afresh moves to a local page: %v", err)
+		}
+	})
+	t.Run("export into a local page", func(t *testing.T) {
+		sub := claudeReview(t, true, false, true)
+		dir := t.TempDir()
+		export(t, dir, map[string]map[string]interface{}{
+			"x": {"round": 1, "ids": []string{"n-c"}, "count": 1, "status": "submitted", "kind": "review", "submitted": sentLocally},
+		}, map[string]map[string]interface{}{"n-c": {"label": "Other", "text": "x", "kind": "comment", "status": "submitted", "round": 1}})
+		if _, err := Import(sub, dir, 0); err == nil || !strings.Contains(err.Error(), "notes") || strings.Contains(err.Error(), "with no --dir") {
+			t.Errorf("an export from another page is brought in as notes: %v", err)
+		}
+	})
+	t.Run("page document not sent from the page", func(t *testing.T) {
+		sub := claudeReview(t, true, false, true)
+		if err := PutDoc(sub, "rounds", "r-1", map[string]interface{}{"round": 1, "ids": []string{"n-c"}, "status": "picked", "kind": "review", "submitted": sentLocally}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Import(sub, "", 0); err == nil || !strings.Contains(err.Error(), "r-1.json") {
+			t.Errorf("a document the user did not send is named for removal: %v", err)
+		}
+	})
+}
+
+// A round moves above every number the page knows, its notes' too, and a
+// second sync changes nothing.
+func TestSyncPage_MovesAboveNoteRoundsAndIsIdempotent(t *testing.T) {
+	sub := claudeReview(t, true, false, false)
+	if _, err := Attach(sub, "http://127.0.0.1:1/r/p-000000/"+rid+"/", "intent"); err != nil {
+		t.Fatal(err)
+	}
+	// A note exported from a claude.ai round 5 that bts never recorded.
+	if err := PutDoc(sub, "notes", "n-x", map[string]interface{}{"label": "Old", "text": "z", "kind": "comment", "status": "submitted", "round": 5}); err != nil {
+		t.Fatal(err)
+	}
+	sendLocally(t, sub, 1, "n-b")
+	moved, err := SyncPage(sub)
+	if err != nil || moved[1] != 6 {
+		t.Fatalf("round 1 moves above the note's round 5: %v %v", moved, err)
+	}
+	stamp := DataStamp(sub)
+	again, err := SyncPage(sub)
+	if err != nil || len(again) != 0 || DataStamp(sub) != stamp {
+		t.Fatalf("a second sync changes nothing: %v %v", again, err)
+	}
+}
+
+// A record with no submitted time cannot tell sends apart, and counts as
+// the round on the page.
+func TestPendingRounds_UnknownRecordedTimeCountsAsTheSameSend(t *testing.T) {
+	sub := claudeReview(t, true, false, true)
+	r1, _ := LoadRound(sub, 1)
+	r1.Submitted = ""
+	if err := SaveRound(sub, r1); err != nil {
+		t.Fatal(err)
+	}
+	if err := PutDoc(sub, "rounds", "r-1", map[string]interface{}{"round": 1, "ids": []string{"n-a"}, "status": "submitted", "submitted": sentOnClaude}); err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := PendingRounds(sub); len(p) != 0 {
+		t.Fatalf("a round recorded without a time is taken: %+v", p)
 	}
 }
 
