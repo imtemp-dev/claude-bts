@@ -192,8 +192,9 @@ func ActiveOverride(records []OverrideRecord, gate, docBase, docHash string) Ove
 // gate, in the direction that flatters the override.
 //
 // The file as it is is not what every gate judges, though: a DONE gate
-// judges the text its verify round read, and falsifier_assigned reads
-// final.md once it exists (issues #182, #179).  So whether a gate a
+// judges the text its verify round read, and falsifier_assigned and
+// deferred_minors_declared read final.md once it exists (issues #182,
+// #179, #195).  So whether a gate a
 // recipe still has to pass applies a grant is engine.OverrideJudge.Verdict's
 // question, which the reports ask; this filter is left to doctor's report
 // of grants no gate of the recipe reads at all.

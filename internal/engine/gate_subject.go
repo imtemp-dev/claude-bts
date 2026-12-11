@@ -180,7 +180,8 @@ func CodeSubject(root, recipeID string) GateSubject {
 }
 
 // SpecFileSubject is the subject of a gate about what the spec declares
-// (falsifier_assigned): the spec file as it is now.
+// (falsifier_assigned, deferred_minors_declared: GateReadsSpecFile): the
+// spec file as it is now.
 func SpecFileSubject(root, recipeID string) GateSubject {
 	path := SpecFile(root, recipeID)
 	s := GateSubject{Doc: filepath.Base(path)}

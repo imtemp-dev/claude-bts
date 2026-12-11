@@ -90,9 +90,10 @@ func OverridePin(root, recipeID, gate string) (GateSubject, error) {
 // granted now must be pinned to, or a *PinRefusal when no override granted
 // now could get the marker past the gate: the gate has nothing to judge
 // yet, its round recorded no revision a pin can match, the document
-// changed since the round read it, or rule 3 blocks DONE on that document
+// changed since the round read it, rule 3 blocks DONE on that document
 // whatever is granted (a gate about the verify round blocks before rule 3
-// is checked).
+// is checked), or the gate does not fire on the round there is
+// (deferredMinorsUnfired).
 //
 // `bts recipe override grant` refuses on the same answer, and the stop
 // hook's block, given the subject the gate was judged with, says why in
@@ -149,6 +150,9 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 				Remedy: "Write the spec, then grant on it.",
 			}
 		}
+		if gate == "deferred_minors_declared" {
+			return s, deferredMinorsUnfired(root, recipeID)
+		}
 		return s, nil
 	}
 	if s.Rev == "" {
@@ -175,4 +179,34 @@ func OverridePinFor(root, recipeID, gate string, s GateSubject) (GateSubject, er
 		}
 	}
 	return s, nil
+}
+
+// deferredMinorsUnfired refuses an override of deferred_minors_declared
+// while the gate cannot fire.  Its subject is the spec file, which is
+// readable whether or not a round ran, but DONE checks it only on a spec
+// round that deferred a minor (stop hook step 2c).  Without a round, or on
+// one that deferred none, a grant is a record no gate reads, which status,
+// doctor and stats would report in force (#176; issue #195's review).  It
+// returns nil when the gate can fire.
+func deferredMinorsUnfired(root, recipeID string) error {
+	round, err := SpecRound(root, recipeID)
+	switch {
+	case round == nil && err != nil:
+		return &PinRefusal{
+			Reason: "the verify log cannot be read (" + err.Error() + "), so the gate has nothing to judge",
+			Remedy: "Repair the verify log, then grant.",
+		}
+	case round == nil:
+		return &PinRefusal{
+			Reason: "no verify round is recorded, so the gate has nothing to judge yet",
+			Remedy: "Run /bts-verify first.",
+		}
+	case round.MinorDeferred == 0:
+		return &PinRefusal{
+			Reason: fmt.Sprintf("round %d deferred no minor finding, so DONE does not check the gate "+
+				"and an override of it would be a record no gate reads", round.Iteration),
+			Remedy: "Nothing needs granting; the gate fires only on a round that defers a minor.",
+		}
+	}
+	return nil
 }
