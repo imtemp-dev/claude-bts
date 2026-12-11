@@ -50,9 +50,9 @@ func (h *stopHandler) handleBuildSpecDone(root string, recipe *state.RecipeState
 	// None of a build recipe's DONE gates takes an override, so the
 	// record says none applied.
 	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerBuildDone))
-	fmt.Fprintf(os.Stderr, "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", introduced, carried, recipe.ID)
+	fmt.Fprintf(errW(), "[bts] Build spec ready ✓ skeleton builds, %d falsifier(s) red, %d carried green. Next: /bts-implement %s\n", introduced, carried, recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", offer)
+		fmt.Fprintf(errW(), "[bts] %s\n", offer)
 	}
 	return &HookOutput{}, nil
 }
@@ -87,7 +87,7 @@ func buildSpecGate(root string, recipe *state.RecipeState) (gate, reason string,
 	}
 	hash, herr := engine.CodeHash(root, recipe.ID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 
 	if reason := engine.CheckSkeletonBuilds(ev, hash, recipe.ID); reason != "" {
@@ -331,7 +331,7 @@ func buildFalsifiersGreen(root, recipeID string) *HookOutput {
 	}
 	hash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 	if reason := engine.CheckFalsifiersGreen(ev, ids, hash, recipeID); reason != "" {
 		return blockOutput(reason)
@@ -356,7 +356,7 @@ func buildFalsifiersAbleToFail(root, recipeID string) *HookOutput {
 	}
 	hash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 	if reason := engine.CheckFalsifiersAbleToFail(ev, introduced, hash, recipeID); reason != "" {
 		return blockOutput(reason)
@@ -381,7 +381,7 @@ func generatedCurrent(root, recipeID string) *HookOutput {
 	// like) is no input to a generator (bts #96).
 	hash, herr := engine.GeneratorCodeHash(root, recipeID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 	codeFiles, _ := engine.GeneratorCodeFiles(root, recipeID)
 	_, filesHash, ferr := engine.GeneratedFiles(root, engine.GenerateRowPaths(rows))
@@ -408,14 +408,14 @@ func interrogateClean(root, recipeID string) *HookOutput {
 	}
 	hash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 	if reason := engine.CheckInterrogateClean(run, hash, recipeID); reason != "" {
 		return blockOutput(reason)
 	}
 	v, ok, derr := engine.InterrogateRescope(root, recipeID, run)
 	if derr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: interrogate drift: %v (rescope not checked)\n", derr)
+		fmt.Fprintf(errW(), "[bts] warning: interrogate drift: %v (rescope not checked)\n", derr)
 		return nil
 	}
 	if ok {
@@ -423,7 +423,7 @@ func interrogateClean(root, recipeID string) *HookOutput {
 			return blockOutput(v.Block)
 		}
 		if v.Notice != "" {
-			fmt.Fprintf(os.Stderr, "[bts] %s\n", v.Notice)
+			fmt.Fprintf(errW(), "[bts] %s\n", v.Notice)
 		}
 	}
 	return nil
@@ -441,7 +441,7 @@ func appProven(root, recipeID string) *HookOutput {
 	}
 	hash, herr := engine.CodeHash(root, recipeID)
 	if herr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
+		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
 	if reason := engine.CheckAppProven(rec, hash, recipeID); reason != "" {
 		return blockOutput(reason)

@@ -72,7 +72,7 @@ func (h *stopHandler) Handle(input *HookInput) (*HookOutput, error) {
 	// session heard it twice; blocking every later turn on a state it has
 	// not changed only adds noise (trial problem #118).
 	if state.StoodDown(root, input.SessionID, out.Reason) {
-		fmt.Fprintf(os.Stderr, "[bts] Still unresolved (the completion gate stood down on it earlier in this session): %s\n",
+		fmt.Fprintf(errW(), "[bts] Still unresolved (the completion gate stood down on it earlier in this session): %s\n",
 			firstSentence(out.Reason))
 		return &HookOutput{}, nil
 	}
@@ -84,7 +84,7 @@ func (h *stopHandler) Handle(input *HookInput) (*HookOutput, error) {
 	count, exhausted := state.ChargeStopBlock(root, input.SessionID, out.Reason, state.DefaultStopBlockBudget)
 	if exhausted {
 		state.MarkStoodDown(root, input.SessionID, out.Reason)
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] The completion gate blocked %d times on the same issue and is standing down.\n"+
 				"      Unresolved: %s\n"+
 				"      Nothing was marked complete. Resolve it with the user, or run `bts doctor` for the full state.\n",
@@ -117,7 +117,7 @@ func unresolvedRecipeReason(marker string, dirErr error, bad []state.UnreadableR
 // behind.  Never fatal: the store reports, it does not gate.
 func syncFeatureStore(root string) {
 	if _, err := feature.SyncPending(root); err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: feature store sync: %v; the next turn end or session start retries it, or run bts feature harvest\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: feature store sync: %v; the next turn end or session start retries it, or run bts feature harvest\n", err)
 	}
 }
 
@@ -136,12 +136,12 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 			return blockOutput(unresolvedRecipeReason(marker, err, bad)), nil
 		}
 		for _, b := range bad {
-			fmt.Fprintf(os.Stderr, "[bts] warning: %s cannot be read (%v), so recipe %s is not seen as active\n", b.Path, b.Err, b.ID)
+			fmt.Fprintf(errW(), "[bts] warning: %s cannot be read (%v), so recipe %s is not seen as active\n", b.Path, b.Err, b.ID)
 		}
 		// Check for finalized recipe (ready for implementation)
 		finalized, _ := state.GetFinalizedRecipe(root)
 		if finalized != nil {
-			fmt.Fprintf(os.Stderr, "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
+			fmt.Fprintf(errW(), "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
 		}
 		return &HookOutput{}, nil
 	}
@@ -214,7 +214,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 	hint := nextStepHint(root, recipe)
 	allow := func() (*HookOutput, error) {
 		if hint != "" {
-			fmt.Fprintf(os.Stderr, "[bts] %s\n", hint)
+			fmt.Fprintf(errW(), "[bts] %s\n", hint)
 		}
 		return &HookOutput{}, nil
 	}
@@ -227,7 +227,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 	// recipe is waiting on a person, and blocking would make it
 	// impossible to hand the question over. Surface it and allow.
 	if open, derr := state.OpenDecisions(root, recipe.ID); derr == nil && len(open) > 0 {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] %s is blocked on %d decision(s) awaiting you: %s\n",
 			recipe.ID, len(open), decisionSummary(open))
 		return &HookOutput{}, nil
@@ -263,12 +263,12 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 			// The owner raised verify.max_rounds (or turned it off) to run
 			// more rounds; the cap the failed round recorded no longer
 			// holds, and the next round may run (bts #53).
-			fmt.Fprintf(os.Stderr, "[bts] round %d on %s hit verify.max_rounds=%d, and the setting is now %s: the next round may run. Record it as usual.\n",
+			fmt.Fprintf(errW(), "[bts] round %d on %s hit verify.max_rounds=%d, and the setting is now %s: the next round may run. Record it as usual.\n",
 				last.Iteration, lastVerifyLabel(last), last.RoundCap, stop.Lifted)
 		case len(stop.InForce) > 0:
 			// Recorded: fall through to A and B.
 		case running:
-			fmt.Fprintf(os.Stderr, "[bts] the verify loop for %s stopped at round %d; a verify fork started at %s is still running, "+
+			fmt.Fprintf(errW(), "[bts] the verify loop for %s stopped at round %d; a verify fork started at %s is still running, "+
 				"so the turn may end. Record its round when it returns.\n",
 				lastVerifyLabel(last), last.Iteration, since.Local().Format("15:04"))
 		default:
@@ -300,7 +300,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		// auditor fork is still running the turn may end to wait for it,
 		// as B allows below; the block holds once none runs (bts #26).
 		if running, since := state.VerifyInFlight(root); running {
-			fmt.Fprintf(os.Stderr, "[bts] .bts/specs/recipes/%s/verification.md is not recorded yet; a verify fork started at %s "+
+			fmt.Fprintf(errW(), "[bts] .bts/specs/recipes/%s/verification.md is not recorded yet; a verify fork started at %s "+
 				"is still running, so the turn may end. When the batch's last fork returns, record the batch as one round: "+
 				"`bts recipe log %s --from-verification .bts/specs/recipes/%s/verification.md --merge .bts/specs/recipes/%s/audit.md "+
 				"--doc %s --scope <full|delta> --dimension verify --dimension audit`.\n",
@@ -318,7 +318,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 
 	// B. Verified document edited after its verification.
 	if dirty, derr := state.DirtyVerifiedDocs(root, recipe.ID); derr != nil {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] warning: dirty-doc check failed: %v (proceeding without check)\n", derr)
 	} else if len(dirty) > 0 {
 		// A verify fork the agent already started is the re-verify rule 3
@@ -326,7 +326,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		// notification, and keep the rule for when no fork is running
 		// (trial problem #8).  The completion gates still require the round.
 		if running, since := state.VerifyInFlight(root); running {
-			fmt.Fprintf(os.Stderr, "[bts] %s; a verify fork started at %s is still running, so the turn may end. Record its round when it returns.\n",
+			fmt.Fprintf(errW(), "[bts] %s; a verify fork started at %s is still running, so the turn may end. Record its round when it returns.\n",
 				state.DescribeDirty(root, recipe.ID, dirty), since.Local().Format("15:04"))
 			return allow()
 		}
@@ -335,7 +335,7 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		// tells the user, so the record is that exit (trial problem #136).
 		held, open := state.HeldUnverified(root, recipe.ID, dirty)
 		for _, l := range held {
-			fmt.Fprintf(os.Stderr, "[bts] %s is left unverified: %s. Completion still needs its verify round.\n", l.Doc, l.Reason)
+			fmt.Fprintf(errW(), "[bts] %s is left unverified: %s. Completion still needs its verify round.\n", l.Doc, l.Reason)
 		}
 		if len(open) == 0 {
 			return allow()
@@ -473,7 +473,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 		return blockOutput("No verification log found. Run verification before completing."), nil
 	}
 	if rerr != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: read verify-log: %v\n", rerr)
+		fmt.Fprintf(errW(), "[bts] warning: read verify-log: %v\n", rerr)
 	}
 	// A verify loop that stopped itself is finished by its order, not by
 	// fixing and re-verifying: the gate's block is the stop's remedy
@@ -509,7 +509,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// Fail-open on read errors: a tooling failure is not a verification
 	// veto (same policy as the BTS-BLOCK count below).
 	if dirty, derr := state.DirtyVerifiedDocs(root, recipe.ID); derr != nil {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] warning: dirty-doc check failed: %v (proceeding without check)\n", derr)
 	} else if len(dirty) > 0 {
 		return blockOutput(ruleThreeBlock(root, recipe.ID, dirty,
@@ -646,7 +646,7 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	// because gates 1+2 already enforce verification soundness.
 	blocking, err := comment.CountBlockingComments(recipeDir)
 	if err != nil {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] warning: could not count BTS-BLOCK comments in %s: %v (proceeding without check)\n",
 			recipeDir, err)
 	} else if blocking > 0 {
@@ -680,9 +680,9 @@ func (h *stopHandler) handleSpecDone(root string, recipe *state.RecipeState) (*H
 	})
 	_ = state.LogMarkerPassed(root, recipe.ID, prevPhase, "finalize", h.passed(engine.MarkerDone))
 
-	fmt.Fprintf(os.Stderr, "[bts] Spec verified ✓ Next: /bts-implement %s\n", recipe.ID)
+	fmt.Fprintf(errW(), "[bts] Spec verified ✓ Next: /bts-implement %s\n", recipe.ID)
 	if offer := orcaContinueOffer(root, recipe); offer != "" {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", offer)
+		fmt.Fprintf(errW(), "[bts] %s\n", offer)
 	}
 	return &HookOutput{}, nil
 }
@@ -846,7 +846,7 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 		return featureDoneHint(root, recipe, "Implementation complete."), nil
 	}
 	if err := state.MarkRoadmapItemDone(root, recipe.ID); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: update roadmap: %v\n", err)
+		fmt.Fprintf(errW(), "warning: update roadmap: %v\n", err)
 	}
 	return roadmapHint(root, "Implementation complete."), nil
 }
@@ -872,7 +872,7 @@ func testsCoverCurrentCode(root, recipeID string, tr *state.TestResults) *HookOu
 	}
 	current, err := state.RecipeImplHash(root, recipeID)
 	if err != nil {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] warning: code fingerprint check failed: %v (proceeding without check)\n", err)
 		return nil
 	}
@@ -923,7 +923,7 @@ func uncertaintiesResolved(finalPath, implCmd string) *HookOutput {
 func reviewCriticalsProven(reviewPath string) *HookOutput {
 	data, err := os.ReadFile(reviewPath)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: read review.md: %v (proceeding without check)\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: read review.md: %v (proceeding without check)\n", err)
 		return nil
 	}
 	_, perr := engine.ParseReviewFindingsBlock(data)
@@ -948,7 +948,7 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 	// must be unchanged since its last verification. (Applies only when
 	// a verified revision was recorded; legacy fix recipes pass through.)
 	if dirty, derr := state.DirtyVerifiedDocs(root, recipe.ID); derr != nil {
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] warning: dirty-doc check failed: %v (proceeding without check)\n", derr)
 	} else if len(dirty) > 0 {
 		return blockOutput(ruleThreeBlock(root, recipe.ID, dirty,
@@ -1001,7 +1001,7 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 		return featureDoneHint(root, recipe, "Fix complete."), nil
 	}
 	if err := state.MarkRoadmapItemDone(root, recipe.ID); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: update roadmap: %v\n", err)
+		fmt.Fprintf(errW(), "warning: update roadmap: %v\n", err)
 	}
 	return roadmapHint(root, "Fix complete."), nil
 }
@@ -1015,7 +1015,7 @@ func featureDoneHint(root string, recipe *state.RecipeState, prefix string) *Hoo
 	if feature.Behind(root, recipe) {
 		where = "its records did not reach the feature store yet (the next session start retries, or run bts feature harvest)"
 	}
-	fmt.Fprintf(os.Stderr, "[bts] %s %s is item %s (attempt %d) of feature %s; %s, and the feature's manager decides what is next.\n",
+	fmt.Fprintf(errW(), "[bts] %s %s is item %s (attempt %d) of feature %s; %s, and the feature's manager decides what is next.\n",
 		prefix, recipe.ID, recipe.FeatureItem, recipe.FeatureAttempt, recipe.Feature, where)
 	return &HookOutput{}
 }
@@ -1028,7 +1028,7 @@ func roadmapHint(root string, prefix string) *HookOutput {
 		if nextItem != "" {
 			hint += fmt.Sprintf(" Next: %s — run /bts-recipe-blueprint to start.", nextItem)
 		}
-		fmt.Fprintf(os.Stderr, "[bts] %s %s\n", prefix, hint)
+		fmt.Fprintf(errW(), "[bts] %s %s\n", prefix, hint)
 	}
 	return &HookOutput{}
 }
@@ -1098,7 +1098,7 @@ func readLastVerifyEntry(path string) (*state.VerifyLogEntry, error) {
 func (h *stopHandler) gateBlock(root, recipeID, gate, body string) (*HookOutput, bool) {
 	subject := engine.SubjectOf(root, recipeID, gate)
 	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		fmt.Fprintf(errW(), "[bts] %s\n", note)
 		h.apply(*rec)
 		return nil, false
 	}
@@ -1114,7 +1114,7 @@ func (h *stopHandler) gateBlock(root, recipeID, gate, body string) (*HookOutput,
 func (h *stopHandler) gateBlockAs(root, recipeID, gate, block string) (*HookOutput, bool) {
 	subject := engine.SubjectOf(root, recipeID, gate)
 	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		fmt.Fprintf(errW(), "[bts] %s\n", note)
 		h.apply(*rec)
 		return nil, false
 	}
@@ -1179,7 +1179,7 @@ func (h *stopHandler) implementGate(root, recipeID, gate string, out *HookOutput
 		return out
 	}
 	if rec, note := overrideAllows(root, recipeID, gate, subject); rec != nil {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", note)
+		fmt.Fprintf(errW(), "[bts] %s\n", note)
 		h.apply(*rec)
 		return nil
 	}
@@ -1218,7 +1218,7 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 		// the gate reads final.md (issue #179).
 		for _, i := range state.StandingOverrides(records) {
 			if r := records[i]; r.Gate == gate && r.Doc != "" && docBase != "" && r.Doc != docBase {
-				fmt.Fprintf(os.Stderr,
+				fmt.Fprintf(errW(),
 					"[bts] the %s override was granted on %s, but the gate reads %s, so it does not apply — "+
 						"grant it on %s if the judgement holds for that text\n",
 					gate, r.Doc, docBase, docBase)
@@ -1237,7 +1237,7 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 		// Only a code gate's record with no fingerprint is stale unpinned
 		// (state.ActiveOverride).  It may be a later line that replaced a
 		// pinned grant, so the note names the latest record.
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] the latest %s override record is not pinned to the code, so it does not apply — "+
 				"if the judgement holds for the code as it is, grant it again: grant pins it to the code\n", gate)
 	case st.Stale:
@@ -1245,7 +1245,7 @@ func overrideAllows(root, recipeID, gate string, subject engine.GateSubject) (*s
 		if docHash != "" {
 			on = "revision " + shortRev(docHash)
 		}
-		fmt.Fprintf(os.Stderr,
+		fmt.Fprintf(errW(),
 			"[bts] the %s override was granted on revision %s of %s but the gate judges %s, so it no longer applies — "+
 				"if the judgement still holds, grant it again: grant pins it to the text the gate judges\n",
 			gate, shortRev(st.Granted), docBase, on)

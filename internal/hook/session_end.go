@@ -2,7 +2,6 @@ package hook
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -30,14 +29,14 @@ func (h *sessionEndHandler) Handle(input *HookInput) (*HookOutput, error) {
 		return &HookOutput{}, nil
 	}
 	if err := state.SaveRecipeState(root, recipe); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: save recipe state: %v\n", err)
+		fmt.Fprintf(errW(), "warning: save recipe state: %v\n", err)
 	}
 
 	// Build and save work state for cross-session resume
 	ws, err := state.BuildWorkState(root)
 	if err == nil && ws != nil {
 		if err := state.SaveWorkState(root, ws); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: save work state: %v\n", err)
+			fmt.Fprintf(errW(), "warning: save work state: %v\n", err)
 		}
 	}
 

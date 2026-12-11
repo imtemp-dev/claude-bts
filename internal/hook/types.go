@@ -102,22 +102,41 @@ func (in *HookInput) MarkerText() string {
 // unclosed fence runs to the end.  Indentation is not limited, so a
 // fence inside a list item is still a fence.
 func stripCode(s string) string {
+	return mapLines(s, func(line string, fenced bool) string {
+		if fenced {
+			return ""
+		}
+		return stripInlineCode(line)
+	})
+}
+
+// mapLines is s with each line, its newline kept, replaced by f's answer,
+// which is told whether a fence holds the line: a fence's opening and
+// closing lines and every line between them are fenced, as stripCode
+// reads them.  The matcher (stripCode) and Untag both walk fences here,
+// so Untag changes a line exactly where the matcher reads it (issue
+// #226's review: two copies of the walk drifted apart under a mutant
+// and let a tag through).
+func mapLines(s string, f func(line string, fenced bool) string) string {
 	var out strings.Builder
 	var fenceChar byte
 	fenceLen := 0
 	for _, line := range strings.SplitAfter(s, "\n") {
 		t := strings.TrimSpace(line)
-		if fenceLen > 0 {
+		fenced := true
+		switch {
+		case fenceLen > 0:
 			if c, n := fenceRun(t); c == fenceChar && n >= fenceLen && strings.TrimSpace(t[n:]) == "" {
 				fenceLen = 0
 			}
-			continue
+		default:
+			if c, n := fenceRun(t); n >= 3 && (c == '~' || !strings.Contains(t[n:], "`")) {
+				fenceChar, fenceLen = c, n
+			} else {
+				fenced = false
+			}
 		}
-		if c, n := fenceRun(t); n >= 3 && (c == '~' || !strings.Contains(t[n:], "`")) {
-			fenceChar, fenceLen = c, n
-			continue
-		}
-		out.WriteString(stripInlineCode(line))
+		out.WriteString(f(line, fenced))
 	}
 	return out.String()
 }

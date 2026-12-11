@@ -21,18 +21,34 @@ var hookCmd = &cobra.Command{
 }
 
 func runHook(cmd *cobra.Command, args []string) error {
-	input, err := hook.ReadInputFor(args[0])
+	// Everything the hook process writes to stderr goes through
+	// hook.Untag, whichever package writes it: a blocking hook's stderr
+	// reaches the session, and a tag in it would complete a stage when
+	// pasted back (issue #226).  os.Exit skips defers, so the funnel is
+	// flushed before it.
+	flush := hook.UntagStderr()
+	code := hookExit(args[0])
+	flush()
+	if code != 0 {
+		os.Exit(code)
+	}
+	return nil
+}
+
+// hookExit handles one hook event and returns the process's exit code:
+// 1 for a payload that cannot be read, 2 for a block, else 0.
+func hookExit(event string) int {
+	input, err := hook.ReadInputFor(event)
 	if err != nil {
 		// Not silent: a payload Claude Code changed would otherwise switch
 		// every hook off with no trace (plan N11, AGEN-78).  Exit 1 is a
 		// non-blocking hook error, which Claude Code reports and goes on.
-		fmt.Fprintln(os.Stderr, payloadErrorMessage(args[0], err))
-		os.Exit(1)
-		return nil
+		fmt.Fprintln(os.Stderr, payloadErrorMessage(event, err))
+		return 1
 	}
 
 	// Override event name from CLI arg (hook scripts pass it)
-	input.HookEventName = args[0]
+	input.HookEventName = event
 
 	registry := hook.NewRegistry(
 		hook.NewSessionStartHandler(),
@@ -53,20 +69,18 @@ func runHook(cmd *cobra.Command, args []string) error {
 	output, err := registry.Dispatch(input)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "bts hook error: %v\n", err)
-		os.Exit(0) // Always exit 0 to not break Claude Code
-		return nil
+		return 0 // Always exit 0 to not break Claude Code
 	}
 
 	if err := hook.WriteOutput(output); err != nil {
-		os.Exit(0)
+		return 0
 	}
 
 	// Exit 2 if blocking
 	if output.Decision == "block" {
-		os.Exit(2)
+		return 2
 	}
-
-	return nil
+	return 0
 }
 
 // payloadErrorMessage is the stderr line for a hook payload bts could not

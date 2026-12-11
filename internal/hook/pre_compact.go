@@ -2,7 +2,6 @@ package hook
 
 import (
 	"fmt"
-	"os"
 
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -35,7 +34,7 @@ func (h *preCompactHandler) Handle(input *HookInput) (*HookOutput, error) {
 		marker.RecipeID = recipe.ID
 		marker.Phase = recipe.Phase
 		if err := state.SaveRecipeState(root, recipe); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: save recipe state: %v\n", err)
+			fmt.Fprintf(errW(), "warning: save recipe state: %v\n", err)
 		}
 	}
 
@@ -43,20 +42,20 @@ func (h *preCompactHandler) Handle(input *HookInput) (*HookOutput, error) {
 	ws, _ := state.BuildWorkState(root)
 	if ws != nil {
 		if err := state.SaveWorkState(root, ws); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: save work state: %v\n", err)
+			fmt.Fprintf(errW(), "warning: save work state: %v\n", err)
 		}
 	} else {
 		// No recipe active — save non-recipe session snapshot if possible
 		if ss, _ := state.BuildSessionState(root); ss != nil {
 			if err := state.SaveSessionState(root, ss); err != nil {
-				fmt.Fprintf(os.Stderr, "warning: save session state: %v\n", err)
+				fmt.Fprintf(errW(), "warning: save session state: %v\n", err)
 			}
 		}
 	}
 
 	// Always write the marker so SessionStart can detect compaction deterministically.
 	if err := state.WriteCompactMarker(root, marker); err != nil {
-		fmt.Fprintf(os.Stderr, "warning: write compact marker: %v\n", err)
+		fmt.Fprintf(errW(), "warning: write compact marker: %v\n", err)
 	}
 
 	recipeID, phase := "", ""

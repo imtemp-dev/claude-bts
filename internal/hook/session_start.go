@@ -75,9 +75,9 @@ func (h *sessionStartHandler) handle(input *HookInput, sourceOut *string) (*Hook
 	// because a sync failed or the Stop hook ran out of time, is synced
 	// again here.  Never fatal: the store reports, it does not gate.
 	if synced, err := feature.SyncPending(root); err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: feature store sync: %v\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: feature store sync: %v\n", err)
 	} else if len(synced) > 0 {
-		fmt.Fprintf(os.Stderr, "[bts] synced %v to the feature store\n", synced)
+		fmt.Fprintf(errW(), "[bts] synced %v to the feature store\n", synced)
 	}
 
 	// Auto-update templates if binary version changed; held is the line
@@ -434,13 +434,13 @@ func autoUpdateTemplates(root string) (updated bool, held string) {
 // reportTemplateResult writes an update's warnings and notes to stderr.
 func reportTemplateResult(res *template.UpdateResult, err error) {
 	for _, w := range res.Warnings {
-		fmt.Fprintf(os.Stderr, "[bts] warning: %s\n", w)
+		fmt.Fprintf(errW(), "[bts] warning: %s\n", w)
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: %v\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: %v\n", err)
 	}
 	for _, n := range res.Notes {
-		fmt.Fprintf(os.Stderr, "[bts] %s\n", n)
+		fmt.Fprintf(errW(), "[bts] %s\n", n)
 	}
 }
 

@@ -74,14 +74,14 @@ func bindOwnership(root string, input *HookInput) {
 	prev := recipe.OwnerSession
 	recipe.OwnerSession = input.SessionID
 	if err := state.SaveRecipeState(root, recipe); err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: record recipe owner: %v\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: record recipe owner: %v\n", err)
 		return
 	}
 	if err := state.AppendChangelog(root, id, &state.ChangelogEntry{
 		Action: "claim",
 		Result: fmt.Sprintf("owner session %s -> %s", shortSession(prev), shortSession(input.SessionID)),
 	}); err != nil {
-		fmt.Fprintf(os.Stderr, "[bts] warning: append changelog: %v\n", err)
+		fmt.Fprintf(errW(), "[bts] warning: append changelog: %v\n", err)
 	}
 }
 
