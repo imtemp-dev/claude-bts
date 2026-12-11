@@ -318,7 +318,7 @@ func proveFailedLine(journey string, j *state.Journey, timeoutSec int) string {
 // naming both fingerprints (bts #166).
 func codeMovedText(run *state.CommandRun) string {
 	return fmt.Sprintf("the code changed during the drive (code %s at launch, %s at the end), so it proves neither: "+
-		"drive it again once the code holds still; if the drive itself writes those files, keep what it writes under .verify/ or a gitignored path",
+		"drive it again without editing the recipe's code files while it runs; if the drive itself writes one of them, make it write elsewhere (under .verify/)",
 		shortHash(run.CodeHashAtStart), shortHash(run.CodeHash))
 }
 
@@ -377,6 +377,9 @@ func executeProveRun(root, recipeID, journey, cmdStr string, evidence []string, 
 	result := "passed"
 	if !j.Passed() {
 		result = "failed"
+		if run.CodeHashAtStart != "" {
+			result = "failed (the code changed during the drive)"
+		}
 	}
 	appendEvidenceChangelog(root, recipeID, "prove",
 		fmt.Sprintf("run %s %s: %s, checks %d (%d failed), evidence %d/%d", journey, result, state.ExitText(run.ExitCode, run.TimedOut),
@@ -491,12 +494,12 @@ func printProveStatus(rec *state.ProveRecord) {
 			switch {
 			case j.Run.TimedOut:
 				status += ": the drive " + state.TimedOutText
-			case j.Run.CodeHashAtStart != "":
-				status += ": " + codeMovedText(j.Run)
 			case j.VerdictError != "":
 				status += ": " + j.VerdictError
 			case len(j.ChecksFailed) > 0:
 				status += ": " + strings.Join(j.ChecksFailed, "; ")
+			case j.Run.CodeHashAtStart != "":
+				status += ": " + codeMovedText(j.Run)
 			case j.Verdict != "" && j.Checks == 0 && j.Run.Passed() && len(j.EvidenceMissing) == 0:
 				status += ": no checks recorded"
 			}

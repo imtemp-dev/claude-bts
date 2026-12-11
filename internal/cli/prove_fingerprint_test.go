@@ -40,6 +40,9 @@ func TestProveRun_TheCodeChangedDuringTheDrive(t *testing.T) {
 	if l := proveFailedLine("zero-is-refused", j, 30); !strings.Contains(l, "the code changed during the drive") {
 		t.Errorf("the failure must say why: %s", l)
 	}
+	if !changelogHas(t, root, id, "failed (the code changed during the drive)") {
+		t.Error("the changelog must say why the drive did not count")
+	}
 	rec, _ := state.LoadProveRecord(root, id)
 	if r := engine.CheckAppProven(rec, end, id); r == "" {
 		t.Fatal("the gate must not count it")
