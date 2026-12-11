@@ -508,7 +508,17 @@ func attach(sub Subject, url, point, surface string) (*State, error) {
 	if _, err := Refresh(sub, s); err != nil {
 		return nil, err
 	}
-	return s, Save(sub, s)
+	if err := Save(sub, s); err != nil {
+		return nil, err
+	}
+	// A review moving to a local page brings bts's record of its rounds
+	// with it (bts #222).
+	if surface == SurfaceLocal {
+		if _, err := SyncPage(sub); err != nil {
+			return nil, err
+		}
+	}
+	return s, nil
 }
 
 func contains(list []string, v string) bool {

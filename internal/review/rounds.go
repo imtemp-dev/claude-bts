@@ -97,6 +97,12 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 	fromPage := local && strings.TrimSpace(dir) == ""
 	if fromPage {
 		dir = DataPath(sub)
+		// A round sent under a number bts recorded for another send (the
+		// review moved to this page) moves to a free number first, and a
+		// recorded round with no document here gets one (bts #222).
+		if _, err := SyncPage(sub); err != nil {
+			return nil, err
+		}
 	}
 	if strings.TrimSpace(dir) == "" {
 		return nil, errors.New("--dir is required: the ArtifactData out_dir the page's rounds and notes were exported to")
@@ -136,6 +142,15 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 			continue
 		}
 		prev, _ := LoadRound(sub, n)
+		// Another send under a recorded number would overwrite that
+		// record (bts #222).
+		if prev != nil && !sameSend(str(d.Data, "submitted"), prev.Submitted) {
+			fix := "a page started afresh numbers its rounds from 1 again"
+			if local {
+				fix = fmt.Sprintf("`bts review import %s` with no --dir renumbers a round sent on this page", sub.Arg())
+			}
+			return nil, fmt.Errorf("round %d here is another send (sent %s) than the round %d bts recorded (sent %s), so importing it would overwrite that record: %s", n, str(d.Data, "submitted"), n, prev.Submitted, fix)
+		}
 		if prev != nil && prev.Processed != "" && only == 0 {
 			continue
 		}
@@ -161,6 +176,15 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 			for _, id := range ids {
 				nd, ok := notes[id]
 				if !ok {
+					// A round seeded from bts's record (SyncPage) lacks
+					// the notes of a page it was not sent on: the record
+					// keeps them.
+					if prev != nil {
+						if p := findItem(prev, id); p != nil {
+							r.Items = append(r.Items, *p)
+							continue
+						}
+					}
 					missing = append(missing, id)
 					continue
 				}
@@ -186,7 +210,9 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 		if err := SaveRound(sub, r); err != nil {
 			return nil, err
 		}
-		if local && status == "submitted" {
+		// Only the page's own document is marked; an export's id names no
+		// document here (SyncPage below writes the round whole).
+		if fromPage && status == "submitted" {
 			if err := MergeDoc(sub, "rounds", d.ID, map[string]interface{}{"status": "picked", "picked": now()}); err != nil {
 				return nil, err
 			}
@@ -200,6 +226,13 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 	if len(out) > 0 {
 		if err := Save(sub, s); err != nil {
 			return nil, err
+		}
+		// Rounds taken from an export after the review moved to a local
+		// page get their documents there, so the page numbers after them.
+		if local && !fromPage {
+			if _, err := SyncPage(sub); err != nil {
+				return nil, err
+			}
 		}
 	}
 	return out, nil
