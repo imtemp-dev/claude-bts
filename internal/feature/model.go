@@ -208,7 +208,21 @@ func MutateWait(dir, action string, wait time.Duration, fn func(f *Feature) (str
 	if f.Schema > Schema {
 		return nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, Schema)
 	}
+	// Before fn, so what fn writes (a Multica brief naming the
+	// repository) already has the origin's key and URL.
+	from := adoptCheckoutKey(f)
 	detail, err := fn(f)
+	if from != "" && (err == nil || err == ErrNoChange || errors.As(err, new(*savedError))) {
+		moved := "repo key " + from + " → " + f.Repo.Key
+		if strings.TrimSpace(detail) == "" {
+			detail = moved
+		} else {
+			detail = strings.TrimSpace(detail) + "; " + moved
+		}
+		if err == ErrNoChange {
+			err = nil
+		}
+	}
 	if err == ErrNoChange {
 		return f, nil
 	}
@@ -226,6 +240,44 @@ func MutateWait(dir, action string, wait time.Duration, fn func(f *Feature) (str
 		return nil, err
 	}
 	return f, nil
+}
+
+// adoptCheckoutKey gives a feature made before its repository had an
+// origin (a local/ key) the key the origin gives, when this process runs
+// in a checkout of that repository, and returns the old key; else "".
+// The feature's directory stays where it is: recipes and claims record it
+// by path (bts #137).  It runs inside the feature's own lock, so a change
+// to one feature never takes another's lock.
+func adoptCheckoutKey(f *Feature) string {
+	if !strings.HasPrefix(f.Repo.Key, "local/") {
+		return ""
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return ""
+	}
+	r, err := RepoAt(cwd)
+	if err != nil || r.Key == f.Repo.Key || strings.HasPrefix(r.Key, "local/") || !r.Matches(f.Repo.Key) {
+		return ""
+	}
+	from := f.Repo.Key
+	f.Repo = Repo{URL: r.URL, Key: r.Key}
+	return from
+}
+
+// sameRepo reports whether two features' keys name one repository: they
+// are equal, or a checkout of this process's repository matches both (one
+// made before it had an origin, one after; bts #137).
+func sameRepo(a, b string) bool {
+	if a == b {
+		return true
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return false
+	}
+	r, err := RepoAt(cwd)
+	return err == nil && r.Matches(a) && r.Matches(b)
 }
 
 // save writes feature.json with its rev bumped and logs the change.
@@ -363,7 +415,9 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 	if t := strings.TrimSpace(o.Ticket); t != "" {
 		dirs, _ := All()
 		for _, d := range dirs {
-			if g, err := Load(d); err == nil && g.Ticket == t && g.Repo.Key == o.Repo.Key && g.Closed == nil {
+			// The key a feature was made under, which may be the local
+			// one from before the repository had an origin (bts #137).
+			if g, err := Load(d); err == nil && g.Ticket == t && o.Repo.Matches(g.Repo.Key) && g.Closed == nil {
 				return d, g, true, nil
 			}
 		}
