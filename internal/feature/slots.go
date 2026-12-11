@@ -140,16 +140,28 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 			// than nothing, since dispatch starts no other.
 			if startPending(oi, is) {
 				if is.State == StateClaimable {
+					hold := ""
+					if f.MaxActive > 0 {
+						hold = "; it holds its slot meanwhile"
+					}
 					starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
-						"restart pending: worker %s, started %s, has not claimed it yet; it holds its slot until it claims or %s pass",
-						oi.Dispatch, oi.At, startGrace)})
+						"restart pending: worker %s, started %s ago, has not claimed it yet; dispatch restarts it again only after %d minutes%s",
+						oi.Dispatch, startAge(oi), int(startGrace.Minutes()), hold)})
 				}
 				continue
 			}
 			if is.State == StatePlanned {
+				// Nobody cancelled or released it, so dispatch does not
+				// start another worker on its own; item release cannot
+				// clear it either, as there is no attempt to release.
+				hold := ""
+				if f.MaxActive > 0 {
+					hold = " and holds no slot"
+				}
 				starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
-					"worker %s, started %s, has not claimed it in %s, so it holds no slot and dispatch starts no other: "+
-						"read it (orca orchestration worker-read --dispatch %s) and tell the user", oi.Dispatch, oi.At, startGrace, oi.Dispatch)})
+					"worker %s, started %s ago, has not claimed it in %d minutes%s: read it (orca orchestration worker-read --dispatch %s) "+
+						"and message it (orca orchestration send --to dispatch:%s), or tell the user, who can start the item by hand",
+					oi.Dispatch, startAge(oi), int(startGrace.Minutes()), hold, oi.Dispatch, oi.Dispatch)})
 			}
 			continue
 		default:
@@ -168,18 +180,21 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 	return starts
 }
 
-// MarkQueued adds what the feature's max_active does to its status: the
-// limit, the items in flight, and on each ready item that a dispatch would
-// queue, why it waits.  It does nothing for a feature with no limit, or one
-// published to Multica, whose dispatch does not apply the limit.  It reads
-// the feature as the last dispatch left it: a merge or a hand-started item
-// it has not seen yet can change what the next one starts.
+// MarkQueued adds what Orca dispatch would say to the feature's status: the
+// max_active limit and the items in flight, and on each ready item why it
+// waits, queued or for a worker that has not claimed it.  It does nothing
+// for a feature on Multica, whose dispatch does not apply the limit, nor
+// for one with no limit and no Orca workers.  It reads the feature as the
+// last dispatch left it: a merge or a hand-started item it has not seen yet
+// can change what the next one starts.
 func MarkQueued(dir string, f *Feature, s *Status) error {
-	if f.MaxActive == 0 || OnMultica(f) {
+	if OnMultica(f) || (f.MaxActive == 0 && f.Orca == nil) {
 		return nil
 	}
-	s.MaxActive = f.MaxActive
-	s.InFlight = inFlight(f, s)
+	if f.MaxActive > 0 {
+		s.MaxActive = f.MaxActive
+		s.InFlight = inFlight(f, s)
+	}
 	if f.Closed != nil || s.Confirmation == 0 {
 		return nil
 	}
@@ -198,10 +213,20 @@ func MarkQueued(dir string, f *Feature, s *Status) error {
 	return nil
 }
 
-// OnMultica reports whether the feature is published to Multica, whose
-// dispatch starts every ready item whatever max_active says.
+// OnMultica reports whether the feature runs on Multica, whose dispatch
+// starts every ready item whatever max_active says: items were dispatched
+// there, which is what makes dispatch --via orca refuse it.
 func OnMultica(f *Feature) bool {
-	return f.Multica != nil && f.Multica.Parent != ""
+	return f.Multica != nil && len(f.Multica.Items) > 0
+}
+
+// startAge is how long ago the item's latest worker started, in minutes.
+func startAge(oi *OrcaItem) string {
+	at, err := time.Parse(time.RFC3339, oi.At)
+	if err != nil {
+		return "an unknown time"
+	}
+	return fmt.Sprintf("%d minutes", int(time.Since(at).Minutes()))
 }
 
 // readyIn is the plan's items ready to start, as Next decides: planned or

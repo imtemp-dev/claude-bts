@@ -304,14 +304,27 @@ func TestMaxActive_MulticaShowsNoQueue(t *testing.T) {
 	if err := SetMaxActive(dir, 1); err != nil {
 		t.Fatal(err)
 	}
+	// Published with nothing dispatched there, Orca dispatch still runs it
+	// and applies the limit, so status shows the queue.
 	if _, err := Mutate(dir, "test", func(f *Feature) (string, error) {
-		f.Multica = &MulticaLink{Parent: "p", Items: map[string]*MulticaItem{i1: {Issue: "x"}}}
+		f.Multica = &MulticaLink{Parent: "p"}
 		return "published", nil
 	}); err != nil {
 		t.Fatal(err)
 	}
 	f, _ := Load(dir)
 	s, _ := Derive(dir, f)
+	if err := MarkQueued(dir, f, s); err != nil || s.MaxActive != 1 {
+		t.Fatalf("published but not dispatched on Multica: the limit applies: %d %v", s.MaxActive, err)
+	}
+	if _, err := Mutate(dir, "test", func(f *Feature) (string, error) {
+		f.Multica.Items = map[string]*MulticaItem{i1: {Issue: "x"}}
+		return "dispatched", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	f, _ = Load(dir)
+	s, _ = Derive(dir, f)
 	if err := MarkQueued(dir, f, s); err != nil {
 		t.Fatal(err)
 	}

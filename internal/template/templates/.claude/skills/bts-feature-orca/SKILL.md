@@ -160,6 +160,11 @@ shows.
   <feature> <item> --answer "$(cat "$f")"`, their words written to `$f`);
   run `bts feature dispatch <feature> --via orca --yes` then: it starts the
   item again, and under a max-active limit the release frees a slot.
+- **Dispatch says a worker "has not claimed"** its item: it was started
+  over 30 minutes ago and never ran `bts recipe create`, and dispatch
+  starts no other worker for it.  Read it and send it guidance as above, or
+  tell the user, who can start the item by hand.  **"restart pending"**
+  needs nothing yet: dispatch restarts it once more only after 30 minutes.
 
 ## Merges and the end
 
