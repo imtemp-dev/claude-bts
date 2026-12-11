@@ -48,9 +48,10 @@ type Feature struct {
 	Ticket        string          `json:"ticket,omitempty"`
 	Repo          Repo            `json:"repo"`
 	BaseBranch    string          `json:"base_branch"`
-	Setup         string          `json:"setup,omitempty"`     // makes a fresh checkout runnable; see SetupFor
-	Teardown      string          `json:"teardown,omitempty"`  // undoes what a mutation run changed outside its copy; see TeardownFor
-	MaxStack      int             `json:"max_stack,omitempty"` // unmerged levels a stack may reach; 0 is DefaultMaxStack (see StackLimit)
+	Setup         string          `json:"setup,omitempty"`      // makes a fresh checkout runnable; see SetupFor
+	Teardown      string          `json:"teardown,omitempty"`   // undoes what a mutation run changed outside its copy; see TeardownFor
+	MaxStack      int             `json:"max_stack,omitempty"`  // unmerged levels a stack may reach; 0 is DefaultMaxStack (see StackLimit)
+	MaxActive     int             `json:"max_active,omitempty"` // items Orca dispatch keeps in flight at once; 0 is no limit (bts #147)
 	CreatedAt     string          `json:"created_at"`
 	Items         []Item          `json:"items"`
 	Confirmations []Confirmation  `json:"confirmations,omitempty"`

@@ -393,6 +393,10 @@ func Dispatch(dir string) ([]Action, error) {
 		for _, r := range ready {
 			isReady[r.ID] = true
 		}
+		if f.MaxActive > 0 {
+			actions = append(actions, Action{Note: true,
+				What: fmt.Sprintf("max active (%d) applies to dispatch --via orca only: Multica starts every ready item", f.MaxActive)})
+		}
 
 		children, err := multica.Children(ctx, link.Parent)
 		if err != nil {

@@ -74,7 +74,11 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    Under `orca.launch: auto` it starts them at once.  Run it from inside a
    checkout of the feature's repository: from a bot's chat (a folder
    workspace) Orca needs that repository named to make each worker's
-   worktree, and dispatch names the checkout it runs in.
+   worktree, and dispatch names the checkout it runs in.  Every worker runs
+   on this machine: when the items share a device, a database or the disk,
+   ask the user how many may run at once before the first `--yes`, and set
+   it with `bts feature max-active <feature> <n>`.  Dispatch then queues the
+   rest and says so; a later dispatch starts them as slots free.
 4. End your turn.  Orca wakes you when a worker asks something or finishes.
 
 ## Coming back to a feature
@@ -152,7 +156,8 @@ shows.
   --body-file -` with the body on stdin) or tell the user.  Release an
   item's attempt only on the user's word (`bts feature item release
   <feature> <item> --answer "$(cat "$f")"`, their words written to `$f`);
-  the next dispatch starts it again.
+  run `bts feature dispatch <feature> --via orca --yes` then: it starts the
+  item again, and under a max-active limit the release frees a slot.
 
 ## Merges and the end
 

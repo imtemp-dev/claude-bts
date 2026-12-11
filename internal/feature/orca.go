@@ -49,7 +49,11 @@ type OrcaItem struct {
 	Task      string `json:"task,omitempty"`
 	Workspace string `json:"workspace,omitempty"` // Orca's id of the worker's child worktree
 	Starts    int    `json:"starts,omitempty"`    // workers started for the item, a restart included
-	At        string `json:"at"`
+	// StartAttempts is how many attempts the item had when its latest
+	// worker started: until one more appears, that worker has not claimed
+	// it yet (bts #147).
+	StartAttempts int    `json:"start_attempts,omitempty"`
+	At            string `json:"at"`
 	ItemBranch
 }
 
@@ -208,7 +212,7 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			}
 			return nil
 		}
-		start := func(p PlanItem, base, baseItem, verb string) error {
+		start := func(p PlanItem, attempts int, base, baseItem, verb string) error {
 			what := verb + " on " + base
 			if baseItem != "" {
 				what += " (stacked on " + baseItem + ")"
@@ -242,7 +246,7 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			}
 			prev := link.Items[p.ID]
 			oi := &OrcaItem{Dispatch: w.Dispatch, Task: w.Task, Workspace: w.Workspace, At: now(), Starts: 1,
-				ItemBranch: ItemBranch{Base: base, BaseItem: baseItem}}
+				StartAttempts: attempts, ItemBranch: ItemBranch{Base: base, BaseItem: baseItem}}
 			if prev != nil {
 				oi.Starts = prev.Starts + 1
 				oi.Merged = prev.Merged
@@ -265,32 +269,22 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if is == nil || is.Removed {
 				continue
 			}
-			oi := link.Items[p.ID]
+			if oi := link.Items[p.ID]; (is.State == StateSkipped || is.State == StateDeferred) && oi != nil && oi.Dispatch != "" {
+				actions = append(actions, Action{Item: p.ID, Note: true,
+					What: fmt.Sprintf("%s by the user; its worker %s is left for the user to close", is.State, oi.Dispatch)})
+			}
+		}
+		// The ready items start by stage, then plan order, at most
+		// max_active in flight (bts #147); a restart not claimed yet is not
+		// made again.
+		for _, c := range orcaStarts(dir, f, s, snap.Plan, isReady) {
 			switch {
-			case is.State == StateSkipped || is.State == StateDeferred:
-				if oi != nil && oi.Dispatch != "" {
-					actions = append(actions, Action{Item: p.ID, Note: true,
-						What: fmt.Sprintf("%s by the user; its worker %s is left for the user to close", is.State, oi.Dispatch)})
-				}
-			case isReady[p.ID] && oi == nil:
-				base, baseItem, wait := chooseBase(dir, f, p, s)
-				if wait != "" {
-					actions = append(actions, Action{Item: p.ID, What: "waits: " + wait, Note: true})
-					continue
-				}
-				if err := start(p, base, baseItem, "started"); err != nil {
-					return fail(err)
-				}
-			case isReady[p.ID] && is.State == StateClaimable:
-				// Its last attempt was released or cancelled: a new worker
-				// starts on the base the item was given, or on the base
-				// branch once the item it was stacked on reached it (bts
-				// #141).
-				base, baseItem := oi.Base, oi.BaseItem
-				if baseItem != "" && reachedBase(f, baseItem) {
-					base, baseItem = f.BaseBranch, ""
-				}
-				if err := start(p, base, baseItem, "restarted"); err != nil {
+			case c.wait != "":
+				actions = append(actions, Action{Item: c.p.ID, What: "waits: " + c.wait, Note: true})
+			case c.queued != "":
+				actions = append(actions, Action{Item: c.p.ID, What: c.queued, Note: true})
+			default:
+				if err := start(c.p, s.item(c.p.ID).Attempts, c.base, c.baseItem, c.verb); err != nil {
 					return fail(err)
 				}
 			}

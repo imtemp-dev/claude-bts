@@ -59,7 +59,7 @@ func init() {
 	featureItemCmd.AddCommand(featureItemAddCmd, featureItemEditCmd, featureItemRemoveCmd, featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd)
 	featureCmd.AddCommand(featureCreateCmd, featureListCmd, featureStatusCmd, featurePathCmd, featureItemCmd,
 		featureConfirmCmd, featureNextCmd, featureContextCmd, featureHarvestCmd, featureReconcileCmd,
-		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd)
+		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd, featureMaxActiveCmd)
 	featureSetupCmd.Flags().Bool("clear", false, "Remove the feature's setup")
 	featureSetupCmd.Flags().String("teardown", "", "Command run in each of an item's mutation copies after the run, with the mutation undone, e.g. a reset of a database the worktrees share; \"\" clears it")
 }
@@ -222,6 +222,9 @@ worker, and each worker that reported before its answer reached it.  With
 		if err != nil {
 			return err
 		}
+		if err := feature.MarkQueued(dir, f, s); err != nil {
+			return err
+		}
 		cwd, _ := os.Getwd()
 		if asJSON {
 			if live, _ := cmd.Flags().GetBool("orca"); live {
@@ -236,6 +239,13 @@ worker, and each worker that reported before its answer reached it.  With
 		fmt.Printf("  State: %s   Confirmation: %d   Base: %s   Repo: %s\n", s.State, s.Confirmation, s.BaseBranch, s.Repo.Key)
 		if s.MaxStack != feature.DefaultMaxStack {
 			fmt.Printf("  Stack depth: at most %d unmerged levels (default %d)\n", s.MaxStack, feature.DefaultMaxStack)
+		}
+		if s.MaxActive > 0 {
+			held := "none"
+			if len(s.InFlight) > 0 {
+				held = strings.Join(s.InFlight, ", ")
+			}
+			fmt.Printf("  Max active: %d items in flight at once; in flight now: %s\n", s.MaxActive, held)
 		}
 		if len(s.Pending) > 0 {
 			fmt.Printf("  Pending (not confirmed): %s\n", strings.Join(s.Pending, ", "))
@@ -268,6 +278,9 @@ worker, and each worker that reported before its answer reached it.  With
 			}
 			if it.Note != "" {
 				fmt.Printf("        note: %s\n", it.Note)
+			}
+			if it.Waits != "" {
+				fmt.Printf("        %s\n", it.Waits)
 			}
 		}
 		if root := cwdRoot(); root != "" {
@@ -359,6 +372,48 @@ would otherwise leave built from a mutated migration.  --teardown "" clears it.`
 		}
 		if setTeardown {
 			return feature.SetTeardown(dir, teardown)
+		}
+		return nil
+	},
+}
+
+var featureMaxActiveCmd = &cobra.Command{
+	Use:   "max-active <feature> [n]",
+	Short: "Print or set how many of the feature's items Orca dispatch keeps in flight at once",
+	Long: `On one machine every item's worker shares the same devices, databases, CPU and disk,
+so a feature may cap how many are in flight at once (bts #147).  An item holds a slot while
+its attempt is open, or while a worker dispatch started has not claimed it yet (for 30 minutes
+at most); a done item waiting for its merge holds none.  Past the limit, dispatch --via orca
+queues the ready items, by stage and then plan order, and a later dispatch starts them as
+slots free.  0 removes the limit, the default.  The limit is a setting, not part of the plan:
+changing it needs no confirmation, and the next dispatch uses it.  It bounds the work, not the
+disk: worktrees stay until they are removed.  Dispatch to Multica does not apply it.  With no
+n it prints the limit.`,
+	Args: cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		dir, err := feature.Find(args[0])
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 {
+			f, err := feature.Load(dir)
+			if err != nil {
+				return err
+			}
+			fmt.Println(f.MaxActive)
+			return nil
+		}
+		n, err := strconv.Atoi(strings.TrimSpace(args[1]))
+		if err != nil || n < 0 {
+			return fmt.Errorf("max active must be a whole number, 0 for no limit, not %q", args[1])
+		}
+		if err := feature.SetMaxActive(dir, n); err != nil {
+			return err
+		}
+		if n == 0 {
+			fmt.Fprintf(os.Stderr, "[bts] %s: no limit on the items in flight\n", args[0])
+		} else {
+			fmt.Fprintf(os.Stderr, "[bts] %s: at most %d items in flight; dispatch queues the rest\n", args[0], n)
 		}
 		return nil
 	},
