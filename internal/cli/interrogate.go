@@ -862,10 +862,13 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		// finding keeps its status and its last recheck (bts #34).  A
 		// missing dependency in a copy is told apart by the control run.
 		if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, expect); why != "" && !suspect {
-			if neverRan(f) {
+			if neverRan(f) && cr.CodeHash != "" && cr.CodeHash == f.Verify.CodeHash {
 				// Its verify rerun timed out, so this is its first run to
-				// an end: verify's rule applies, and a run that stops
-				// before its assertion drops it (bts #229).
+				// an end, on the code verify ran: verify's rule applies,
+				// and a run that stops before its assertion drops it (bts
+				// #229).  On changed code the stop may come from a fix
+				// attempt, so it is not recorded and the finding stays
+				// open.
 				reason := stoppedReason("on a recheck given longer, after timing out at verify", why, out)
 				fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, reason)
 				stoppedDrops[f.ID] = reason
@@ -916,17 +919,12 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 				changed = append(changed, f.ID)
 				continue
 			}
-			first := neverRan(f)
+			// A finding that timed out at verify and passes now is fixed,
+			// never dropped, whatever code it ran on: the pass may be the
+			// fix of a hang, or of a defect fixed before verify, and a
+			// fixed finding stays guarded by later rechecks (bts #229).
 			f.Recheck = cr
 			switch {
-			case cr.Passed() && first && cr.CodeHash != "" && cr.CodeHash == f.Verify.CodeHash:
-				// Its verify rerun timed out and it has had no run to an
-				// end since: given longer on the same code it passes, so it
-				// never failed and there was nothing to fix (bts #229).  On
-				// changed code the pass may be a fix of the hang itself, so
-				// it is fixed and a later recheck still guards it.
-				f.Status, f.DropReason = state.InterrogateDropped, "timed out on a fresh copy at verify, and passed on the same code once given longer"
-				dropped++
 			case cr.Passed():
 				f.Status = state.InterrogateFixed
 				fixed++
@@ -947,7 +945,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	hash, _ := engine.CodeHash(root, recipeID)
 	summary := fmt.Sprintf("recheck: %d fixed, %d open", fixed, open)
 	if dropped > 0 {
-		summary += fmt.Sprintf(", %d dropped (timed out at verify, then passed on the same code or stopped before its assertion)", dropped)
+		summary += fmt.Sprintf(", %d dropped (timed out at verify, then stopped before its assertion on the same code)", dropped)
 	}
 	if notRun != nil {
 		summary += fmt.Sprintf("; %s could not run in a fresh copy", suspectIDs(suspects))

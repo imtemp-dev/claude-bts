@@ -162,8 +162,8 @@ func TestControlCopyRun_ATimeoutIsNoDiagnosis(t *testing.T) {
 // bts #229: a verify rerun the timeout stopped was dropped, so a finding
 // whose repro hangs (the hang may be the defect) left interrogate_clean
 // met unchecked.  It stays open now, named as timed out, until a recheck
-// with a longer timeout settles it: a pass drops it, since it never failed,
-// and a failure at its assertion makes it reproduced.
+// with a longer timeout settles it: a pass makes it fixed (and later
+// rechecks guard it), and a failure at its assertion makes it reproduced.
 func TestInterrogateVerify_ATimeoutKeepsTheFindingOpen(t *testing.T) {
 	root, id, run := newInterrogateFixture(t)
 	writeReport(t, root, id, run.Adversaries[0], []map[string]any{{"title": "it hangs", "command": "sleep 2"}})
@@ -188,14 +188,14 @@ func TestInterrogateVerify_ATimeoutKeepsTheFindingOpen(t *testing.T) {
 		t.Fatal("interrogate_clean must stay blocked on a finding that timed out")
 	}
 
-	// Rechecked with a longer timeout, it passes: it never failed, so it
-	// is dropped, not fixed.
+	// Rechecked with a longer timeout, it passes: fixed, never dropped, so
+	// a later recheck still guards it.
 	rc, err := executeInterrogateRecheck(root, id, 30, io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if f := rc.Findings[0]; f.Status != state.InterrogateDropped || !strings.Contains(f.DropReason, "passed on the same code once given longer") {
-		t.Fatalf("a finding that timed out and then passes is dropped: %+v", f)
+	if f := rc.Findings[0]; f.Status != state.InterrogateFixed {
+		t.Fatalf("a finding that timed out and then passes is fixed: %+v", f)
 	}
 	if r := engine.CheckInterrogateClean(rc, hash, id); r != "" {
 		t.Fatalf("the gate is met once the finding is settled: %s", r)
@@ -272,5 +272,29 @@ func TestInterrogateRecheck_ATimedOutFindingThatStopsIsDropped(t *testing.T) {
 	}
 	if f := rc.Findings[0]; f.Status != state.InterrogateDropped || !strings.Contains(f.DropReason, "after timing out at verify") {
 		t.Fatalf("it is dropped as verify would have: %+v", f)
+	}
+}
+
+// A fix attempt turns the hang into a crash before the assertion: on
+// changed code the stop is not verify's no-verdict, so it is not recorded
+// and the finding stays open; the gate stays blocked.
+func TestInterrogateRecheck_AStopOnChangedCodeKeepsItOpen(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	cmd := `grep -q 'return x > 0' src/relay.py && { echo crashed; exit 1; } || sleep 5`
+	writeReport(t, root, id, run.Adversaries[0], []map[string]any{
+		{"title": "allow(0) hangs", "command": cmd, "expect": "test_zero_is_refused"},
+	})
+	writeReport(t, root, id, run.Adversaries[1], []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 1, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	rc, _ := executeInterrogateRecheck(root, id, 30, io.Discard)
+	if f := rc.Findings[0]; f.Status != state.InterrogateReproduced || f.Recheck != nil {
+		t.Fatalf("a stop on changed code is not recorded and keeps it open: %+v", f)
+	}
+	hash, _ := engine.CodeHash(root, id)
+	if r := engine.CheckInterrogateClean(rc, hash, id); r == "" {
+		t.Fatal("the gate must stay blocked")
 	}
 }
