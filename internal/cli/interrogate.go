@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -621,7 +622,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 				} else if why := engine.CouldNotRun(out, cr.ExitCode, cr.TimedOut, f.Expect); why != "" {
 					// It failed before its assertion, so it proves nothing (bts #34).
 					f.Status, f.DropReason = state.InterrogateDropped, stoppedReason("on a fresh copy", why, out)
-					if engine.RanNoTest(out, cr.ExitCode) != "" && len(f.ReproFiles) > 0 {
+					if jsNoTestFiles.Match(out) && len(f.ReproFiles) > 0 {
 						f.DropReason += notCollectedHint(f.ReproFiles)
 					}
 					fmt.Fprintf(sink, "[bts]   %s: %s\n", f.ID, f.DropReason)
@@ -939,10 +940,15 @@ func stoppedReason(where, why string, out []byte) string {
 	return fmt.Sprintf("stopped before its assertion %s (%s); output ends: %s", where, why, lastLines(out, 3))
 }
 
+// jsNoTestFiles is what jest and vitest print when no test file matches
+// the run's config and pattern (checked on jest 27.5 and vitest 4.1): the
+// one no-test case that says the files were never collected, unlike a
+// suite that failed to load or tests all skipped.
+var jsNoTestFiles = regexp.MustCompile(`No tests? (?:files )?found, exiting with code \d+`)
+
 // notCollectedHint is added to the drop reason of a finding whose command
-// ran no test though it brought repro files: the project's runner config
-// (jest roots or testMatch, vitest include, pytest testpaths) left them out
-// (bts #161).
+// found no test file though it brought repro files: the project's runner
+// config (jest roots or testMatch, vitest include) left them out (bts #161).
 func notCollectedHint(files []string) string {
 	return fmt.Sprintf("; the test runner collected none of %s: an adversary puts a test where the project's runner config collects it, "+
 		"or names it on the command with that config overridden", strings.Join(files, ", "))

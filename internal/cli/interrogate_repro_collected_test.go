@@ -37,3 +37,25 @@ func TestInterrogateVerify_ARunnerThatCollectsNoReproSaysSo(t *testing.T) {
 		t.Errorf("the reason names the repro the runner did not collect: %s", f.DropReason)
 	}
 }
+
+// A runner that collected the repro but ran no test in it (a suite that
+// failed to load, every test skipped) is dropped as before, without the
+// hint: the files were collected.
+func TestInterrogateVerify_ACollectedReproGetsNoHint(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "zero.test.js"), []byte("test.skip('zero', () => {})\n"), 0644)
+	jest := `printf 'Tests:       1 skipped, 1 total\n'; exit 1`
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": jest, "expect": "zero", "repro_files": []string{"repro/zero.test.js"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	v, err := executeInterrogateVerify(root, id, 30, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := v.Findings[0]; f.Status != state.InterrogateDropped || strings.Contains(f.DropReason, "collected none") {
+		t.Fatalf("a collected repro that ran no test is dropped without the hint: %+v", f)
+	}
+}
