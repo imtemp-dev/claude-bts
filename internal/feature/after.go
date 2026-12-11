@@ -54,7 +54,7 @@ func splitAfter(f *Feature, deps []string) (local, after []string, err error) {
 			continue
 		}
 		switch {
-		case other.Repo.Key != f.Repo.Key:
+		case !sameRepo(other.Repo.Key, f.Repo.Key):
 			return nil, nil, fmt.Errorf("%s: %s is in %s, not %s", d, other.ID, other.Repo.Key, f.Repo.Key)
 		case other.BaseBranch != f.BaseBranch:
 			return nil, nil, fmt.Errorf("%s: %s merges into %s, not %s, so its merge would not reach this feature's base", d, other.ID, other.BaseBranch, f.BaseBranch)
