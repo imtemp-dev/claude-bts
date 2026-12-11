@@ -93,6 +93,7 @@ func Context(featureID, itemID, worktree string) (string, *Served, error) {
 		fmt.Fprintf(&b, "- After: %s, another feature's, merged into %s before this item started; read its code there (`bts feature status <feature>` names its pull request)\n",
 			strings.Join(item.After, ", "), f.BaseBranch)
 	}
+	itemLinks(&b, f, item, true)
 	if f.Setup != "" {
 		fmt.Fprintf(&b, "- Setup: `%s` makes a fresh checkout runnable; run it in the repository before the recipe's first build or test (bts runs it in every copy it makes)\n", f.Setup)
 	}
@@ -223,6 +224,7 @@ func ItemIntent(featureID, itemID, recipeID string) (string, error) {
 	if len(item.After) > 0 {
 		fmt.Fprintf(&b, "- After: %s, another feature's, merged into %s first\n", strings.Join(item.After, ", "), f.BaseBranch)
 	}
+	itemLinks(&b, f, *item, false)
 	var body []string
 	dropped := false
 	for _, l := range strings.Split(strings.TrimSpace(string(snap.Intent)), "\n") {
@@ -234,6 +236,24 @@ func ItemIntent(featureID, itemID, recipeID string) (string, error) {
 	}
 	fmt.Fprintf(&b, "\n## Feature Intent\n\n%s\n", demote(strings.TrimSpace(strings.Join(body, "\n"))))
 	return b.String(), nil
+}
+
+// itemLinks writes the item's notes, as confirmed, quoted so a heading in
+// them stays inside the item, and with issue its issue, read from the
+// working plan since it needs no confirmation (bts #136).  The item's
+// intent.md leaves the issue out: it is recorded as confirmed, and the
+// issue can change after.
+func itemLinks(b *strings.Builder, f *Feature, item PlanItem, issue bool) {
+	if it := f.Item(item.ID); issue && it != nil && it.Issue > 0 {
+		fmt.Fprintf(b, "- Issue: #%d; bts feature pr writes \"Closes #%d\" when it opens the pull request\n", it.Issue, it.Issue)
+	}
+	if notes := strings.TrimSpace(item.Notes); notes != "" {
+		b.WriteString("- Notes, the item's own plan:\n\n")
+		for _, l := range strings.Split(notes, "\n") {
+			b.WriteString(strings.TrimRight("  > "+l, " ") + "\n")
+		}
+		b.WriteString("\n")
+	}
 }
 
 // demote pushes a document's headings one level down, so it nests under the

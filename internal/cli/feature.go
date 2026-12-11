@@ -53,6 +53,8 @@ func init() {
 		c.Flags().String("type", "", "Recipe type: "+strings.Join(feature.ItemTypes, ", "))
 		c.Flags().Bool("express", false, "Express mode (build only)")
 		c.Flags().StringSlice("depends-on", nil, "Items this one needs done first (comma-separated); <feature>/<item> names another feature's item, which must merge into the base branch first.  On edit the list replaces both kinds")
+		c.Flags().String("notes", "", "The item's own plan, which its worker reads in bts feature context; a confirmation covers it.  On edit \"\" clears it")
+		c.Flags().Int("issue", 0, "The GitHub issue the item's pull request closes: bts feature pr writes \"Closes #<n>\" when it opens the pull request.  It needs no new confirmation; on edit 0 clears it")
 	}
 	for _, c := range []*cobra.Command{featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd} {
 		c.Flags().String("answer", "", "The user's words")
@@ -273,7 +275,17 @@ worker, and each worker that reported before its answer reached it.  With
 			if len(it.DependsOn) > 0 {
 				line += "  ← " + strings.Join(it.DependsOn, ",")
 			}
+			if it.Issue > 0 {
+				line += fmt.Sprintf("  issue #%d", it.Issue)
+			}
 			fmt.Println(line)
+			// The user confirms notes, so status shows them while there is
+			// a plan to confirm (bts #136).
+			if it.Notes != "" && (s.Confirmation == 0 || len(s.Pending) > 0) {
+				for _, l := range strings.Split(it.Notes, "\n") {
+					fmt.Println(strings.TrimRight("        notes: "+l, " "))
+				}
+			}
 			for _, a := range it.After {
 				if a.Met {
 					fmt.Printf("        after %s: merged\n", a.Ref)
@@ -542,7 +554,42 @@ func itemSpec(cmd *cobra.Command) feature.ItemSpec {
 		v, _ := cmd.Flags().GetStringSlice("depends-on")
 		s.DependsOn = &v
 	}
+	if cmd.Flags().Changed("notes") {
+		v, _ := cmd.Flags().GetString("notes")
+		s.Notes = &v
+	}
+	if cmd.Flags().Changed("issue") {
+		v, _ := cmd.Flags().GetInt("issue")
+		s.Issue = &v
+	}
 	return s
+}
+
+// issueOnOpenPRNote says, when the item already has a pull request, that
+// its body is not rewritten for the issue changed from old to issue: a new
+// one is added, and an old one taken out, by hand (bts #136).
+func issueOnOpenPRNote(dir, item string, old, issue int) {
+	f, err := feature.Load(dir)
+	if err != nil {
+		return
+	}
+	s, err := feature.Derive(dir, f)
+	if err != nil {
+		return
+	}
+	for _, it := range s.Items {
+		if it.ID != item || it.PR == nil || it.PR.URL == "" || it.Merged {
+			continue
+		}
+		var todo []string
+		if issue > 0 {
+			todo = append(todo, fmt.Sprintf("add \"Closes #%d\"", issue))
+		}
+		if old > 0 {
+			todo = append(todo, fmt.Sprintf("take out its closing reference to #%d", old))
+		}
+		fmt.Fprintf(os.Stderr, "[bts] %s already has a pull request, %s, whose body bts writes only when it opens one: %s by hand (the next bts feature pr checks the new issue)\n", item, it.PR.URL, strings.Join(todo, " and "))
+	}
 }
 
 func pendingNote(dir string) {
@@ -574,17 +621,27 @@ var featureItemAddCmd = &cobra.Command{
 
 var featureItemEditCmd = &cobra.Command{
 	Use:   "edit <feature> <item>",
-	Short: "Change an item's title, type, mode or dependencies",
+	Short: "Change an item's title, type, mode, dependencies, notes or issue",
 	Args:  cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		dir, err := feature.Find(args[0])
 		if err != nil {
 			return err
 		}
-		if err := feature.EditItem(dir, args[1], itemSpec(cmd)); err != nil {
+		spec := itemSpec(cmd)
+		old := 0
+		if f, err := feature.Load(dir); err == nil {
+			if it := f.Item(args[1]); it != nil {
+				old = it.Issue
+			}
+		}
+		if err := feature.EditItem(dir, args[1], spec); err != nil {
 			return err
 		}
 		pendingNote(dir)
+		if spec.Issue != nil && *spec.Issue != old {
+			issueOnOpenPRNote(dir, args[1], old, *spec.Issue)
+		}
 		return nil
 	},
 }

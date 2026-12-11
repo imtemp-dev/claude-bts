@@ -215,8 +215,9 @@ old one, leased on the head bts last pushed: it must hold a rebased copy of ever
 pushed, and commits on origin that bts did not push stop it.  It never marks a pull request ready, merges, or pushes another branch.
 
 The title is the item's, after the feature's ticket in brackets when it has one.
---closes <n> starts the body with "Closes #<n>" (the item's tracking issue), and
---body-append adds text at its end; both apply when bts opens the pull request.
+--closes <n> starts the body with "Closes #<n>" (the item's tracking issue), after the
+item's own issue (bts feature item edit --issue), and --body-append adds text at its end;
+all apply when bts opens the pull request.
 
 Uncommitted changes refuse, named, except bts's own files (.bts/, .claude/, .verify/ and what
 a template update writes elsewhere).  --leave-uncommitted goes ahead with files the item's
@@ -241,6 +242,13 @@ never pushed, and pr.json records them.`,
 			verb = "Opened draft"
 		} else if len(closes) > 0 || strings.TrimSpace(appendText) != "" {
 			fmt.Fprintf(os.Stderr, "[bts] %s was already open, so its body was left as it is: --closes and --body-append apply when bts opens the pull request\n", pr.URL)
+		}
+		if !created {
+			if n, err := feature.MissingIssue(root, fid, item, pr); err != nil {
+				fmt.Fprintf(os.Stderr, "[bts] could not read %s's body to check it closes the item's issue #%d: %v\n", pr.URL, n, err)
+			} else if n > 0 {
+				fmt.Fprintf(os.Stderr, "[bts] %s's body does not close the item's issue #%d: bts writes \"Closes #%d\" only when it opens the pull request, so add it by hand\n", pr.URL, n, n)
+			}
 		}
 		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.Base)
 		if len(pr.LeftUncommitted) > 0 {

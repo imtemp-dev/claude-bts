@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -38,6 +39,65 @@ type PRRecord struct {
 	// worktree, with --leave-uncommitted (bts #159).
 	LeftUncommitted []string `json:"left_uncommitted,omitempty"`
 	UpdatedAt       string   `json:"updated_at,omitempty"`
+}
+
+// MissingIssue reads the open pull request's body and returns the item's
+// issue when no closing keyword names it there: bts writes the body only
+// when it opens the pull request, so an issue set later, or a teammate's
+// draft the item continued, needs "Closes #n" by hand (bts #136).  It
+// returns 0 when the item has no issue or the body closes it, and the
+// issue with an error when the body could not be read.
+func MissingIssue(root, featureID, item string, pr *PRRecord) (int, error) {
+	dir, err := Find(featureID)
+	if err != nil || pr == nil || pr.URL == "" {
+		return 0, nil
+	}
+	f, err := Load(dir)
+	if err != nil {
+		return 0, nil
+	}
+	it := f.Item(item)
+	if it == nil || it.Issue <= 0 {
+		return 0, nil
+	}
+	out, err := ghRun(root, "", "pr", "view", pr.URL, "--json", "body")
+	if err != nil {
+		return it.Issue, err
+	}
+	var v struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return it.Issue, err
+	}
+	if closesIssue(v.Body, it.Issue, f.Repo.Key) {
+		return 0, nil
+	}
+	return it.Issue, nil
+}
+
+// closingRef matches a GitHub closing keyword before an issue: #n,
+// owner/repo#n, or the issue's URL.
+var closingRef = regexp.MustCompile(`(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?[ \t]+(?:(?:https?://)?(?:www\.)?github\.com/([\w.-]+/[\w.-]+)/issues/|([\w.-]+/[\w.-]+)#|#)(\d+)\b`)
+
+// closesIssue reports whether body closes issue n of the repository whose
+// key is repoKey (github.com/<owner>/<repo>) with a closing keyword; a
+// reference to another repository's issue does not count.
+func closesIssue(body string, n int, repoKey string) bool {
+	own := strings.ToLower(strings.TrimPrefix(repoKey, "github.com/"))
+	for _, m := range closingRef.FindAllStringSubmatch(body, -1) {
+		if m[3] != strconv.Itoa(n) {
+			continue
+		}
+		repo := m[1]
+		if repo == "" {
+			repo = m[2]
+		}
+		if repo == "" || strings.EqualFold(repo, own) {
+			return true
+		}
+	}
+	return false
 }
 
 // RestackRecord is one rebase of the item's branch that bts pushed: onto
@@ -618,6 +678,20 @@ func prTitle(ticket, title string) string {
 	return fmt.Sprintf("[%s] %s", ticket, title)
 }
 
+// withItemIssue is closes with the item's issue first, once (bts #136).
+func withItemIssue(it *Item, closes []int) []int {
+	if it == nil || it.Issue <= 0 {
+		return closes
+	}
+	out := []int{it.Issue}
+	for _, n := range closes {
+		if n != it.Issue {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // withOptions is body with o's closing references before it and o's text
 // after it.
 func withOptions(body string, o PROptions) string {
@@ -654,6 +728,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if pc.r.Phase != terminalPhase(pc.r.Type) {
 		return nil, false, fmt.Errorf("%s is in phase %s: the pull request opens once the recipe completes", pc.r.ID, pc.r.Phase)
 	}
+	o.Closes = withItemIssue(pc.f.Item(item), o.Closes)
 	base := pc.baseFor()
 	cur := branch(root)
 	protectedNames := []string{base, pc.f.BaseBranch, "main", "master"}

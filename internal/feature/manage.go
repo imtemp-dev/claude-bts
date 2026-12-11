@@ -11,6 +11,22 @@ type ItemSpec struct {
 	Type      *string
 	Express   *bool
 	DependsOn *[]string
+	Notes     *string // "" clears
+	Issue     *int    // 0 clears
+}
+
+// applyNotesIssue sets the item's notes and issue from spec.
+func applyNotesIssue(it *Item, spec ItemSpec) error {
+	if spec.Notes != nil {
+		it.Notes = strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(*spec.Notes, "\r\n", "\n"), "\r", "\n"))
+	}
+	if spec.Issue != nil {
+		if *spec.Issue < 0 {
+			return fmt.Errorf("--issue %d is not an issue number", *spec.Issue)
+		}
+		it.Issue = *spec.Issue
+	}
+	return nil
 }
 
 func checkDeps(f *Feature, self string, deps []string) error {
@@ -61,6 +77,9 @@ func AddItem(dir string, spec ItemSpec) (string, error) {
 		}
 		if it.Express && it.Type != "build" {
 			return "", fmt.Errorf("express is a mode of the build recipe")
+		}
+		if err := applyNotesIssue(&it, spec); err != nil {
+			return "", err
 		}
 		max := 0
 		for _, x := range f.Items {
@@ -119,6 +138,9 @@ func EditItem(dir, id string, spec ItemSpec) error {
 			if err := setDeps(f, it, *spec.DependsOn); err != nil {
 				return "", err
 			}
+		}
+		if err := applyNotesIssue(it, spec); err != nil {
+			return "", err
 		}
 		if _, err := stages(f.Plan()); err != nil {
 			return "", err
