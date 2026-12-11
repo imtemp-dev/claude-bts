@@ -65,6 +65,14 @@ expects**, writes its evidence under `.verify/<journey>/`, and cleans up.
 bts prove run {id} --journey <name> --cmd "<drive>" --verdict .verify/<name>/verdict.json --evidence .verify/<name>/<file>
 ```
 
+The drive has `--timeout` seconds (900 by default), waiting for a device
+or a lane included; pass a larger one for a drive that waits.  On the
+timeout its process group gets SIGTERM, and SIGKILL if any of it still
+runs 30 seconds later, so a drive that starts servers or takes locks
+cleans up in a `trap ... TERM` (an EXIT trap alone does not run under
+every shell).  A server started in its own process group or session gets
+no signal: the trap stops it by its pid.
+
 The drive writes its verdict on every run, failing ones included: each
 check it made and whether it passed,
 `{"checks": [{"check": "<what it compared>", "pass": true|false, ...}]}`.

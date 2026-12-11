@@ -118,7 +118,11 @@ placeholders:
     it skips (files, network, external CLIs) rather than trusting its name.
 - **Cleanup:** remove what the run started, never by process name; keep the
   evidence.  What a run starts includes files: sandboxes, temporary
-  directories, and the copies a tool makes under TMPDIR.
+  directories, and the copies a tool makes under TMPDIR.  Do it in a
+  `trap ... TERM` as well as on a normal exit: `bts prove run` stops a drive
+  that times out with SIGTERM to its process group, and kills what still
+  runs 30 seconds later.  Stop by pid what the run started in its own
+  process group or session; the signal does not reach it.
 - **Helpers:** any script the skill ships is executable and its invocation is
   shown.
 

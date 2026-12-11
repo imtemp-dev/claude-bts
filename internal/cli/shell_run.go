@@ -32,6 +32,13 @@ func runShellCommand(root, cmdStr string, timeoutSec int, sink io.Writer) (*shel
 	return runShellCommandIn(context.Background(), root, cmdStr, nil, timeoutSec, sink)
 }
 
+// killGrace is how long a timed-out command's process group has between
+// SIGTERM and SIGKILL, and interruptGrace the same after an interrupt.
+var (
+	killGrace      = 30 * time.Second
+	interruptGrace = 5 * time.Second
+)
+
 // runTimeout is the limit a run gets for a --timeout value: none given, or
 // none above zero, is 600 seconds.
 func runTimeout(sec int) int {
@@ -62,8 +69,41 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 	cmd.Stdout = out
 	cmd.Stderr = out
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// A timed-out or interrupted command's whole process group gets SIGTERM
+	// first, so a wrapper's cleanup trap runs and stops what it started (a
+	// dev server, a device lock), and SIGKILL only if any of it outlives
+	// the grace (bts #154).  Cancel blocks until the group is gone or has
+	// been sent SIGKILL, and Wait waits for Cancel.  A process the command
+	// moved to its own group or session is not signalled: its trap must
+	// stop it.  WaitDelay stays short: it also bounds a command that exited
+	// while something it started holds its output.
+	var escalated bool
+	grace := killGrace
 	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		start := time.Now()
+		if parent.Err() != nil {
+			grace = interruptGrace // the user pressed Ctrl-C (bts #78)
+		}
+		pgid := cmd.Process.Pid
+		if err := syscall.Kill(-pgid, syscall.SIGTERM); err != nil {
+			if errors.Is(err, syscall.ESRCH) {
+				return os.ErrProcessDone
+			}
+			return err
+		}
+		for time.Since(start) < grace {
+			// Any error reads as gone: macOS answers EPERM, not ESRCH,
+			// for a group whose only member is a zombie.
+			if syscall.Kill(-pgid, 0) != nil {
+				return nil
+			}
+			if parent.Err() != nil && grace > interruptGrace {
+				grace = interruptGrace // Ctrl-C during a timeout's grace
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		escalated = syscall.Kill(-pgid, syscall.SIGKILL) == nil
+		return nil
 	}
 	cmd.WaitDelay = 5 * time.Second
 
@@ -78,7 +118,7 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 		case errors.As(runErr, &exitErr):
 			exitCode = exitErr.ExitCode()
 			if exitCode < 0 {
-				exitCode = 137 // killed by signal, e.g. our timeout SIGKILL
+				exitCode = 137 // killed by signal, e.g. our SIGTERM
 			}
 		case timedOut:
 			exitCode = 137
@@ -89,8 +129,15 @@ func runShellCommandIn(parent context.Context, root, cmdStr string, env []string
 		}
 	}
 	if timedOut {
-		fmt.Fprintf(&buf, "\n[bts] TIMEOUT: killed after %ds\n", timeoutSec)
-		fmt.Fprintf(sink, "\n[bts] TIMEOUT: killed after %ds\n", timeoutSec)
+		// A timed-out run reads as exit 137 whatever its trap exited with:
+		// every reader goes by TimedOut, and the messages name the 137.
+		exitCode = 137
+		line := fmt.Sprintf("\n[bts] TIMEOUT: stopped after %ds: SIGTERM to its process group", timeoutSec)
+		if escalated {
+			line += fmt.Sprintf(", then SIGKILL after %s, as it was still running", grace)
+		}
+		fmt.Fprintln(&buf, line)
+		fmt.Fprintln(sink, line)
 	}
 	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Interrupted: interrupted, Output: buf.Bytes()}, nil
 }
