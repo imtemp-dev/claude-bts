@@ -95,8 +95,8 @@ placeholders:
   names as evidence exists and is non-empty after a passing run.  A drive
   that waits for a shared device or lane (a lock) touches
   `$BTS_STARTED_FILE` right after it holds it, before it clears old
-  evidence or launches (`[ -n "$BTS_STARTED_FILE" ] && touch
-  "$BTS_STARTED_FILE"`), so `bts prove run --wait-timeout` keeps the wait
+  evidence or launches (`[ -z "$BTS_STARTED_FILE" ] || touch
+  "$BTS_STARTED_FILE"`, which exits 0 outside bts), so `bts prove run --wait-timeout` keeps the wait
   out of the drive's timeout.
 - **Evidence:** what each proof captures and where it goes: under
   `.verify/<journey>/` at the project root, never inside a sandbox that

@@ -69,8 +69,9 @@ The drive has `--timeout` seconds (900 by default).  A drive that waits
 for a device or a lane (a lock other workers share) touches
 `$BTS_STARTED_FILE` as soon as it holds them, before it clears old
 evidence or launches anything
-(`[ -n "$BTS_STARTED_FILE" ] && touch "$BTS_STARTED_FILE"`), and the run
-passes `--wait-timeout <seconds>`: the wait then has its own budget and
+(`[ -z "$BTS_STARTED_FILE" ] || touch "$BTS_STARTED_FILE"`, which exits 0
+outside bts), and the run passes `--wait-timeout <seconds>`, sized to the
+longest lane wait the project documents or has seen: the wait then has its own budget and
 `--timeout` counts from the touch.  A drive still waiting when that
 budget runs out is stopped and records nothing, so the journey's last
 drive stands.  Without `--wait-timeout` the wait counts toward
