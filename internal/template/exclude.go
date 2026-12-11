@@ -2,6 +2,7 @@ package template
 
 import (
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -92,6 +93,61 @@ func EnsureExclude(root string) (bool, error) {
 // research skills, Markdown snippets for VS Code); in a product repository
 // bts only visits, each would be a new file at the repository root.
 var excludeModeSkips = []string{".mcp.json", ".vscode/"}
+
+// InExcludeMode reports whether the repository at root keeps bts out of git
+// through info/exclude (`bts init --exclude`): the block EnsureExclude
+// writes, or a "/.bts/" rule, is there.
+func InExcludeMode(root string) bool {
+	path, err := ExcludePath(root)
+	if err != nil {
+		return false
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(strings.TrimSuffix(line, "\r"))
+		if line == excludeMarker || line == "/.bts/" {
+			return true
+		}
+	}
+	return false
+}
+
+// templateFiles lists the embedded template files keep accepts, as
+// slash paths.
+func templateFiles(keep func(path string) bool) []string {
+	tmplFS, err := EmbeddedTemplates()
+	if err != nil {
+		return nil
+	}
+	var out []string
+	_ = fs.WalkDir(tmplFS, ".", func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || isRuntimeState(path) {
+			return nil
+		}
+		if keep(path) {
+			out = append(out, path)
+		}
+		return nil
+	})
+	return out
+}
+
+// ForceWrittenOutside lists the files an update overwrites outside .bts/
+// and .claude/: bts's own churn there, which feature pr does not count as
+// an item's uncommitted work (bts #159).  User-owned files an update never
+// overwrites (.mcp.json, .gitignore) are not listed.
+func ForceWrittenOutside() []string {
+	skip := map[string]bool{}
+	for _, f := range updateSkipFiles {
+		skip[f] = true
+	}
+	return templateFiles(func(path string) bool {
+		return !skip[path] && !strings.HasPrefix(path, ".bts/") && !strings.HasPrefix(path, ".claude/")
+	})
+}
 
 // SkipInExcludeMode reports whether `bts init --exclude` leaves a template
 // path out.

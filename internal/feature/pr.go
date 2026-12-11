@@ -25,14 +25,17 @@ const (
 
 // PRRecord is the item's draft pull request, as its worker opened it.
 type PRRecord struct {
-	Schema    int    `json:"schema"`
-	URL       string `json:"url"`
-	Number    int    `json:"number,omitempty"`
-	Branch    string `json:"branch"`
-	Base      string `json:"base"`
-	HeadSHA   string `json:"head_sha"`
-	OpenedAt  string `json:"opened_at"`
-	UpdatedAt string `json:"updated_at,omitempty"`
+	Schema   int    `json:"schema"`
+	URL      string `json:"url"`
+	Number   int    `json:"number,omitempty"`
+	Branch   string `json:"branch"`
+	Base     string `json:"base"`
+	HeadSHA  string `json:"head_sha"`
+	OpenedAt string `json:"opened_at"`
+	// LeftUncommitted are the files the last push left uncommitted in the
+	// worktree, with --leave-uncommitted (bts #159).
+	LeftUncommitted []string `json:"left_uncommitted,omitempty"`
+	UpdatedAt       string   `json:"updated_at,omitempty"`
 }
 
 // RestackRecord is one rebase of the item's branch that bts pushed: onto
@@ -466,6 +469,72 @@ type PROptions struct {
 	Closes []int
 	// BodyAppend is text added at the end of the body bts writes.
 	BodyAppend string
+	// LeaveUncommitted opens or pushes to the pull request while files the
+	// item did not commit are uncommitted (a lockfile a tool rewrote): they
+	// are never pushed, and are recorded in pr.json (bts #159).
+	LeaveUncommitted bool
+}
+
+// maxListed caps the files a refusal names.
+const maxListed = 10
+
+// listFiles is up to maxListed files, then how many more.
+func listFiles(files []string) string {
+	if len(files) <= maxListed {
+		return strings.Join(files, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(files[:maxListed], ", "), len(files)-maxListed)
+}
+
+// itemCommitted lists the files the item's commits on HEAD change, from
+// where its commits begin over all its attempts and restacks (itemStart).
+// It fails when that point is unknown, so the guard it serves never opens
+// on a guess.
+func itemCommitted(pc *prContext) (map[string]bool, error) {
+	from := itemStart(pc, "HEAD")
+	if from == "" {
+		return nil, fmt.Errorf("--leave-uncommitted cannot tell which files the item committed: no record of where its commits begin is in HEAD's history")
+	}
+	out, err := gitCmd(pc.root, "diff", "--name-only", "-z", from, "HEAD").Output()
+	if err != nil {
+		return nil, fmt.Errorf("--leave-uncommitted cannot tell which files the item committed: git diff: %w", err)
+	}
+	files := map[string]bool{}
+	for _, f := range strings.Split(string(out), "\x00") {
+		if f != "" {
+			files[f] = true
+		}
+	}
+	return files, nil
+}
+
+// uncommittedLeft checks the worktree's uncommitted files before the pull
+// request (bts #159).  bts's own files never count (dirtyFiles).  Others
+// refuse, named, unless leave is set; even then a change to a file the
+// item's commits touch refuses, since that is most likely the item's own
+// unfinished work.  It returns the files left uncommitted.
+func uncommittedLeft(pc *prContext, leave bool) ([]string, error) {
+	files := dirtyFiles(pc.root)
+	if len(files) == 0 {
+		return nil, nil
+	}
+	if !leave {
+		return nil, fmt.Errorf("uncommitted changes: %s; commit the item's work before its pull request, or, when none of these are the item's (a lockfile a tool rewrote), run bts feature pr again with --leave-uncommitted, which leaves them out of the pull request", listFiles(files))
+	}
+	committed, err := itemCommitted(pc)
+	if err != nil {
+		return nil, err
+	}
+	var own []string
+	for _, f := range files {
+		if committed[f] {
+			own = append(own, f)
+		}
+	}
+	if len(own) > 0 {
+		return nil, fmt.Errorf("uncommitted changes to files the item committed: %s; --leave-uncommitted leaves only files the item did not touch, so commit these first", listFiles(own))
+	}
+	return files, nil
 }
 
 // OpenDraftPR is OpenDraftPRWith no options.
@@ -533,8 +602,9 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if cur == "" {
 		return nil, false, fmt.Errorf("the worktree is not on a branch")
 	}
-	if dirty(root) {
-		return nil, false, fmt.Errorf("uncommitted changes: commit the item's work before its pull request")
+	left, err := uncommittedLeft(pc, o.LeaveUncommitted)
+	if err != nil {
+		return nil, false, err
 	}
 	head := headSHA(root)
 	fork := pc.claim.StartSHA
@@ -588,7 +658,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			return nil, false, fmt.Errorf("the item's open pull request: %w", err)
 		}
 		rec := *existing
-		rec.HeadSHA, rec.UpdatedAt = head, now()
+		rec.HeadSHA, rec.UpdatedAt, rec.LeftUncommitted = head, now(), left
 		if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), &rec); err != nil {
 			return nil, false, err
 		}
@@ -641,7 +711,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		return nil, false, err
 	}
 
-	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now()}
+	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left}
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
 		return nil, false, err
 	}
@@ -899,8 +969,8 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
 		return retarget(pc, pr, last)
 	}
-	if dirty(root) {
-		return nil, fmt.Errorf("uncommitted changes: restack needs a clean worktree")
+	if err := rebaseReady(root); err != nil {
+		return nil, err
 	}
 	if cur := branch(root); cur != pr.Branch {
 		if cur == "" {
@@ -1050,8 +1120,8 @@ func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecor
 		head := headSHA(root)
 		return &RestackRecord{Schema: Schema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: fork, HeadSHA: head, At: now(), Noop: true}, nil
 	}
-	if dirty(root) {
-		return nil, fmt.Errorf("uncommitted changes: restack needs a clean worktree")
+	if err := rebaseReady(root); err != nil {
+		return nil, err
 	}
 	onto := "origin/" + target
 	if _, err := gitRun(root, "rebase", "--onto", onto, fork); err != nil {
@@ -1067,6 +1137,35 @@ func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecor
 		return nil, err
 	}
 	return &rec, nil
+}
+
+// rebaseReady refuses, naming them, the tracked files with uncommitted
+// changes: git rebase stops on any of them, bts's own churn (.claude/,
+// .bts/) included, and that used to read as a conflict (bts #159).
+// The item's untracked files (dirtyFiles) refuse too, as before: they are
+// its unfinished work.
+func rebaseReady(root string) error {
+	raw, err := gitCmd(root, "status", "--porcelain", "-z", "--untracked-files=no").Output()
+	if err != nil {
+		return fmt.Errorf("git status: %w", err)
+	}
+	files := dirtyFiles(root)
+	seen := map[string]bool{}
+	for _, f := range files {
+		seen[f] = true
+	}
+	for _, f := range porcelainZ(raw) {
+		if !seen[f] {
+			seen[f] = true
+			files = append(files, f)
+		}
+	}
+	if len(files) == 0 {
+		return nil
+	}
+	// Not a bare stash: every worktree of the clone shares one stash list,
+	// so a pop can take another worker's entry.
+	return fmt.Errorf("uncommitted changes: %s; git rebase needs them committed first (bts's own files under .claude/ or .bts/ included), or stashed under a message of your own and applied back by that entry's SHA (git stash apply <sha>), never by a bare pop", listFiles(files))
 }
 
 // retarget points the item's pull request at the restack's target branch

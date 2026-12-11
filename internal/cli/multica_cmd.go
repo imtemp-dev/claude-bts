@@ -216,7 +216,12 @@ pushed, and commits on origin that bts did not push stop it.  It never marks a p
 
 The title is the item's, after the feature's ticket in brackets when it has one.
 --closes <n> starts the body with "Closes #<n>" (the item's tracking issue), and
---body-append adds text at its end; both apply when bts opens the pull request.`,
+--body-append adds text at its end; both apply when bts opens the pull request.
+
+Uncommitted changes refuse, named, except bts's own files (.bts/, .claude/, .verify/ and what
+a template update writes elsewhere).  --leave-uncommitted goes ahead with files the item's
+commits did not touch (a lockfile a tool rewrote) left uncommitted in the worktree; they are
+never pushed, and pr.json records them.`,
 	Args: cobra.RangeArgs(0, 2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		root, fid, item, err := itemArgs(args)
@@ -225,7 +230,8 @@ The title is the item's, after the feature's ticket in brackets when it has one.
 		}
 		closes, _ := cmd.Flags().GetIntSlice("closes")
 		appendText, _ := cmd.Flags().GetString("body-append")
-		pr, created, err := feature.OpenDraftPRWith(root, fid, item, feature.PROptions{Closes: closes, BodyAppend: appendText})
+		leave, _ := cmd.Flags().GetBool("leave-uncommitted")
+		pr, created, err := feature.OpenDraftPRWith(root, fid, item, feature.PROptions{Closes: closes, BodyAppend: appendText, LeaveUncommitted: leave})
 		if err != nil {
 			cmd.SilenceUsage = true
 			return err
@@ -237,6 +243,9 @@ The title is the item's, after the feature's ticket in brackets when it has one.
 			fmt.Fprintf(os.Stderr, "[bts] %s was already open, so its body was left as it is: --closes and --body-append apply when bts opens the pull request\n", pr.URL)
 		}
 		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.Base)
+		if len(pr.LeftUncommitted) > 0 {
+			fmt.Fprintf(os.Stderr, "[bts] left uncommitted, not in the pull request: %s\n", strings.Join(pr.LeftUncommitted, ", "))
+		}
 		fmt.Println(pr.URL)
 		return nil
 	},
@@ -281,6 +290,7 @@ func init() {
 	featureCmd.AddCommand(featurePRCmd, featureRestackCmd)
 	featurePRCmd.Flags().IntSlice("closes", nil, "GitHub issue the pull request closes, e.g. the item's tracking issue (repeatable); writes \"Closes #<n>\" at the top of the body")
 	featurePRCmd.Flags().String("body-append", "", "Text added at the end of the pull request body bts writes")
+	featurePRCmd.Flags().Bool("leave-uncommitted", false, "Go ahead with uncommitted files the item's commits did not touch (a lockfile a tool rewrote) left out of the pull request")
 	featurePublishCmd.Flags().String("manager", "", "Manager agent id (default: the store's, from bts multica setup)")
 	featurePublishCmd.Flags().String("worker", "", "Worker agent id (default: the store's)")
 	featureCmd.AddCommand(featurePublishCmd, featureDispatchCmd)

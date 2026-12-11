@@ -67,7 +67,12 @@ func update(root, current string, deploy bool) (*UpdateResult, error) {
 
 	agentsBefore := deployedAgentNames(root)
 	if deploy && (res.OldVersion != current || hashMoved) {
-		files, err := DeployForce(root, updateSkipFiles)
+		skip := updateSkipFiles
+		if InExcludeMode(root) {
+			// What `bts init --exclude` left out stays out (bts #159).
+			skip = append(append([]string(nil), skip...), templateFiles(SkipInExcludeMode)...)
+		}
+		files, err := DeployForce(root, skip)
 		if err != nil {
 			return res, fmt.Errorf("update templates: %w", err)
 		}
