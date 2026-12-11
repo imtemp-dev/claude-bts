@@ -51,8 +51,8 @@ files the generators rewrote, so their diff can be reviewed.`,
 			return err
 		}
 		fmt.Println("\n[bts] generators:")
-		for _, r := range g.Runs {
-			fmt.Printf("  exit=%-3d %s\n", r.ExitCode, r.Command)
+		for _, l := range generatedRunLines(g, timeout) {
+			fmt.Println(l)
 		}
 		if len(g.Changed) > 0 {
 			fmt.Printf("[bts] rewrote: %s (review the diff: the code they come from changed)\n", strings.Join(g.Changed, ", "))
@@ -67,6 +67,20 @@ files the generators rewrote, so their diff can be reviewed.`,
 		fmt.Printf("[bts] generated check recorded: %d file(s) current → build-evidence.json\n", len(g.Files))
 		return nil
 	},
+}
+
+// generatedRunLines are the lines `bts check generated` prints, one per
+// generator it ran.
+func generatedRunLines(g *state.GeneratedRun, timeoutSec int) []string {
+	var out []string
+	for _, r := range g.Runs {
+		if r.TimedOut {
+			out = append(out, fmt.Sprintf("  exit=%-3d %s: %s", r.ExitCode, timedOutNote(timeoutSec), r.Command))
+			continue
+		}
+		out = append(out, fmt.Sprintf("  exit=%-3d %s", r.ExitCode, r.Command))
+	}
+	return out
 }
 
 func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer) (*state.GeneratedRun, error) {

@@ -217,7 +217,7 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 // one it wrote, and falsifiers_green already requires their tests to pass
 // on the change (trial problem #41).
 func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var unproven, moved, survived, stale, retired []string
+	var unproven, moved, timedOut, survived, stale, retired []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
@@ -231,6 +231,10 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 			// The run proved the command it ran; a renamed test's new
 			// command is not proven by it (trial problem #76).
 			moved = append(moved, id)
+		case f.Mutation.TimedOut:
+			// It never finished, so it shows nothing about the falsifier
+			// (bts #224).
+			timedOut = append(timedOut, id)
 		case !f.Mutation.Killed():
 			survived = append(survived, id)
 		case currentHash != "" && f.Mutation.BaseHash != currentHash:
@@ -243,6 +247,9 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 	}
 	if len(moved) > 0 {
 		parts = append(parts, fmt.Sprintf("the falsifier's command changed after the mutation runs for %s", strings.Join(moved, ", ")))
+	}
+	if len(timedOut) > 0 {
+		parts = append(parts, fmt.Sprintf("the mutation run for %s %s, so it shows nothing yet: rerun it with a larger --timeout if it needs one", strings.Join(timedOut, ", "), state.TimedOutText))
 	}
 	if len(survived) > 0 {
 		parts = append(parts, fmt.Sprintf("the falsifier did not fail in its own test with the guard broken for %s, so it does not test that invariant yet", strings.Join(survived, ", ")))

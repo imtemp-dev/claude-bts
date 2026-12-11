@@ -1040,10 +1040,14 @@ func copyOne(src, dst string) error {
 
 func mutationSummary(inv string, m *state.MutationRun) string {
 	verdict := "killed"
-	if !m.Killed() {
+	switch {
+	case m.TimedOut:
+		// Neither killed nor survived: the run never finished (bts #224).
+		verdict = "timed out"
+	case !m.Killed():
 		verdict = "not killed"
 	}
-	return fmt.Sprintf("%s %s: exit=%d expect-matched=%v (%s)", inv, verdict, m.ExitCode, m.Matched, m.Patch)
+	return fmt.Sprintf("%s %s: %s expect-matched=%v (%s)", inv, verdict, state.ExitText(m.ExitCode, m.TimedOut), m.Matched, m.Patch)
 }
 
 func mutationError(inv string, m *state.MutationRun) error {

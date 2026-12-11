@@ -428,6 +428,11 @@ Required fields:
 - `skipped` (number): skipped test count
 
 Optional fields:
+- `timed_out` (boolean): written by `bts test run` when `--timeout` stopped
+  the command while it still ran; `status` is then "fail" and `exit_code`
+  137.  A wait before the tests (a lock, a device) counts toward the
+  timeout, so a timed-out run says nothing about the tests: rerun it with
+  a larger `--timeout`.
 - `test_files` (array of strings): test file paths
 - `failures` (array of objects): failure details `{"test": "name", "error": "message"}`
 - `notes` (array of strings): observations for sync step

@@ -182,7 +182,11 @@ func changedFiles(recorded, current map[string]string) []string {
 func generatedFailure(g *state.GeneratedRun) string {
 	var parts []string
 	for _, r := range g.Runs {
-		if !r.Passed() {
+		switch {
+		case r.TimedOut:
+			// It never finished (bts #224).
+			parts = append(parts, fmt.Sprintf("%q %s: rerun it, with a larger --timeout if it needs one", r.Command, state.TimedOutText))
+		case !r.Passed():
 			parts = append(parts, fmt.Sprintf("%q exited %d", r.Command, r.ExitCode))
 		}
 	}

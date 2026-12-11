@@ -26,7 +26,7 @@ func init() {
 	testRunCmd.Flags().String("cmd", "", "Test command, executed via sh -c at the project root (required)")
 	_ = testRunCmd.MarkFlagRequired("cmd")
 	testRunCmd.Flags().String("framework", "", "Framework label recorded in test-results.json")
-	testRunCmd.Flags().Int("timeout", 600, "Seconds before the run is killed (kill → status=fail)")
+	testRunCmd.Flags().Int("timeout", 600, "Seconds before the run is stopped, a wait before the tests (a lock, a device) included; a run it stops is recorded timed out, status=fail")
 	testRunCmd.Flags().Int("total", 0, "Optional: total test count parsed from output (informational — status always comes from the exit code)")
 	testRunCmd.Flags().Int("passed", 0, "Optional: passed count (informational)")
 	testRunCmd.Flags().Int("failed", 0, "Optional: failed count (informational)")
@@ -62,8 +62,7 @@ var testRunCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("\n[bts] test run recorded: status=%s exit=%d iteration=%d → test-results.json\n",
-			tr.Status, tr.ExitCode, tr.Iterations)
+		fmt.Println("\n" + testRunLine(tr, timeout))
 		if tr.Status != "pass" {
 			// Propagate failure so callers (and the implement/test loop)
 			// see a non-zero exit without parsing output.
@@ -71,6 +70,18 @@ var testRunCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// testRunLine is the line `bts test run` prints for the run it recorded.
+// A run the timeout stopped says so: whatever it waited on before its
+// tests, a lock or a device, counted toward the limit (bts #89).
+func testRunLine(tr *state.TestResults, timeoutSec int) string {
+	if tr.TimedOut {
+		return fmt.Sprintf("[bts] test run recorded: status=%s exit=%d TIMED OUT after %ds (killed while still running; "+
+			"a wait before the tests, on a lock or a device, counts toward it: pass a larger --timeout if it needs one) iteration=%d → test-results.json",
+			tr.Status, tr.ExitCode, runTimeout(timeoutSec), tr.Iterations)
+	}
+	return fmt.Sprintf("[bts] test run recorded: status=%s exit=%d iteration=%d → test-results.json", tr.Status, tr.ExitCode, tr.Iterations)
 }
 
 type testCounts struct {
@@ -143,6 +154,7 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 		Failed:     counts.Failed,
 		Skipped:    counts.Skipped,
 		ExitCode:   exitCode,
+		TimedOut:   timedOut,
 		Command:    cmdStr,
 		RecordedBy: "bts",
 		ImplHash:   implHash,
@@ -153,7 +165,7 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 
 	if err := state.AppendChangelog(root, recipeID, &state.ChangelogEntry{
 		Action:   "test",
-		Result:   fmt.Sprintf("exit=%d status=%s iteration=%d", exitCode, status, iterations),
+		Result:   fmt.Sprintf("%s status=%s iteration=%d", state.ExitText(exitCode, timedOut), status, iterations),
 		ImplHash: implHash,
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)

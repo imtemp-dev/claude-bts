@@ -2,6 +2,7 @@ package state
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 )
@@ -83,6 +84,20 @@ type CommandRun struct {
 
 // Passed reports whether the run exited 0 without timing out.  It reads
 // the exit code only; a run with NoTests set passed nothing either way.
+// TimedOutText names a run the timeout killed wherever bts reports one: it
+// was still running, so it neither passed nor failed on its own (bts #107,
+// #191, #224).
+const TimedOutText = "timed out (killed while still running)"
+
+// ExitText is a run's exit as a summary or changelog states it: "exit=1",
+// or "exit=137 (timed out)" for a run the timeout killed.
+func ExitText(exitCode int, timedOut bool) string {
+	if timedOut {
+		return fmt.Sprintf("exit=%d (timed out)", exitCode)
+	}
+	return fmt.Sprintf("exit=%d", exitCode)
+}
+
 func (r *CommandRun) Passed() bool { return r != nil && r.ExitCode == 0 && !r.TimedOut }
 
 // Falsifier is one invariant's test: the command that runs it, its run on

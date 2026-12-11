@@ -112,21 +112,26 @@ func runCopySetupIn(ctx context.Context, dir, setup string, env []string, timeou
 		return fmt.Errorf("setup %q: %w", setup, err)
 	}
 	if s.ExitCode != 0 || s.TimedOut {
-		return &copySetupError{setup: setup, exit: s.ExitCode, tail: lastLines(s.Output, 3)}
+		return &copySetupError{setup: setup, exit: s.ExitCode, timedOut: s.TimedOut, sec: runTimeout(timeoutSec), tail: lastLines(s.Output, 3)}
 	}
 	return nil
 }
 
 // copySetupError is a setup that ran in a copy and failed: the copy's
 // environment failed, not the code, so what was to run there did not run
-// (bts #94).
+// (bts #94).  A setup the timeout stopped says so (bts #224).
 type copySetupError struct {
-	setup string
-	exit  int
-	tail  string
+	setup    string
+	exit     int
+	timedOut bool
+	sec      int
+	tail     string
 }
 
 func (e *copySetupError) Error() string {
+	if e.timedOut {
+		return fmt.Sprintf("setup %q timed out in the copy after %ds (killed while still running; a larger --timeout gives it longer): %s", e.setup, e.sec, e.tail)
+	}
 	return fmt.Sprintf("setup %q failed in the copy (exit=%d): %s", e.setup, e.exit, e.tail)
 }
 
@@ -171,6 +176,9 @@ func controlCopyRun(root, recipeID, setup string, timeoutSec int) (passed bool, 
 	}
 	if run.ExitCode == 0 && !run.TimedOut {
 		return true, "", true
+	}
+	if run.TimedOut {
+		return false, fmt.Sprintf("`%s` timed out there after %ds (killed while still running)", tr.Command, runTimeout(timeoutSec)), true
 	}
 	detail = fmt.Sprintf("`%s` exits %d there", tr.Command, run.ExitCode)
 	if why := engine.MissingDependency(run.Output, run.ExitCode); why != "" {

@@ -795,6 +795,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	var suspects []suspectRun
 	var stopped []stoppedRun
+	var timedOut []string
 	reruns := map[string]*state.CommandRun{}
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	for _, f := range run.Findings {
@@ -817,7 +818,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		} else {
 			fmt.Fprintf(sink, "\n[bts] recheck %s: %s\n", f.ID, f.Command)
 			cr, out, err = rerunFinding(root, recipeID, f, setup, timeoutSec, sink)
-			if err == nil && !cr.Passed() {
+			if err == nil && !cr.Passed() && !cr.TimedOut {
 				if why := engine.MissingDependency(out, cr.ExitCode); why != "" {
 					suspects = append(suspects, suspectRun{id: f.ID, why: why})
 					suspect = true
@@ -826,6 +827,14 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		}
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", f.ID, err)
+		}
+		// A rerun the timeout stopped never reached its assertion either:
+		// no verdict, so a fixed finding does not read as reproduced
+		// (bts #224).
+		if cr.TimedOut {
+			fmt.Fprintf(sink, "[bts]   %s %s after %ds: not recorded\n", f.ID, state.TimedOutText, runTimeout(timeoutSec))
+			timedOut = append(timedOut, f.ID)
+			continue
 		}
 		// A rerun that failed before its assertion is no verdict: the
 		// finding keeps its status and its last recheck (bts #34).  A
@@ -898,6 +907,13 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 		notRun = errors.Join(notRun, &stoppedRunsError{
 			runs: stopped, kept: "its status and its last recheck", again: "bts interrogate verify " + recipeID + " --recheck",
 		})
+	}
+	if len(timedOut) > 0 {
+		ids := strings.Join(timedOut, ", ")
+		summary += fmt.Sprintf("; %s timed out, not recorded", ids)
+		notRun = errors.Join(notRun, fmt.Errorf("%s %s after %ds, so not recorded: each keeps its status and its last recheck. "+
+			"Run `bts interrogate verify %s --recheck --timeout <larger>` to give it longer",
+			ids, state.TimedOutText, runTimeout(timeoutSec), recipeID))
 	}
 	appendEvidenceChangelog(root, recipeID, "interrogate", summary, hash)
 	return run, notRun
