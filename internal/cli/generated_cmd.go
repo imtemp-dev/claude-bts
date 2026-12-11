@@ -98,6 +98,10 @@ func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer
 	if len(rows) == 0 {
 		return nil, errors.New("wireframe.md's File Structure has no `generate` rows, so there is nothing to regenerate")
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, err
+	}
 	if bare := engine.GenerateRowsWithoutGenerator(rows); len(bare) > 0 {
 		return nil, fmt.Errorf("generate row(s) %s name no generator: write `generator:` and the command, in backticks, in the row's Responsibility cell (bts-wireframe Step 4)",
 			strings.Join(bare, ", "))
@@ -111,7 +115,7 @@ func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer
 	g := &state.GeneratedRun{Files: paths}
 	for i, c := range engine.GenerateRowCommands(rows) {
 		fmt.Fprintf(sink, "\n[bts] generator: %s\n", c)
-		run, err := runRecorded(root, recipeID, c, timeoutSec, fmt.Sprintf("generated-%d.log", i+1), sink)
+		run, _, err := runRecordedOpts(root, recipeID, c, timeoutSec, shellOpts{Wrap: wrap, StartSignal: wrap != ""}, fmt.Sprintf("generated-%d.log", i+1), sink)
 		if err != nil {
 			return nil, err
 		}

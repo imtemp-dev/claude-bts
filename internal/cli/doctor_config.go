@@ -184,6 +184,7 @@ var settingsKeysRead = map[string]bool{
 	"statusline":                                true, // template.MergeHookSettings, removeBtsStatusLine
 	"review.surface":                            true, // bts review page
 	"orca.launch":                               true, // bts orca continue
+	"run.wrap":                                  true, // engine.RunSettings: test run, prove run, check generated
 	"interrogate.max_rescope_rounds":            true, // engine.InterrogateRescope
 	"interrogate.rescope_files":                 true, // engine.InterrogateRescope
 }

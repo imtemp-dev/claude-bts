@@ -139,10 +139,14 @@ func executeTestRunWait(root, recipeID, cmdStr, framework string, timeoutSec, wa
 	if timeoutSec <= 0 {
 		timeoutSec = 600
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := state.RecipeImplHash(root, recipeID)
-	run, err := runShellCommandOpts(context.Background(), root, cmdStr, shellOpts{StartSignal: true, WaitSec: waitSec}, timeoutSec, sink)
+	run, err := runShellCommandOpts(context.Background(), root, cmdStr, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap}, timeoutSec, sink)
 	if err != nil {
 		return nil, nil, fmt.Errorf("run test command: %w", err)
 	}

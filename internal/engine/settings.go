@@ -32,7 +32,49 @@ type Settings struct {
 	Interrogate InterrogateSettings `yaml:"interrogate"`
 	// Orca governs the sessions bts starts through Orca.
 	Orca OrcaSettings `yaml:"orca"`
+	// Run shapes the commands bts runs against the project itself.
+	Run RunSettings `yaml:"run"`
 }
+
+// RunSettings: `wrap` runs the project commands that may touch a resource
+// the worktrees share (bts test run, bts prove run, bts check generated)
+// inside a wrapper, such as a lock, as "<wrapper> {cmd}": {cmd} becomes the
+// command, quoted for sh as one word (bts #83).  Empty: they run as given.
+type RunSettings struct {
+	Wrap string `yaml:"wrap"`
+}
+
+// WrapPlaceholder is the place in run.wrap that takes the command.
+const WrapPlaceholder = "{cmd}"
+
+// Wrapped is cmd inside run.wrap, or cmd itself when run.wrap is empty.
+// A wrap without {cmd} is an error: it would run the wrapper alone.
+func (r RunSettings) Wrapped(cmd string) (string, error) {
+	w := strings.TrimSpace(r.Wrap)
+	if w == "" {
+		return cmd, nil
+	}
+	if !strings.Contains(w, WrapPlaceholder) {
+		return "", fmt.Errorf("run.wrap in .bts/config/settings.yaml has no %s, the place the command goes (e.g. \"scripts/with-db-lock.sh sh -c %s\")", WrapPlaceholder, WrapPlaceholder)
+	}
+	// bts quotes the command itself, so {cmd} must stand as its own word:
+	// inside quotes ("sh -c '{cmd}'") the quoting cancels out and another
+	// command runs, and glued to other text it becomes part of that word.
+	for rest := w; ; {
+		i := strings.Index(rest, WrapPlaceholder)
+		if i < 0 {
+			break
+		}
+		before, after := rest[:i], rest[i+len(WrapPlaceholder):]
+		if (before != "" && !isSpace(before[len(before)-1])) || (after != "" && !isSpace(after[0])) {
+			return "", fmt.Errorf("run.wrap in .bts/config/settings.yaml has %s inside quotes or joined to other text (%q): write it as its own word, e.g. \"scripts/with-db-lock.sh sh -c %s\"; bts quotes the command itself", WrapPlaceholder, w, WrapPlaceholder)
+		}
+		rest = after
+	}
+	return strings.ReplaceAll(w, WrapPlaceholder, "'"+strings.ReplaceAll(cmd, "'", `'\''`)+"'"), nil
+}
+
+func isSpace(b byte) bool { return b == ' ' || b == '\t' || b == '\n' }
 
 // OrcaSettings: `launch` is "ask" (default: `bts orca continue` shows what
 // it would start and launches only with --yes, after the user said so),

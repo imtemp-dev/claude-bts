@@ -408,8 +408,12 @@ func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []stri
 			return nil, nil, fmt.Errorf("evidence %q must be a path inside the project", e)
 		}
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, nil, err
+	}
 	started := time.Now()
-	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec}, "prove-"+journey+".log", sink)
+	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap}, "prove-"+journey+".log", sink)
 	if err != nil {
 		return nil, nil, err
 	}
