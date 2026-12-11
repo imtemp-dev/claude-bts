@@ -55,6 +55,9 @@ type DeliveryItem struct {
 	// cannot order, below a join.
 	Unsure bool   `json:"unsure,omitempty"`
 	Line   string `json:"line"`
+	// After lists another feature's items that must merge into the base
+	// branch before it starts (bts #158).
+	After []string `json:"after,omitempty"`
 }
 
 // stackRule is the stacking rule dispatch follows (chooseBase) and
@@ -121,6 +124,7 @@ func Delivery(f *Feature) *DeliveryShape {
 			continue
 		}
 		di.PR = true
+		di.After = p.After
 		d.PRs++
 		var unmerged []string
 		for _, dep := range p.DependsOn {
@@ -236,6 +240,9 @@ func (d *DeliveryShape) render(decisions bool) {
 				}
 				what = fmt.Sprintf("starts after %s %s (at most %s), then %s", andList(it.WaitsFor), verb, levels, where)
 			}
+		}
+		if len(it.After) > 0 && it.Decision == "" && len(it.Deferred) == 0 {
+			what = fmt.Sprintf("waits for %s, another feature's, to merge into %s; then %s", andList(it.After), d.Base, what)
 		}
 		it.Line = fmt.Sprintf("  %-*s  %s", width, it.ID, what)
 		d.Lines = append(d.Lines, it.Line)

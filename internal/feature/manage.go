@@ -25,6 +25,22 @@ func checkDeps(f *Feature, self string, deps []string) error {
 	return nil
 }
 
+// setDeps sets an item's dependencies from one list, as --depends-on gives
+// it: this feature's items go to depends_on, another feature's
+// (<feature>/<item>) to after (bts #158).  The list replaces both.
+func setDeps(f *Feature, it *Item, deps []string) error {
+	local, after, err := splitAfter(f, deps)
+	if err != nil {
+		return err
+	}
+	if err := checkDeps(f, it.ID, local); err != nil {
+		return err
+	}
+	it.DependsOn, it.After = local, after
+	// A local edit can close a loop too, through another item's after.
+	return afterCycle(f, it.ID)
+}
+
 // AddItem appends an item, named i<N>.  Adding after a confirmation makes
 // the plan pending until the next one.
 func AddItem(dir string, spec ItemSpec) (string, error) {
@@ -54,13 +70,13 @@ func AddItem(dir string, spec ItemSpec) (string, error) {
 			}
 		}
 		it.ID = fmt.Sprintf("i%d", max+1)
+		f.Items = append(f.Items, it)
 		if spec.DependsOn != nil {
-			if err := checkDeps(f, it.ID, *spec.DependsOn); err != nil {
+			if err := setDeps(f, &f.Items[len(f.Items)-1], *spec.DependsOn); err != nil {
 				return "", err
 			}
-			it.DependsOn = *spec.DependsOn
 		}
-		f.Items = append(f.Items, it)
+		it = f.Items[len(f.Items)-1]
 		id = it.ID
 		return fmt.Sprintf("%s: %s (%s)", it.ID, it.Title, it.Type), nil
 	})
@@ -100,10 +116,9 @@ func EditItem(dir, id string, spec ItemSpec) error {
 			return "", fmt.Errorf("express is a mode of the build recipe")
 		}
 		if spec.DependsOn != nil {
-			if err := checkDeps(f, id, *spec.DependsOn); err != nil {
+			if err := setDeps(f, it, *spec.DependsOn); err != nil {
 				return "", err
 			}
-			it.DependsOn = *spec.DependsOn
 		}
 		if _, err := stages(f.Plan()); err != nil {
 			return "", err
@@ -132,6 +147,11 @@ func RemoveItem(dir, id string) error {
 					return "", fmt.Errorf("%s depends on %s", x.ID, id)
 				}
 			}
+		}
+		// Item ids are reused: a ref another feature keeps would name the
+		// next item added here (bts #158).
+		if by := afterNamedBy(f.ID, id); len(by) > 0 {
+			return "", fmt.Errorf("%s waits for %s/%s; edit that dependency away first", strings.Join(by, ", "), f.ID, id)
 		}
 		var kept []Item
 		for _, x := range f.Items {

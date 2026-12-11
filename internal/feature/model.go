@@ -18,8 +18,8 @@ import (
 // build writes.  A build refuses to write a file whose schema is newer: its
 // structs would drop the fields it does not know (a rollback to an older
 // release must not erase a fork point).  2 added feature.json's multica link,
-// 3 its orca link.
-const Schema = 3
+// 3 its orca link, 4 an item's after (another feature's items it waits for).
+const Schema = 4
 
 // File names inside a feature directory.
 const (
@@ -59,6 +59,10 @@ type Feature struct {
 	Seen          map[string]Seen `json:"seen,omitempty"`
 	Multica       *MulticaLink    `json:"multica,omitempty"`
 	Orca          *OrcaLink       `json:"orca,omitempty"`
+	// AfterMerged records, by after ref, another feature's item this
+	// feature's dispatch saw merged into its base branch when that feature
+	// had not recorded the merge itself (bts #158).
+	AfterMerged map[string]*MergeRecord `json:"after_merged,omitempty"`
 }
 
 // Item is one planned piece of the feature, worked as one recipe.
@@ -70,6 +74,9 @@ type Item struct {
 	DependsOn []string  `json:"depends_on,omitempty"`
 	Decision  *Decision `json:"decision,omitempty"` // skip or defer
 	Released  []Release `json:"released,omitempty"`
+	// After lists another feature's items, as <feature id>/<item>, that
+	// must merge into the base branch before this item starts (bts #158).
+	After []string `json:"after,omitempty"`
 }
 
 // Decision is a choice made with the user's words beside it.
@@ -112,13 +119,14 @@ type PlanItem struct {
 	Type      string   `json:"type"`
 	Express   bool     `json:"express,omitempty"`
 	DependsOn []string `json:"depends_on,omitempty"`
+	After     []string `json:"after,omitempty"` // another feature's items; omitted when none, so older plans keep their hash
 }
 
 // Plan returns the items as a confirmation covers them.
 func (f *Feature) Plan() []PlanItem {
 	plan := make([]PlanItem, 0, len(f.Items))
 	for _, it := range f.Items {
-		plan = append(plan, PlanItem{ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn})
+		plan = append(plan, PlanItem{ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn, After: it.After})
 	}
 	return plan
 }

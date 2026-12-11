@@ -187,6 +187,9 @@ type ItemStatus struct {
 	// attempt's only, so a fix-forward not pushed yet, or an a2 still open
 	// after a1 opened the pull request, showed none (trial problem #151).
 	PR *ItemPRRef `json:"pr,omitempty"`
+	// After is the working plan's after refs, another feature's items,
+	// each with whether it is met (bts #158).
+	After []AfterStatus `json:"after,omitempty"`
 
 	latest, done *Attempt
 	doneAll      []*Attempt // every done attempt, oldest first
@@ -263,6 +266,10 @@ type Status struct {
 	Rev      int            `json:"rev"`
 	Multica  *MulticaLink   `json:"multica,omitempty"`
 	Orca     *OrcaLink      `json:"orca,omitempty"`
+
+	// afterWhy is why each after ref of the working and confirmed plans
+	// is not met, "" once it is (bts #158).
+	afterWhy map[string]string
 }
 
 // Derive computes the feature's and every item's state from feature.json and
@@ -291,10 +298,21 @@ func Derive(dir string, f *Feature) (*Status, error) {
 	removed := map[string]bool{}
 	for _, p := range confirmed {
 		if f.Item(p.ID) == nil {
-			items = append(items, Item{ID: p.ID, Title: p.Title, Type: p.Type, Express: p.Express, DependsOn: p.DependsOn})
+			items = append(items, Item{ID: p.ID, Title: p.Title, Type: p.Type, Express: p.Express, DependsOn: p.DependsOn, After: p.After})
 			removed[p.ID] = true
 			if _, ok := st[p.ID]; !ok {
 				st[p.ID] = 0
+			}
+		}
+	}
+	// Another feature's items this one waits for, read once each; a feature
+	// that cannot be read holds its dependents, it does not fail this one.
+	s.afterWhy = map[string]string{}
+	load := featureLoader()
+	for _, p := range append(f.Plan(), confirmed...) {
+		for _, ref := range p.After {
+			if _, ok := s.afterWhy[ref]; !ok {
+				s.afterWhy[ref] = afterReason(f, ref, load)
 			}
 		}
 	}
@@ -304,6 +322,10 @@ func Derive(dir string, f *Feature) (*Status, error) {
 		is := &ItemStatus{
 			ID: it.ID, Title: it.Title, Type: it.Type, Express: it.Express, DependsOn: it.DependsOn,
 			Stage: st[it.ID], InConfirmed: inConfirmed[it.ID], Removed: removed[it.ID],
+		}
+		for _, ref := range it.After {
+			why := s.afterWhy[ref]
+			is.After = append(is.After, AfterStatus{Ref: ref, Met: why == "", Why: why})
 		}
 		atts := Attempts(dir, it)
 		is.Attempts = len(atts)
@@ -381,16 +403,58 @@ func (s *Status) item(id string) *ItemStatus {
 	return nil
 }
 
-// depsSatisfied reports the dependencies of it that are not done or skipped.
-func (s *Status) unmetDeps(deps []string) []string {
+// unmetDeps reports what p waits for: its dependencies not done or
+// skipped, and its after refs (another feature's items) not merged into the
+// base branch.
+func (s *Status) unmetDeps(p PlanItem) []string {
 	var out []string
-	for _, d := range deps {
+	for _, d := range p.DependsOn {
 		ds := s.item(d)
 		if ds == nil || (ds.State != StateDone && ds.State != StateSkipped) {
 			out = append(out, d)
 		}
 	}
+	for _, ref := range p.After {
+		if why, ok := s.afterWhy[ref]; !ok || why != "" {
+			out = append(out, ref)
+		}
+	}
 	return out
+}
+
+// afterWaits says, for each confirmed item that waits only for another
+// feature's items, what they are waiting on: dispatch and next show it, as
+// such an item is otherwise just not ready (bts #158).
+func (s *Status) afterWaits(plan []PlanItem) map[string]string {
+	out := map[string]string{}
+	for _, p := range plan {
+		is := s.item(p.ID)
+		if is == nil || (is.State != StatePlanned && is.State != StateClaimable) || len(p.After) == 0 {
+			continue
+		}
+		var whys []string
+		for _, d := range s.unmetDeps(p) {
+			if why, ok := s.afterWhy[d]; ok && why != "" {
+				whys = append(whys, why)
+			} else if !strings.Contains(d, "/") {
+				whys = nil // an item of this feature comes first
+				break
+			}
+		}
+		if len(whys) > 0 {
+			out[p.ID] = strings.Join(whys, "; ")
+		}
+	}
+	return out
+}
+
+// AfterWaits is afterWaits on the feature's confirmed plan, for feature next.
+func AfterWaits(dir string, f *Feature, s *Status) map[string]string {
+	_, plan, err := Confirmed(dir, f)
+	if err != nil || f.Closed != nil {
+		return nil
+	}
+	return s.afterWaits(plan)
 }
 
 // Next returns the confirmed items ready to start: planned or claimable,
@@ -414,7 +478,7 @@ func Next(dir string, f *Feature) ([]*ItemStatus, *Status, error) {
 		if is == nil || (is.State != StatePlanned && is.State != StateClaimable) {
 			continue
 		}
-		if len(s.unmetDeps(p.DependsOn)) == 0 {
+		if len(s.unmetDeps(p)) == 0 {
 			ready = append(ready, is)
 		}
 	}

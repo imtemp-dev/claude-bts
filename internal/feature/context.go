@@ -89,6 +89,10 @@ func Context(featureID, itemID, worktree string) (string, *Served, error) {
 	if len(item.DependsOn) > 0 {
 		fmt.Fprintf(&b, "- Depends on: %s\n", strings.Join(item.DependsOn, ", "))
 	}
+	if len(item.After) > 0 {
+		fmt.Fprintf(&b, "- After: %s, another feature's, merged into %s before this item started; read its code there (`bts feature status <feature>` names its pull request)\n",
+			strings.Join(item.After, ", "), f.BaseBranch)
+	}
 	if f.Setup != "" {
 		fmt.Fprintf(&b, "- Setup: `%s` makes a fresh checkout runnable; run it in the repository before the recipe's first build or test (bts runs it in every copy it makes)\n", f.Setup)
 	}
@@ -211,6 +215,9 @@ func ItemIntent(featureID, itemID, recipeID string) (string, error) {
 	b.WriteString(")\n")
 	if len(item.DependsOn) > 0 {
 		fmt.Fprintf(&b, "- Depends on: %s\n", strings.Join(item.DependsOn, ", "))
+	}
+	if len(item.After) > 0 {
+		fmt.Fprintf(&b, "- After: %s, another feature's, merged into %s first\n", strings.Join(item.After, ", "), f.BaseBranch)
 	}
 	var body []string
 	dropped := false

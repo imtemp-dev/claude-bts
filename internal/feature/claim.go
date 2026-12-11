@@ -179,8 +179,15 @@ func BeginClaim(req ClaimRequest) (*Claimed, error) {
 		}
 		return nil, fmt.Errorf("item %s is held by %s; it must finish, or the manager releases it (bts feature item release)", is.ID, holder)
 	}
-	if unmet := s.unmetDeps(pi.DependsOn); len(unmet) > 0 {
-		return nil, fmt.Errorf("item %s waits for %s to be done", is.ID, strings.Join(unmet, ", "))
+	if unmet := s.unmetDeps(*pi); len(unmet) > 0 {
+		msg := fmt.Sprintf("item %s waits for %s to be done", is.ID, strings.Join(unmet, ", "))
+		if strings.Contains(strings.Join(unmet, ","), "/") {
+			// Another feature's item is not merely done: it must have
+			// merged into the base branch, or this item starts without its
+			// code (bts #158).
+			msg += fmt.Sprintf(" (another feature's item: merged into %s)", f.BaseBranch)
+		}
+		return nil, fmt.Errorf("%s", msg)
 	}
 	if active, _ := state.GetActiveRecipe(req.Root); active != nil {
 		return nil, fmt.Errorf("this worktree already works recipe %s (phase %s); one item per worktree", active.ID, active.Phase)
