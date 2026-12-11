@@ -465,6 +465,7 @@ func TestBlindStop_RoundCapFailed_ReportsTheCap(t *testing.T) {
 	writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 		{Iteration: 6, Critical: 0, Major: 1, Doc: "draft.md", Status: "failed",
 			Budget: 3, RoundCap: 6, FailedBy: state.FailedByRoundCap,
+			DocHash: writeCappedDraft(t, root, recipeID), FullPass: true,
 			Timestamp: logged.UTC().Format(time.RFC3339)},
 	})
 	recordVerification(t, root, recipeID)
@@ -524,16 +525,34 @@ func TestBlindStop_RoundCapRaised_LetsTheNextRoundRun(t *testing.T) {
 	}
 }
 
+// writeCappedDraft writes the recipe's draft.md and returns its hash, for
+// a round the cap stopped on readable text.
+func writeCappedDraft(t *testing.T, root, recipeID string) string {
+	t.Helper()
+	path := filepath.Join(state.RecipeDir(root, recipeID), "draft.md")
+	if err := os.WriteFile(path, []byte("# Draft\n\nText.\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	h, _, err := state.FileContentHash(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
 // bts #53: a design or analyze recipe ends at its finalized document and
-// has no implement phase, so the round cap's remedy for it is to finalize,
-// not to start implementing.
+// has no implement phase, so the round cap's remedy for it ends there,
+// not with implementing (bts #29: the remedy is engine.LoopStop's).  A
+// build recipe's DONE reads no round gate, so it keeps its remedy and is
+// given no grant.
 func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
 	for _, tc := range []struct {
 		recipeType, want, never string
 	}{
-		{"design", "final.md", "start implementing"},
-		{"analyze", "final.md", "start implementing"},
-		{"blueprint", "start implementing", "final.md"},
+		{"design", "has no implement phase", "/bts-implement"},
+		{"analyze", "has no implement phase", "/bts-implement"},
+		{"blueprint", "/bts-implement r-001-test", "has no implement phase"},
+		{"build", "start implementing", "override grant"},
 	} {
 		root, recipeID := setupStopRoot(t)
 		r, err := state.LoadRecipeState(root, recipeID)
@@ -547,6 +566,7 @@ func TestBlindStop_RoundCapAdviceFitsTheRecipeType(t *testing.T) {
 		writeVerifyLog(t, root, recipeID, []state.VerifyLogEntry{
 			{Iteration: 6, Critical: 0, Major: 1, Doc: "draft.md", Status: "failed",
 				Budget: 3, RoundCap: 6, FailedBy: state.FailedByRoundCap,
+				DocHash: writeCappedDraft(t, root, recipeID), FullPass: true,
 				Timestamp: time.Now().UTC().Format(time.RFC3339)},
 		})
 		recordVerification(t, root, recipeID)

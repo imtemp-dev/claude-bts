@@ -780,24 +780,35 @@ var recipeLogCmd = &cobra.Command{
 					"[bts] note: <bts-findings> has no \"findings\" array — ledger skipped, so stagnation detection is unavailable this round.")
 			}
 
-			// The cap is reported first when both fire: it is the outcome
-			// that cannot be argued with, and the remedy differs — the
-			// budget asks the operator a question, the cap ends the
-			// verifying and starts the implementing.
-			if verdict.CapHit {
-				// The round WAS logged; this is a loop-control outcome,
-				// not a misuse of flags, so suppress cobra's usage dump.
-				cmd.SilenceUsage = true
-				fmt.Fprintln(os.Stderr, verdict.CapMessage(label, recipeType))
-				return fmt.Errorf("round cap reached: %d rounds recorded on %s (verify.max_rounds=%d)",
-					verdict.Rounds, label, verdict.RoundCap)
-			}
-			if verdict.Exceeded {
+			// The report follows the rule the log records (entry.FailedBy):
+			// when both fire it is the budget, whose remedy asks the user,
+			// and the stop hook, assess-precheck and doctor read the same
+			// record.  The remedy is engine.LoopStop's, which they all print
+			// (bts #29).
+			if verdict.CapHit || verdict.Exceeded {
 				// The round WAS logged; this is a loop-control outcome,
 				// not a misuse of flags, so suppress cobra's usage dump —
 				// it would bury the report the operator needs to read.
 				cmd.SilenceUsage = true
-				fmt.Fprintln(os.Stderr, verdict.Message(label))
+				remedy, headline := "", ""
+				if rs, err := state.LoadRecipeState(root, recipeID); err == nil {
+					stop := engine.LoopStopAt(root, rs, *entry)
+					remedy, headline = stop.Remedy(), stop.CapHeadline()
+				}
+				if entry.FailedBy == state.FailedByRoundCap {
+					fmt.Fprintln(os.Stderr, verdict.CapMessage(label, headline, remedy))
+					return fmt.Errorf("round cap reached: %d rounds recorded on %s (verify.max_rounds=%d)",
+						verdict.Rounds, label, verdict.RoundCap)
+				}
+				msg := verdict.Message(label)
+				if verdict.CapHit {
+					msg += fmt.Sprintf("\n  The round cap was reached too (verify.max_rounds=%d); the log records the budget, "+
+						"so its remedy holds.", verdict.RoundCap)
+				}
+				if remedy != "" {
+					msg += "\n" + remedy
+				}
+				fmt.Fprintln(os.Stderr, msg)
 				return fmt.Errorf("convergence budget exhausted after %d rounds without progress", verdict.Streak)
 			}
 			if verdict.Budget > 0 && verdict.Streak > 0 {

@@ -184,9 +184,10 @@ type VerifySettings struct {
 	// This cap makes no judgement at all. It counts. Nothing a round can
 	// measure, declare or improve changes the count, so there is no hole
 	// to find. It is the backstop, not the mechanism: a recipe that hits
-	// it should move its open findings to Known Uncertainties and start
-	// implementing, where a compiler and a test settle in seconds what
-	// the eighteenth round was going to argue about.
+	// it finishes with its open findings in final.md's Known
+	// Uncertainties (LoopStop prints the order) and starts implementing,
+	// where a compiler and a test settle in seconds what the eighteenth
+	// round was going to argue about.
 	MaxRounds int `yaml:"max_rounds"`
 	// EvidenceTTLDays is how long a cached framework-claim lookup stays
 	// usable. 0 disables expiry for successful lookups; "unavailable"

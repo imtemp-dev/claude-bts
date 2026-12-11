@@ -77,6 +77,31 @@ func TestDirtyVerifiedDocs_FixSpecDeltaWithAMajorDoesNotAbsorb(t *testing.T) {
 	}
 }
 
+// VerifiedRevision is the revision rule 3 compares with: a clean chain's
+// last delta for a fix recipe's fix-spec.md, the last full pass for any
+// other document, and none before a full pass.  The round-cap remedy
+// offers to restore a round's text only when it is this revision.
+func TestVerifiedRevision_IsTheRevisionRuleThreeCounts(t *testing.T) {
+	full, fixed := ContentHash([]byte("round 5\n")), ContentHash([]byte("round 5, minors fixed\n"))
+	for _, c := range []struct {
+		typ, doc, want string
+	}{{"fix", "fix-spec.md", fixed}, {"blueprint", "draft.md", full}} {
+		t.Run(c.typ+"/"+c.doc, func(t *testing.T) {
+			root, id := recipeWithDoc(t, c.typ, c.doc, "round 5\n")
+			if got := VerifiedRevision(root, id, nil, c.doc); got != "" {
+				t.Errorf("before any full pass: %q, want none", got)
+			}
+			entries := []VerifyLogEntry{
+				{Iteration: 5, Doc: c.doc, FullPass: true, Scope: "full", MinorResolvable: 6, DocHash: full},
+				{Iteration: 6, Doc: c.doc, Scope: "delta", DocHash: fixed},
+			}
+			if got := VerifiedRevision(root, id, entries, c.doc); got != c.want {
+				t.Errorf("VerifiedRevision = %q, want %q", got, c.want)
+			}
+		})
+	}
+}
+
 // Every other document keeps rule 3 as written.
 func TestDirtyVerifiedDocs_OtherDocumentsNeedAFullPass(t *testing.T) {
 	for _, c := range []struct{ typ, doc string }{{"blueprint", "draft.md"}, {"fix", "diagnosis.md"}, {"blueprint", "fix-spec.md"}} {

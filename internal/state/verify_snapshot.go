@@ -284,14 +284,33 @@ func DescribeDirty(root, recipeID string, dirty []string) string {
 	return strings.Join(parts, "; ")
 }
 
+// VerifiedRevision is the revision of doc that rule 3 counts as verified:
+// its last full pass's, or what a clean delta chain absorbed since
+// (deltaAbsorbs).  "" when no full pass recorded one.  Text with this hash
+// passes rule 3; any other text of doc is a modification.
+func VerifiedRevision(root, recipeID string, entries []VerifyLogEntry, doc string) string {
+	want, ok := LastFullPassHashes(entries)[doc]
+	if !ok {
+		return ""
+	}
+	return verifiedRevision(root, recipeID, entries, doc, want)
+}
+
+// verifiedRevision is want, the last full pass's revision of doc, or what
+// a delta chain absorbed since.
+func verifiedRevision(root, recipeID string, entries []VerifyLogEntry, doc, want string) string {
+	if deltaAbsorbs(root, recipeID, doc) {
+		if h, ok := LastDeltaChain(VerifyEntriesForDoc(entries, doc)).AbsorbedHash(); ok {
+			return h
+		}
+	}
+	return want
+}
+
 // ownTextChanged reports whether doc's own text differs from the text its
 // rounds verified: want, or what a delta chain absorbed since.
 func ownTextChanged(root, recipeID string, entries []VerifyLogEntry, paths map[string]string, doc, want string) bool {
-	if deltaAbsorbs(root, recipeID, doc) {
-		if h, ok := LastDeltaChain(VerifyEntriesForDoc(entries, doc)).AbsorbedHash(); ok {
-			want = h
-		}
-	}
+	want = verifiedRevision(root, recipeID, entries, doc, want)
 	// Where the round said it read the document, if it said. A
 	// basename joined to the recipe directory is the fallback, and
 	// was the only rule — which silently exempted every verified

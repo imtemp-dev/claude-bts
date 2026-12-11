@@ -194,7 +194,13 @@ ASSESS determines what to do next based on the document's current state.
    `[CONVERGENCE FAILED]` means the convergence budget is exhausted —
    the round was logged, but do NOT start another IMPROVE cycle. Report
    the message and its stagnant finding IDs to the user and stop (this
-   is the `[CONVERGENCE FAILED]` intervention point below).
+   is the `[CONVERGENCE FAILED]` intervention point below).  A non-zero
+   exit carrying `[ROUND CAP]` means `verify.max_rounds` stopped the
+   loop: the round was logged; do not start another IMPROVE cycle and
+   do not edit draft.md.  Tell the user and follow what it printed: the
+   order that finishes with the findings open, after its way out (a
+   restore, or one full verify round) when no override can apply to the
+   capped round (see Human Intervention Points).
 7b. **Defend before you improve** — only when the round recorded
    critical + major > 0. Run `Skill("bts-defend")` with arguments
    `{id} --doc draft.md`. It runs as the `bts-defender` agent (sonnet) over
@@ -525,7 +531,9 @@ and assess behavior.
    that many consecutive rounds without progress on
    `(critical, major, minor_resolvable)` the command exits non-zero with
    `[CONVERGENCE FAILED]` and names the stagnant finding IDs. Stop the
-   loop there and ask the user. See `bts-verification-protocol.md §
+   loop there and ask the user. `verify.max_rounds` (default 6) counts
+   rounds and stops the loop with `[ROUND CAP]`, whose printed order
+   finishes with the findings open. See `bts-verification-protocol.md §
    Convergence`.
 1a. **Round scope.** The first verification of a document is a full
    pass. Later rounds may be `--scope delta` (changed sections plus
@@ -629,13 +637,19 @@ After each action:
 
 ### Finalization
 
-When the precheck or /assess declares Level 3 achieved AND /sync-check passes:
+When the precheck or /assess declares Level 3 achieved AND /sync-check passes,
+or a stopped loop's order has reached this step:
 0. **Confirm the last round was a full pass.** If the most recent verify
    entry for draft.md used `--scope delta`, run one more /bts-verify at
    full scope and record it with `--scope full` first. The precheck
    reports this as `action: VERIFY` with a "delta pass" reason; the stop
-   hook blocks DONE on it either way.
-1. Copy `draft.md` to `final.md`
+   hook blocks DONE on it either way.  On a stopped loop's path, skip
+   this step: the order's grants record the decision on the stopped
+   round, and it says when a full round is needed first.
+1. Copy `draft.md` to `final.md`, unless a stopped loop's order
+   ([ROUND CAP], or finishing open after [CONVERGENCE FAILED]) already
+   wrote final.md from this draft.md with the open findings under its
+   Known Uncertainties: keep that one.
 2. Run Skill("bts-status") with arguments: {id}
    This updates project-status.md, roadmap.md, and project-map.md.
 3. Output `<bts>DONE</bts>`
@@ -661,6 +675,16 @@ The loop pauses ONLY when:
 - **[DECISION REQUIRED]**: A technical choice needs human judgment
 - **[CONVERGENCE FAILED]**: Same issues persist after N iterations
 - **[DEBATE DEADLOCK]**: Experts can't agree after 3 rounds
+
+**[ROUND CAP]** is not a pause: tell the user the loop stopped at the cap
+and which findings are open, then follow the order `bts recipe log`
+printed, in its order (`bts recipe assess-precheck {id}` prints it
+again, from where it stands).  Leave draft.md as the capped round read
+it: an edit takes it off that text, and no override applies after it.
+When none can apply to the capped round (draft.md changed since it, or
+it was a delta round on text edited since the last full pass), the
+report names the way out first, a restore or one full verify round, and
+the order follows it.
 
 Any other reason to stop (including "let the user know what happened") is NOT valid.
 Progress is tracked in changelog.jsonl and the user can check `/status` at any time.

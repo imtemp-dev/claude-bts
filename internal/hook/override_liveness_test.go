@@ -192,8 +192,12 @@ func TestOverrideLiveness_ADoneGrantOnADeltaRoundDoesNotPassRevertedText(t *test
 	if out == nil || out.Decision != "block" {
 		t.Fatalf("draft.md is back to the text whose full pass found two criticals, which no grant weighed: DONE must block")
 	}
-	if !strings.Contains(out.Reason, "No override granted now can get DONE through") || !strings.Contains(out.Reason, "Restore the text the round read") {
-		t.Errorf("the block must say why no grant helps and name the ways out, got %q", out.Reason)
+	// Putting back B, the text the delta round read, is no way out: rule 3
+	// then blocks, since the last full pass read A.  So the block names the
+	// full round alone (PR-C, the Fable review's finding 4).
+	if !strings.Contains(out.Reason, "No override granted now can get DONE through") ||
+		!strings.Contains(out.Reason, "Run a full verify round on the current text") || strings.Contains(out.Reason, "Restore") {
+		t.Errorf("the block must say why no grant helps and name the full round as the way out, not a restore, got %q", out.Reason)
 	}
 	if r, _ := state.LoadRecipeState(root, id); r.Phase != "verify" {
 		t.Errorf("a blocked DONE leaves the recipe in verify, got %q", r.Phase)

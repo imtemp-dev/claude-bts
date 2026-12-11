@@ -1,0 +1,696 @@
+package engine
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+
+	"github.com/imtemp-dev/claude-bts/internal/state"
+)
+
+const loopStopDraft = "# Draft\n\n## Overview\n\nText.\n"
+
+// loopStopFixture is a recipe of type typ whose verify loop the round cap
+// stopped: three full rounds on draft.md, each with the same two majors
+// and a deferred minor, the third logged failed by verify.max_rounds=3.
+func loopStopFixture(t *testing.T, typ string) (root, id string) {
+	t.Helper()
+	root, id = t.TempDir(), "r-stop"
+	dir := state.RecipeDir(root, id)
+	for _, d := range []string{dir, filepath.Join(root, ".bts", "config")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(t, root, 3)
+	h := writeHashed(t, filepath.Join(dir, "draft.md"), loopStopDraft)
+	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: typ, Phase: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		logLoopRound(t, root, id, &state.VerifyLogEntry{Iteration: i, Major: 2, MinorDeferred: 1, Doc: "draft.md",
+			FullPass: true, DocHash: h, Dimensions: []string{"verify", "audit"}, Status: "continue"}, i == 3)
+	}
+	if err := state.SaveVerifySnapshot(root, id, filepath.Join(dir, "draft.md")); err != nil {
+		t.Fatal(err)
+	}
+	return root, id
+}
+
+func writeSettings(t *testing.T, root string, maxRounds int) {
+	t.Helper()
+	body := fmt.Sprintf("verify:\n  max_iterations: 0\n  max_rounds: %d\n", maxRounds)
+	if err := os.WriteFile(filepath.Join(root, ".bts", "config", "settings.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// logLoopRound records e with its findings in the ledger; capped marks it
+// failed by the round cap.
+func logLoopRound(t *testing.T, root, id string, e *state.VerifyLogEntry, capped bool) {
+	t.Helper()
+	if capped {
+		e.Status, e.FailedBy, e.RoundCap = "failed", state.FailedByRoundCap, 3
+	}
+	reported := []state.ReportedFinding{
+		{Severity: "major", Title: "retry bound unstated", Anchor: "retry"},
+		{Severity: "major", Title: "lock order unstated", Anchor: "lock"},
+	}
+	if _, err := state.SyncFindings(root, id, e, reported, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, e); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readStop(t *testing.T, root, id string) LoopStop {
+	t.Helper()
+	r, err := state.LoadRecipeState(root, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, ok := ReadLoopStop(root, r)
+	if !ok {
+		t.Fatal("ReadLoopStop: the loop has not stopped")
+	}
+	return s
+}
+
+func owedIDs(t *testing.T, root, id string) []string {
+	t.Helper()
+	states, err := state.LoadFindings(root, id, "draft.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, s := range states {
+		if state.NotClosed(s.Status) {
+			ids = append(ids, s.ID)
+		}
+	}
+	return ids
+}
+
+var grantGateRe = regexp.MustCompile(`bts recipe override grant \S+ --gate (\S+)`)
+
+func printedGrants(remedy string) []string {
+	var gates []string
+	for _, m := range grantGateRe.FindAllStringSubmatch(remedy, -1) {
+		gates = append(gates, m[1])
+	}
+	return gates
+}
+
+// The grants are exactly the gates DONE names on the stopped round, each
+// naming the round's open findings and no others, and the remedy ends with
+// what comes after for the recipe's type.
+func TestLoopStop_TheCapRemedyFitsTheRecipeType(t *testing.T) {
+	for typ, tail := range map[string]string{
+		"blueprint": "`/bts-implement r-stop`", "debug": "`/bts-implement r-stop`", "": "`/bts-implement r-stop`",
+		"design": "A design recipe has no implement phase", "analyze": "A analyze recipe has no implement phase",
+	} {
+		root, id := loopStopFixture(t, typ)
+		s := readStop(t, root, id)
+		if !s.Spec || !s.ByCap || s.Refusal != nil {
+			t.Fatalf("%q: stop = %+v, want the spec round stopped by the cap with grants open", typ, s)
+		}
+		remedy := s.Remedy()
+		want := "verification_not_passed,convergence_budget,absence_is_not_closure"
+		if got := strings.Join(printedGrants(remedy), ","); got != want {
+			t.Errorf("%q: grants %s, want exactly %s:\n%s", typ, got, want, remedy)
+		}
+		ids := owedIDs(t, root, id)
+		for _, g := range s.Grants {
+			if strings.Join(g.Findings, ",") != strings.Join(ids, ",") {
+				t.Errorf("%q: %s excuses %v, want the round's open findings %v", typ, g.Gate, g.Findings, ids)
+			}
+		}
+		if !strings.Contains(remedy, tail) {
+			t.Errorf("%q: the remedy does not end with %q:\n%s", typ, tail, remedy)
+		}
+		if (typ == "design" || typ == "analyze") && strings.Contains(remedy, "/bts-implement") {
+			t.Errorf("%q has no implement phase:\n%s", typ, remedy)
+		}
+		if got := strings.Contains(remedy, "`bts sync-check r-stop`"); got != (typ == "blueprint") {
+			t.Errorf("%q: the sync-check step is printed=%v, want it for a blueprint only:\n%s", typ, got, remedy)
+		}
+		if strings.Contains(remedy, "<bts>") || strings.Contains(s.Summary(), "<bts>") {
+			t.Errorf("%q: a literal marker in the remedy (#204):\n%s", typ, remedy)
+		}
+		if strings.Index(remedy, "Copy draft.md to final.md") > strings.Index(remedy, "bts recipe override grant") {
+			t.Errorf("%q: the grants come before final.md is written:\n%s", typ, remedy)
+		}
+	}
+}
+
+// A build or fix recipe's DONE does not read the round's status: no grant
+// of a round gate gets it through, and its remedy stays as it was.
+func TestLoopStop_BuildAndFixGrantNothing(t *testing.T) {
+	for _, typ := range []string{"build", "fix"} {
+		root, id := loopStopFixture(t, typ)
+		s := readStop(t, root, id)
+		remedy := s.Remedy()
+		if s.Spec || len(printedGrants(remedy)) > 0 || !strings.Contains(remedy, "start implementing") {
+			t.Errorf("%q: want today's remedy with no grant, got:\n%s", typ, remedy)
+		}
+	}
+}
+
+// A cap on another document does not hold DONE on draft.md: its remedy
+// grants nothing and carries the findings into draft.md, while draft.md's
+// own loop runs.  While draft.md's loop is stopped too, draft.md's stop is
+// the one the printers read, and the other document's findings go to
+// final.md, since an edit to draft.md would take it off the text its
+// order grants on.
+func TestLoopStop_ACapOnAnotherDocumentGrantsNothing(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	dir := state.RecipeDir(root, id)
+	hd, _, _ := state.FileContentHash(filepath.Join(dir, "draft.md"))
+	h := writeHashed(t, filepath.Join(dir, "wireframe.md"), "# Wireframe\n")
+	wireframeCap := &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "wireframe.md", FullPass: true,
+		DocHash: h, Dimensions: []string{"verify"}}
+	logLoopRound(t, root, id, wireframeCap, true)
+
+	s := readStop(t, root, id)
+	if !s.Spec || s.Round.Doc != "draft.md" {
+		t.Fatalf("both loops stopped: the stop read is round %d of %s, want draft.md's", s.Round.Iteration, s.Round.Doc)
+	}
+	r, _ := state.LoadRecipeState(root, id)
+	other := LoopStopAt(root, r, *wireframeCap).Remedy()
+	if len(printedGrants(other)) > 0 || !strings.Contains(other, "into final.md's '## Known Uncertainties'") ||
+		!strings.Contains(other, "leaving draft.md as its round read it") {
+		t.Errorf("wireframe.md capped while draft.md's loop is stopped: want its findings into final.md, draft.md left:\n%s", other)
+	}
+
+	// draft.md's loop going again: a clean full round after the cap.
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{Iteration: 4, Doc: "draft.md", FullPass: true, DocHash: hd,
+		Dimensions: []string{"verify", "audit"}, Status: "continue"}); err != nil {
+		t.Fatal(err)
+	}
+	logLoopRound(t, root, id, &state.VerifyLogEntry{Iteration: 5, Major: 2, Doc: "wireframe.md", FullPass: true,
+		DocHash: h, Dimensions: []string{"verify"}}, true)
+	s = readStop(t, root, id)
+	remedy := s.Remedy()
+	if s.Spec || len(printedGrants(remedy)) > 0 || !strings.Contains(remedy, "Stop verifying wireframe.md") ||
+		!strings.Contains(remedy, "draft.md's '## Known Uncertainties'") {
+		t.Errorf("a cap on wireframe.md: want no grant, its findings into draft.md, got:\n%s", remedy)
+	}
+}
+
+// A gate whose override is in force on the round is not granted again,
+// and the remedy says the decision is recorded.  A revoked grant, or one
+// pinned to another revision, is not in force.
+func TestLoopStop_OnlyGrantsInForceCountAsRecorded(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	h, _, _ := state.FileContentHash(filepath.Join(state.RecipeDir(root, id), "draft.md"))
+	ids := owedIDs(t, root, id)
+	grant := func(rec state.OverrideRecord) {
+		t.Helper()
+		rec.Timestamp = "2026-12-11T00:00:00Z"
+		if err := state.AppendOverride(root, id, &rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grant(state.OverrideRecord{Gate: "convergence_budget", Doc: "draft.md", DocHash: "sha256:other", Findings: ids, Reason: "stale"})
+	grant(state.OverrideRecord{Gate: "absence_is_not_closure", Doc: "draft.md", DocHash: h, Findings: ids, Reason: "x"})
+	grant(state.OverrideRecord{Gate: "absence_is_not_closure", Doc: "draft.md", Revoked: true, Reason: "taken back"})
+	grant(state.OverrideRecord{Gate: "falsifier_assigned", Doc: "draft.md", DocHash: h, Reason: "not a round gate"})
+	if s := readStop(t, root, id); len(s.InForce) != 0 || len(s.Grants) != 3 {
+		t.Fatalf("stale, revoked and other gates' grants count as recorded: in force %v, grants %d", s.InForce, len(s.Grants))
+	}
+
+	grant(state.OverrideRecord{Gate: "verification_not_passed", Doc: "draft.md", DocHash: h, Findings: ids, Reason: "cap"})
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	if strings.Join(s.InForce, ",") != "verification_not_passed" || !strings.Contains(remedy, "is recorded (verification_not_passed)") {
+		t.Fatalf("in force %v; remedy:\n%s", s.InForce, remedy)
+	}
+	if got := strings.Join(printedGrants(remedy), ","); got != "convergence_budget,absence_is_not_closure" {
+		t.Errorf("grants %s, want the two not in force:\n%s", got, remedy)
+	}
+}
+
+// Step 2 says where final.md stands: missing, written from this draft.md,
+// or written from other text, which is deleted first.
+func TestLoopStop_StepTwoReadsFinalMd(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	final := filepath.Join(state.RecipeDir(root, id), "final.md")
+	for _, tc := range []struct {
+		body, want string
+	}{
+		{"", "Copy draft.md to final.md"},
+		{loopStopDraft + "\n## Known Uncertainties\n\n### U-001: retry\nOpens-with: go test\n", "final.md is draft.md with its '## Known Uncertainties'"},
+		{"# Draft\n\n## Overview\n\nAn older text.\n\n## Known Uncertainties\n", "delete it, copy draft.md to final.md"},
+	} {
+		_ = os.Remove(final)
+		if tc.body != "" {
+			if err := os.WriteFile(final, []byte(tc.body), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if remedy := readStop(t, root, id).Remedy(); !strings.Contains(remedy, tc.want) {
+			t.Errorf("final.md %q: want %q in:\n%s", tc.body, tc.want, remedy)
+		}
+	}
+}
+
+// After an edit to draft.md no grant applies to the round: the remedy
+// names the exits, the restore only when the snapshot is the round's text,
+// and prints no grant.
+func TestLoopStop_AnEditedDraftNamesTheExits(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	dir := state.RecipeDir(root, id)
+	if err := os.WriteFile(filepath.Join(dir, "draft.md"), []byte(loopStopDraft+"\nedited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	restore := "`cp .bts/local/recipes/r-stop/verify-snapshots/draft.md .bts/specs/recipes/r-stop/draft.md`"
+	if s.Refusal == nil || len(printedGrants(remedy)) > 0 || !strings.Contains(remedy, restore) ||
+		!strings.Contains(remedy, "full verify round on the current text") {
+		t.Fatalf("an edited draft: want the restore %s and the full round, no grant:\n%s", restore, remedy)
+	}
+	if err := os.WriteFile(state.VerifySnapshotPath(root, id, "draft.md"), []byte("# another text\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if remedy := readStop(t, root, id).Remedy(); strings.Contains(remedy, "`cp ") {
+		t.Errorf("a snapshot that is not the round's text is named as a restore:\n%s", remedy)
+	}
+}
+
+// The restore writes where the round read the document, which need not be
+// the recipe's directory.
+func TestRestoreCommand_WritesWhereTheRoundReadIt(t *testing.T) {
+	root, id, _, hDocs := roundSubjectFixture(t)
+	docs := filepath.Join(root, "docs", "draft.md")
+	if err := state.SaveVerifySnapshot(root, id, docs); err != nil {
+		t.Fatal(err)
+	}
+	writeHashed(t, docs, "# edited after the round\n")
+	e := &state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocPath: "docs/draft.md", DocHash: hDocs}
+	want := "cp .bts/local/recipes/r-001-round/verify-snapshots/draft.md docs/draft.md"
+	if got := RestoreCommand(root, id, RoundSubject(root, id, e)); got != want {
+		t.Errorf("restore = %q, want %q", got, want)
+	}
+}
+
+// A path the shell would split is quoted, so the command runs as printed.
+func TestRestoreCommand_QuotesAPathTheShellWouldSplit(t *testing.T) {
+	root, id := t.TempDir(), "r-stop"
+	doc := filepath.Join(root, "my docs", "draft.md")
+	if err := os.MkdirAll(filepath.Dir(doc), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	h := writeHashed(t, doc, "# round text\n")
+	if err := state.SaveVerifySnapshot(root, id, doc); err != nil {
+		t.Fatal(err)
+	}
+	writeHashed(t, doc, "# edited\n")
+	e := &state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocPath: "my docs/draft.md", DocHash: h}
+	want := "cp .bts/local/recipes/r-stop/verify-snapshots/draft.md 'my docs/draft.md'"
+	if got := RestoreCommand(root, id, RoundSubject(root, id, e)); got != want {
+		t.Errorf("restore = %q, want %q", got, want)
+	}
+}
+
+// The grants name the round's document's open findings only: not one
+// dismissed, and not another document's.
+func TestLoopStop_GrantsNameOnlyTheRoundsOpenFindings(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	ids := owedIDs(t, root, id)
+	if err := state.DismissFinding(root, id, ids[0], "not a defect"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.SyncFindings(root, id, &state.VerifyLogEntry{Iteration: 1, Doc: "wireframe.md"},
+		[]state.ReportedFinding{{Severity: "major", Title: "a wireframe gap", Anchor: "w"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range readStop(t, root, id).Grants {
+		if strings.Join(g.Findings, ",") != ids[1] {
+			t.Errorf("%s excuses %v, want only %s", g.Gate, g.Findings, ids[1])
+		}
+	}
+}
+
+// A blueprint whose spec names an invariant with no falsifier owes that
+// grant too, on final.md, so after step 2; open decisions and other edited
+// documents come before the marker.
+func TestLoopStop_FalsifierAndOtherBlockersAreListed(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	dir := state.RecipeDir(root, id)
+	body := loopStopDraft + "\n## Invariants\n\nINV-1: one writer at a time.\n"
+	h := writeHashed(t, filepath.Join(dir, "draft.md"), body)
+	logLoopRound(t, root, id, &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "draft.md", FullPass: true, DocHash: h,
+		Dimensions: []string{"verify", "audit"}}, true)
+	hw := writeHashed(t, filepath.Join(dir, "wireframe.md"), "# Wireframe\n")
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{Iteration: 1, Doc: "wireframe.md", FullPass: true,
+		DocHash: hw, Status: "converged"}); err != nil {
+		t.Fatal(err)
+	}
+	writeHashed(t, filepath.Join(dir, "wireframe.md"), "# Wireframe, edited\n")
+	// The wireframe round is the log's last and did not fail: the stop is
+	// read on the draft.md round, as the DONE path reads it.
+	if _, err := state.HoldDecision(root, id, &state.DecisionEvent{Key: "scope", Question: "q?", Status: "open"}); err != nil {
+		t.Fatal(err)
+	}
+	s := readStop(t, root, id)
+	if s.Round.Doc != "draft.md" || s.Round.Iteration != 4 {
+		t.Fatalf("the stop is round %d of %s, want draft.md's round 4", s.Round.Iteration, s.Round.Doc)
+	}
+	remedy := s.Remedy()
+	gates := printedGrants(remedy)
+	// The note is a shell comment on its own line, so the grant line runs
+	// as printed.
+	if len(gates) != 4 || gates[3] != "falsifier_assigned" ||
+		!regexp.MustCompile(`(?m)^\s*# after step 2, since it reads final\.md:\n\s*bts recipe override grant r-stop --gate falsifier_assigned --no-findings --reason "[^"]*"$`).MatchString(remedy) {
+		t.Errorf("want the falsifier grant last, --no-findings, after step 2, its line ending at the reason:\n%s", remedy)
+	}
+	// Rule 3 on wireframe.md: a full round, or its verified text back; not
+	// a delta round, which does not clear it.
+	for _, want := range []string{"resolve the open decision scope",
+		"run a full verify round on wireframe.md (rule 3 takes no override, and a delta round does not clear it), or put back the text its last full pass read"} {
+		if !strings.Contains(remedy, want) {
+			t.Errorf("want %q before the marker:\n%s", want, remedy)
+		}
+	}
+}
+
+// A document stale only because a document its round read changed has
+// its verified text already: no restore clears it, only a full round.
+func TestLoopStop_AStaleReviewIsClearedOnlyByAFullRound(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	dir := state.RecipeDir(root, id)
+	hd := writeHashed(t, filepath.Join(dir, "domain.md"), "# Domain\n")
+	hw := writeHashed(t, filepath.Join(dir, "wireframe.md"), "# Wireframe\n")
+	if err := state.AppendVerifyLog(root, id, &state.VerifyLogEntry{Iteration: 1, Doc: "wireframe.md", FullPass: true,
+		DocHash: hw, CitedHashes: map[string]string{"domain.md": hd}, Status: "converged"}); err != nil {
+		t.Fatal(err)
+	}
+	writeHashed(t, filepath.Join(dir, "domain.md"), "# Domain, edited\n")
+	remedy := readStop(t, root, id).Remedy()
+	line := ""
+	for _, l := range strings.Split(remedy, "\n") {
+		if strings.Contains(l, "on wireframe.md") {
+			line = l
+		}
+	}
+	if !strings.Contains(line, "run a full verify round on wireframe.md") || strings.Contains(line, "put back") {
+		t.Errorf("wireframe.md's own text is its verified text: want the full round alone, got %q in:\n%s", line, remedy)
+	}
+}
+
+// The budget asks the user first: the question is held, nothing granted
+// before the answer, and the answer is each grant's reason.
+func TestLoopStop_TheBudgetAsksBeforeGranting(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	dir := state.RecipeDir(root, id)
+	h, _, _ := state.FileContentHash(filepath.Join(dir, "draft.md"))
+	e := &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "draft.md", FullPass: true, DocHash: h,
+		Dimensions: []string{"verify", "audit"}, Status: "failed", FailedBy: state.FailedByConvergence, Budget: 3}
+	if _, err := state.SyncFindings(root, id, e, []state.ReportedFinding{
+		{Severity: "major", Title: "retry bound unstated", Anchor: "retry"},
+		{Severity: "major", Title: "lock order unstated", Anchor: "lock"}}, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.AppendVerifyLog(root, id, e); err != nil {
+		t.Fatal(err)
+	}
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	if s.ByCap || !strings.Contains(remedy, "bts recipe decision hold r-stop") || !strings.Contains(remedy, "grant nothing before they answer") {
+		t.Fatalf("the budget's remedy does not ask first:\n%s", remedy)
+	}
+	if strings.Contains(remedy, "round cap verify.max_rounds") || !strings.Contains(remedy, `--reason "<the user's answer>"`) {
+		t.Errorf("the budget's grants must take the user's answer as reason:\n%s", remedy)
+	}
+}
+
+// The summary is one line a JSON string carries as is, for every kind.
+func TestLoopStop_TheSummaryIsOneLine(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	summaries := []string{readStop(t, root, id).Summary()}
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "draft.md"), []byte("edited\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	summaries = append(summaries, readStop(t, root, id).Summary())
+	root, id = loopStopFixture(t, "build")
+	summaries = append(summaries, readStop(t, root, id).Summary())
+	root, id = deltaCappedFixture(t)
+	summaries = append(summaries, readStop(t, root, id).Summary())
+	root, id = unscopedCappedFixture(t)
+	summaries = append(summaries, readStop(t, root, id).Summary())
+	for _, s := range summaries {
+		if strings.ContainsAny(s, "\n\"<>") {
+			t.Errorf("summary is not one plain line: %q", s)
+		}
+	}
+}
+
+// deltaCappedFixture is loopStopFixture with a fourth round, a delta round
+// on draft.md edited since its full passes, logged failed by the cap.
+func deltaCappedFixture(t *testing.T) (root, id string) {
+	t.Helper()
+	root, id = loopStopFixture(t, "blueprint")
+	writeSettings(t, root, 4)
+	h := writeHashed(t, filepath.Join(state.RecipeDir(root, id), "draft.md"), loopStopDraft+"\nedited before round 4\n")
+	e := &state.VerifyLogEntry{Iteration: 4, Major: 2, Doc: "draft.md", DocHash: h, Dimensions: []string{"verify", "audit"}}
+	logLoopRound(t, root, id, e, true)
+	return root, id
+}
+
+// unscopedCappedFixture is a recipe whose rounds recorded no document and
+// no revision (logged without --doc), the third failed by the cap.
+func unscopedCappedFixture(t *testing.T) (root, id string) {
+	t.Helper()
+	root, id = t.TempDir(), "r-stop"
+	dir := state.RecipeDir(root, id)
+	for _, d := range []string{dir, filepath.Join(root, ".bts", "config")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(t, root, 3)
+	writeHashed(t, filepath.Join(dir, "draft.md"), loopStopDraft)
+	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: "design", Phase: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		e := &state.VerifyLogEntry{Iteration: i, Major: 2, Status: "continue"}
+		if i == 3 {
+			e.Status, e.FailedBy, e.RoundCap = "failed", state.FailedByRoundCap, 3
+		}
+		if err := state.AppendVerifyLog(root, id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, id
+}
+
+// [ROUND CAP]'s headline says another round is not the answer only where
+// the order applies; where no override can apply to the round, the way
+// out (a restore, or one more full round) comes first.
+func TestLoopStop_TheHeadlineFollowsTheWayOut(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	if h := readStop(t, root, id).CapHeadline(); !strings.Contains(h, "another round is not the answer") {
+		t.Errorf("at the cap: %q", h)
+	}
+	for name, fixture := range map[string]func(*testing.T) (string, string){
+		"capped on a delta round on edited text": deltaCappedFixture,
+		"capped on a round with no revision":     unscopedCappedFixture,
+	} {
+		root, id = fixture(t)
+		if h := readStop(t, root, id).CapHeadline(); strings.Contains(h, "another round is not the answer") ||
+			!strings.Contains(h, "the way out below comes first") {
+			t.Errorf("%s, whose way out is a full round: %q", name, h)
+		}
+	}
+}
+
+// A restore is offered only where the round's text passes rule 3 too: the
+// round's revision is the one rule 3 counts as verified.  After a delta
+// round on edited text, the way out is the full round alone, in the
+// remedy and the summary.
+func TestLoopStop_ARestoreIsOfferedOnlyWhereItClearsRuleThree(t *testing.T) {
+	root, id := deltaCappedFixture(t)
+	dir := state.RecipeDir(root, id)
+	round4, _ := os.ReadFile(filepath.Join(dir, "draft.md"))
+
+	for _, tc := range []struct{ name, text string }{
+		{"rule 3 holds the round's text", string(round4)},
+		{"edited after the round", string(round4) + "\nedited after the cap\n"},
+	} {
+		if err := os.WriteFile(filepath.Join(dir, "draft.md"), []byte(tc.text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		s := readStop(t, root, id)
+		remedy, summary := s.Remedy(), s.Summary()
+		if s.Refusal == nil || strings.Contains(remedy, "Restore") || strings.Contains(remedy, "`cp ") ||
+			!strings.Contains(remedy, "full verify round on the current text") {
+			t.Errorf("%s: want the full round alone, no restore:\n%s", tc.name, remedy)
+		}
+		if strings.Contains(summary, "restore") || !strings.Contains(summary, "run one more full verify round on the current text") {
+			t.Errorf("%s: the summary must name the same way out: %q", tc.name, summary)
+		}
+		if strings.Contains(remedy, "Delete final.md") {
+			t.Errorf("%s: no final.md was written, so none is to delete:\n%s", tc.name, remedy)
+		}
+	}
+
+	// A restorable round with final.md written: deleting final.md belongs to
+	// the full-round exit only, since after the restore it is still right.
+	root, id = loopStopFixture(t, "blueprint")
+	dir = state.RecipeDir(root, id)
+	draft, _ := os.ReadFile(filepath.Join(dir, "draft.md"))
+	writeHashed(t, filepath.Join(dir, "final.md"), string(draft)+"\n## Known Uncertainties\n\n### U-001: retry\nOpens-with: go test\n")
+	if err := os.WriteFile(filepath.Join(dir, "draft.md"), append(draft, []byte("\nedited\n")...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s := readStop(t, root, id)
+	if remedy := s.Remedy(); !strings.Contains(remedy, "`cp ") ||
+		!strings.Contains(remedy, "If you run the full round instead of restoring, delete final.md as well") {
+		t.Errorf("restorable, final.md written: want the restore, and final.md deleted on the full round only:\n%s", remedy)
+	}
+	if summary := s.Summary(); !strings.Contains(summary, "restore its text or run one more full verify round") {
+		t.Errorf("restorable: the summary must offer the restore: %q", summary)
+	}
+}
+
+// A round that recorded no revision cannot be recorded again at the cap
+// (the same content): the way out is one more full round recorded with
+// its document.
+func TestLoopStop_ARoundWithNoRevisionTakesAFullRoundWithItsDocument(t *testing.T) {
+	root, id := unscopedCappedFixture(t)
+	s := readStop(t, root, id)
+	remedy := s.Remedy()
+	want := "--doc .bts/specs/recipes/r-stop/draft.md --scope full"
+	if s.Refusal == nil || strings.Contains(remedy, "Record the round again") || !strings.Contains(remedy, want) ||
+		len(printedGrants(remedy)) > 0 {
+		t.Errorf("no revision recorded: want one more full round with %q, no grant:\n%s", want, remedy)
+	}
+	if summary := s.Summary(); !strings.Contains(summary, "recorded with --doc") {
+		t.Errorf("the summary must name the same way out: %q", summary)
+	}
+}
+
+// A round whose block listed no findings array leaves the ledger nothing
+// to name: the grants take --no-findings, which grant accepts, and step 2
+// says where the findings are, rather than print a placeholder that is not
+// a command.
+func TestLoopStop_AnEmptyLedgerGrantsWithNoFindings(t *testing.T) {
+	root, id := t.TempDir(), "r-stop"
+	dir := state.RecipeDir(root, id)
+	for _, d := range []string{dir, filepath.Join(root, ".bts", "config")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeSettings(t, root, 3)
+	h := writeHashed(t, filepath.Join(dir, "draft.md"), loopStopDraft)
+	if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: "design", Phase: "verify"}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 1; i <= 3; i++ {
+		e := &state.VerifyLogEntry{Iteration: i, Major: 2, Doc: "draft.md", FullPass: true, DocHash: h,
+			Dimensions: []string{"verify", "audit"}, Status: "continue"}
+		if i == 3 {
+			e.Status, e.FailedBy, e.RoundCap = "failed", state.FailedByRoundCap, 3
+		}
+		if err := state.AppendVerifyLog(root, id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	remedy := readStop(t, root, id).Remedy()
+	if strings.Contains(remedy, "<F-") || !strings.Contains(remedy, "--gate verification_not_passed --no-findings") ||
+		!strings.Contains(remedy, "the ledger holds no open finding on draft.md to name") {
+		t.Errorf("an empty ledger: want --no-findings and step 2 naming where the findings are:\n%s", remedy)
+	}
+}
+
+// Past the spec loop the stop is history: DONE passed, and nothing is
+// left of the order.
+func TestLoopStop_AfterDoneNothingIsStopped(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	for _, phase := range []string{"finalize", "implement", "complete"} {
+		if err := state.SaveRecipeState(root, &state.RecipeState{ID: id, Type: "blueprint", Phase: phase}); err != nil {
+			t.Fatal(err)
+		}
+		r, _ := state.LoadRecipeState(root, id)
+		if _, ok := ReadLoopStop(root, r); ok {
+			t.Errorf("phase %s: the loop still reads as stopped", phase)
+		}
+	}
+}
+
+// Where the order does not apply, DONE's convergence_budget block says
+// what holds: a raised cap lets the next round run, and otherwise the
+// protocol's order, not a precheck that does not print it there.
+func TestSpecRoundGates_TheCapBodyFitsWhereItIsRead(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	body := func() string {
+		_, fails, _ := SpecRoundGates(root, id)
+		for _, f := range fails {
+			if f.Gate == "convergence_budget" {
+				return f.Body
+			}
+		}
+		t.Fatal("no convergence_budget failure on a capped round")
+		return ""
+	}
+	if b := body(); strings.Contains(b, "assess-precheck") || !strings.Contains(b, "Another round is not the answer") {
+		t.Errorf("at the cap: %q", b)
+	}
+	writeSettings(t, root, 9)
+	if b := body(); strings.Contains(b, "assess-precheck") || !strings.Contains(b, "verify.max_rounds is now 9") ||
+		!strings.Contains(b, "run the next verify round") {
+		t.Errorf("cap raised to 9: %q", b)
+	}
+}
+
+// A spec stop the raised cap lifted gives way to another document's stop
+// that still holds, and that stop's remedy reads draft.md's loop as
+// running: its findings go into draft.md, as draft.md's own rounds judge
+// any edit.
+func TestLoopStop_ALiftedSpecStopGivesWayToAnotherDocument(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	writeSettings(t, root, 9)
+	h := writeHashed(t, filepath.Join(state.RecipeDir(root, id), "wireframe.md"), "# Wireframe\n")
+	wf := &state.VerifyLogEntry{Iteration: 1, Major: 2, Doc: "wireframe.md", FullPass: true, DocHash: h,
+		Dimensions: []string{"verify"}, Status: "failed", FailedBy: state.FailedByConvergence}
+	logLoopRound(t, root, id, wf, false)
+
+	s := readStop(t, root, id)
+	if s.Round.Doc != "wireframe.md" || s.Lifted != "" {
+		t.Fatalf("the stop read is round %d of %s (lifted %q), want wireframe.md's budget stop", s.Round.Iteration, s.Round.Doc, s.Lifted)
+	}
+	if remedy := s.Remedy(); strings.Contains(remedy, "stopped loop prints") {
+		t.Errorf("draft.md's loop runs again under the raised cap, yet the remedy sends wireframe.md's findings to its order:\n%s", remedy)
+	}
+	r, _ := state.LoadRecipeState(root, id)
+	capped := *wf
+	capped.FailedBy, capped.RoundCap = state.FailedByRoundCap, 1
+	writeSettings(t, root, 1)
+	if remedy := LoopStopAt(root, r, capped).Remedy(); !strings.Contains(remedy, "stopped loop prints") {
+		t.Errorf("with draft.md's cap back in force, wireframe.md's findings go to final.md:\n%s", remedy)
+	}
+	// A cap of 4 lifts draft.md's (3 rounds, capped at 3) and holds a
+	// wireframe.md round capped at 4.
+	writeSettings(t, root, 4)
+	capped.RoundCap = 4
+	if remedy := LoopStopAt(root, r, capped).Remedy(); strings.Contains(remedy, "stopped loop prints") ||
+		!strings.Contains(remedy, "draft.md's '## Known Uncertainties'") {
+		t.Errorf("draft.md's cap lifted, wireframe.md's holding: its findings go into draft.md:\n%s", remedy)
+	}
+}
+
+// Raising verify.max_rounds above the rounds recorded lifts the stop.
+func TestLoopStop_ARaisedCapLiftsIt(t *testing.T) {
+	root, id := loopStopFixture(t, "blueprint")
+	writeSettings(t, root, 9)
+	if s := readStop(t, root, id); s.Lifted != "9" {
+		t.Errorf("max_rounds raised to 9: Lifted = %q", s.Lifted)
+	}
+}

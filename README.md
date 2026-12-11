@@ -104,7 +104,7 @@ For a small change, express keeps what makes a build trustworthy — confirmed i
 
 ### Blueprint: when the design must be argued first
 
-`/bts-recipe-blueprint` sets direction the same way (intent, scope, research, domain model, architect, wireframe), then converges a prose spec before any code: draft → verify and audit ↗ → assess → improve, defend or debate → verify again. The loop ends at two consecutive clean passes over an unchanged spec. At the round cap (`verify.max_rounds`) the open findings move to `## Known Uncertainties` and implementation settles them; when rounds stop making progress (`verify.max_iterations`), the loop stops and asks you. The recipe then goes through the same implement and prove stages as the build recipe, without the falsifier steps.
+`/bts-recipe-blueprint` sets direction the same way (intent, scope, research, domain model, architect, wireframe), then converges a prose spec before any code: draft → verify and audit ↗ → assess → improve, defend or debate → verify again. The loop ends at two consecutive clean passes over an unchanged spec. At the round cap (`verify.max_rounds`) bts prints the order that finishes with the open findings in final.md's `## Known Uncertainties` and an override per gate on the capped round (after an edit that round did not read, a restore or one full round comes first), and implementation settles them; when rounds stop making progress (`verify.max_iterations`), the loop stops and asks you. The recipe then goes through the same implement and prove stages as the build recipe, without the falsifier steps.
 
 ## Recipes
 

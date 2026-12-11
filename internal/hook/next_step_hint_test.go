@@ -112,3 +112,23 @@ func TestNextStepHint_TestPhaseFollowsTheResumeTable(t *testing.T) {
 		t.Fatalf("every journey driven or deferred: code review is next, got %q", h)
 	}
 }
+
+// bts #29: a spec loop the round cap stopped is not resumed by assessing
+// the draft again.  The hint is the stop's summary, until the owner lifts
+// the cap.
+func TestNextStepHint_AStoppedLoopHintsItsRemedy(t *testing.T) {
+	root, id := setupStopRoot(t)
+	writeVerifyLog(t, root, id, []state.VerifyLogEntry{
+		{Iteration: 6, Major: 1, Doc: "draft.md", Status: "failed", RoundCap: 6, FailedBy: state.FailedByRoundCap,
+			DocHash: writeCappedDraft(t, root, id), FullPass: true},
+	})
+	if h := hintFor(t, root, id); !strings.Contains(h, "stopped at the round cap") || strings.Contains(h, "/bts-assess") {
+		t.Fatalf("a capped loop: want the stop's summary, got %q", h)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".bts", "config", "settings.yaml"), []byte("verify:\n  max_rounds: 0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if h := hintFor(t, root, id); !strings.Contains(h, "/bts-assess") {
+		t.Fatalf("the cap lifted: the loop resumes, got %q", h)
+	}
+}

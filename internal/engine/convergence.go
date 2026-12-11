@@ -223,31 +223,23 @@ func EvaluateConvergenceWithCap(entries []state.VerifyLogEntry, budget, roundCap
 	return v
 }
 
-// CapMessage renders the operator-facing [ROUND CAP] report, with the
-// remedy that fits the recipe's type (RoundCapRemedy).
-func (v ConvergenceVerdict) CapMessage(docBase, recipeType string) string {
-	return fmt.Sprintf(
+// CapMessage renders the operator-facing [ROUND CAP] report: its headline
+// and remedy are LoopStop's for the round the cap stopped (CapHeadline,
+// Remedy), which every other printer of the stop prints too (bts #29).
+// An empty headline is the plain one.
+func (v ConvergenceVerdict) CapMessage(docBase, headline, remedy string) string {
+	if headline == "" {
+		headline = "Stop verifying: another round is not the answer (bts-verification-protocol.md § Convergence)."
+	}
+	msg := fmt.Sprintf(
 		"[ROUND CAP] %s: %d verify rounds recorded (cap: verify.max_rounds=%d).\n"+
 			"  latest round : %s\n"+
-			"  Stop verifying. Move the open findings to '## Known Uncertainties' — each with the\n"+
-			"  command that would settle it (Opens-with:) — and %s\n"+
-			"  (bts-verification-protocol.md § Convergence).",
-		docBase, v.Rounds, v.RoundCap, v.Latest, RoundCapRemedy(recipeType))
-}
-
-// RoundCapRemedy is what a recipe does once verify.max_rounds has stopped
-// its verify loop.  A recipe with an implement phase starts implementing,
-// where a compiler and a test settle what another round would argue about;
-// a design or analyze recipe ends at its finalized document, so it
-// finalizes (bts #53).
-func RoundCapRemedy(recipeType string) string {
-	switch recipeType {
-	case "design", "analyze":
-		return "finalize: copy draft.md to final.md, as the recipe's Finalize step says. A " + recipeType +
-			" recipe has no implement phase; the open findings go on in the document to the recipe that builds on it."
+			"  %s",
+		docBase, v.Rounds, v.RoundCap, v.Latest, headline)
+	if remedy != "" {
+		msg += "\n" + remedy
 	}
-	return "start implementing. A compiler and a test run answer in seconds what another round would spend a full " +
-		"document read arguing about."
+	return msg
 }
 
 // EvaluateConvergence applies the budget to one document's history.

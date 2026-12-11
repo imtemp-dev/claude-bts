@@ -181,21 +181,19 @@ func TestRoundCap(t *testing.T) {
 	}
 }
 
-// bts #53: a design or analyze recipe ends at its finalized document, so
-// the round cap tells it to finalize; a recipe with an implement phase is
-// told to start implementing.
-func TestCapMessage_RemedyFitsTheRecipeType(t *testing.T) {
+// The [ROUND CAP] report names the cap and prints the headline and remedy
+// it is given, LoopStop's, as every other printer of the stop does (bts
+// #29; the remedy by recipe type is
+// TestLoopStop_TheCapRemedyFitsTheRecipeType).
+func TestCapMessage_PrintsTheRemedyItIsGiven(t *testing.T) {
 	v := ConvergenceVerdict{Rounds: 6, RoundCap: 6}
-	for recipeType, want := range map[string]string{
-		"design": "copy draft.md to final.md", "analyze": "copy draft.md to final.md",
-		"blueprint": "start implementing", "build": "start implementing", "fix": "start implementing", "": "start implementing",
-	} {
-		msg := v.CapMessage("draft.md", recipeType)
-		if !strings.Contains(msg, want) || !strings.Contains(msg, "verify.max_rounds=6") {
-			t.Errorf("%q: the cap message must name %q and the cap:\n%s", recipeType, want, msg)
-		}
-		if want != "start implementing" && strings.Contains(msg, "implementing") {
-			t.Errorf("%q has no implement phase:\n%s", recipeType, msg)
-		}
+	remedy := "Tell the user, then:\n  1. one\n  2. two"
+	msg := v.CapMessage("draft.md", "Headline given.", remedy)
+	if !strings.Contains(msg, "verify.max_rounds=6") || !strings.Contains(msg, "\n  Headline given.\n") ||
+		!strings.HasSuffix(msg, "\n"+remedy) {
+		t.Errorf("the cap message must name the cap, print the headline and end with the remedy:\n%s", msg)
+	}
+	if msg := v.CapMessage("draft.md", "", ""); !strings.Contains(msg, "another round is not the answer") {
+		t.Errorf("with no headline given the report keeps the plain one:\n%s", msg)
 	}
 }

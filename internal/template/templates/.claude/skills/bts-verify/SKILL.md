@@ -318,8 +318,9 @@ Division of labor — this fork has no Write tool and must not log:
    **This command can fail on purpose.** A non-zero exit with
    `[CONVERGENCE FAILED]` means the convergence budget is exhausted:
    the round IS logged, but the loop must stop and ask the user rather
-   than starting another IMPROVE cycle. See
-   `bts-verification-protocol.md § Convergence`.
+   than starting another IMPROVE cycle.  `[ROUND CAP]` is logged too:
+   the recipe follows the order it prints, which finishes with the
+   findings open. See `bts-verification-protocol.md § Convergence`.
 
 Do not hand-edit verify-log.jsonl, verification.md, or findings.jsonl.
 
