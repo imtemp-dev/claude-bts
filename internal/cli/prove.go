@@ -42,7 +42,7 @@ func init() {
 	proveRunCmd.Flags().StringSlice("evidence", nil, "File the drive must leave behind, relative to the project root (repeatable)")
 	proveRunCmd.Flags().String("verdict", "", `File the drive writes its checks to, relative to the project root: {"checks": [{"check": "...", "pass": true|false}]} (required)`)
 	_ = proveRunCmd.MarkFlagRequired("verdict")
-	proveRunCmd.Flags().Int("timeout", 900, "Seconds before the drive is killed")
+	proveRunCmd.Flags().Int("timeout", 900, "Seconds before the drive is stopped, waiting for a device or lane included: SIGTERM to its process group, so its TERM trap can clean up, then SIGKILL if any of it still runs 30s later")
 	_ = proveRunCmd.MarkFlagRequired("journey")
 	_ = proveRunCmd.MarkFlagRequired("cmd")
 	proveDeferCmd.Flags().String("journey", "", "Planned journey (required)")
