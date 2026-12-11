@@ -245,10 +245,15 @@ func loadPRContext(root, featureID, item string) (*prContext, error) {
 // baseFor is the branch the item's pull request targets: the base dispatch
 // chose (an unmerged dependency's branch when stacked), else the feature's.
 // Once that dependency's work reached the base branch, it is the base
-// branch (bts #148).
+// branch (bts #148), as it is once this attempt was restacked onto the
+// base branch: a restack in the window before a dispatch records the
+// merge reads it from GitHub (parentMerged, bts #214).
 func (pc *prContext) baseFor() string {
 	if b := branchOf(pc.f, pc.plan.ID); b != nil && b.Base != "" {
 		if b.BaseItem != "" && reachedBase(pc.f, b.BaseItem) {
+			return pc.f.BaseBranch
+		}
+		if rs := latestRestack(pc.ad); rs != nil && rs.ToRef == pc.f.BaseBranch {
 			return pc.f.BaseBranch
 		}
 		return b.Base
@@ -633,10 +638,12 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	// branch): gh pr create would fail on it.  The merge is read from that
 	// item's pull request instead (bts #214).
 	if b := branchOf(pc.f, item); existing == nil && b != nil && b.BaseItem != "" && base == b.Base && base != pc.f.BaseBranch && remoteBranchGone(root, base) {
-		merged, s := pc.parentMerged(b)
-		if !merged {
-			return nil, false, fmt.Errorf("item %s is stacked on %s, whose branch %s is gone from origin, and %s; the draft has no branch to target: ask the user how to go on",
-				item, b.BaseItem, base, parentPRText(b.BaseItem, s, pc.f.BaseBranch))
+		merged, why, err := pc.parentMerged(b)
+		switch {
+		case err != nil:
+			return nil, false, fmt.Errorf("item %s is stacked on %s, whose branch %s is gone from origin, and %s's pull request could not be read to see whether it merged (%v): run bts feature pr again", item, b.BaseItem, base, b.BaseItem, err)
+		case !merged:
+			return nil, false, fmt.Errorf("item %s is stacked on %s, whose branch %s is gone from origin, and %s; the draft has no branch to target: ask the user how to go on", item, b.BaseItem, base, why)
 		}
 		base = pc.f.BaseBranch
 	}
@@ -970,20 +977,25 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, fmt.Errorf("item %s was not stacked on another item", item)
 	}
 	underID := b.BaseItem
-	if under := branchOf(pc.f, underID); under != nil && under.Merged != nil && !reachedBase(pc.f, underID) {
-		return nil, fmt.Errorf("item %s is stacked on %s, which merged into %s, not %s", item, underID, under.Merged.Into, pc.f.BaseBranch)
-	}
-	if merged, s := pc.parentMerged(b); !merged {
-		return nil, fmt.Errorf("item %s is stacked on %s, and %s", item, underID, parentPRText(underID, s, pc.f.BaseBranch))
-	}
 	target := pc.f.BaseBranch
 	pr, _ := itemPR(pc.dir, it)
+	atts := Attempts(pc.dir, it)
+	// A retry after a failed retarget: the restack already ran on the
+	// merge, so it is not read again.
+	if pr != nil {
+		if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
+			return retarget(pc, pr, last)
+		}
+	}
+	merged, why, err := pc.parentMerged(b)
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("item %s is stacked on %s, whose pull request could not be read to see whether it merged (%v): run bts feature restack again", item, underID, err)
+	case !merged:
+		return nil, fmt.Errorf("item %s is stacked on %s, and %s", item, underID, why)
+	}
 	if pr == nil {
 		return restackUnopened(pc, b, target)
-	}
-	atts := Attempts(pc.dir, it)
-	if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
-		return retarget(pc, pr, last)
 	}
 	if err := rebaseReady(root); err != nil {
 		return nil, err
@@ -1115,40 +1127,36 @@ func onMergedParent(pc *prContext, b *ItemBranch, target string) (stale bool, fo
 // or, in the window before one records the merge, by that item's pull
 // request on GitHub, merged into the base branch (bts #214).  A worker's
 // command reads GitHub and writes nothing to feature.json; the next
-// dispatch records the merge.  s is the pull request's state when it was
-// read, else nil.
-func (pc *prContext) parentMerged(b *ItemBranch) (merged bool, s *PRState) {
-	if reachedBase(pc.f, b.BaseItem) {
-		return true, nil
+// dispatch records the merge.  When it has not, why says so for a
+// refusal; err is a failed read of the pull request, which says nothing
+// either way.
+func (pc *prContext) parentMerged(b *ItemBranch) (merged bool, why string, err error) {
+	id, base := b.BaseItem, pc.f.BaseBranch
+	if reachedBase(pc.f, id) {
+		return true, "", nil
 	}
-	if under := branchOf(pc.f, b.BaseItem); under != nil && under.Merged != nil {
-		return false, nil // recorded, into another branch
+	if under := branchOf(pc.f, id); under != nil && under.Merged != nil {
+		return false, fmt.Sprintf("%s merged into %s, not %s", id, under.Merged.Into, base), nil
 	}
-	it := pc.f.Item(b.BaseItem)
+	it := pc.f.Item(id)
 	if it == nil {
-		return false, nil
+		return false, fmt.Sprintf("%s is not an item of %s", id, pc.f.ID), nil
 	}
 	upr, _ := itemPR(pc.dir, it)
 	if upr == nil || upr.URL == "" {
-		return false, nil
+		return false, fmt.Sprintf("%s has not merged (no merge is recorded, and it has no pull request)", id), nil
 	}
 	s, err := prState(upr.URL)
 	if err != nil {
-		return false, nil
+		return false, "", err
 	}
-	return s.State == "MERGED" && s.BaseRefName == pc.f.BaseBranch, s
-}
-
-// parentPRText says, for a refusal, why the item under has not reached
-// base: what its pull request's state is, or that it has none to read.
-func parentPRText(underID string, s *PRState, base string) string {
 	switch {
-	case s == nil:
-		return underID + " has not merged (no merge is recorded, and its pull request's state could not be read)"
+	case s.State == "MERGED" && s.BaseRefName == base:
+		return true, "", nil
 	case s.State == "MERGED":
-		return fmt.Sprintf("%s's pull request merged into %s, not %s", underID, s.BaseRefName, base)
+		return false, fmt.Sprintf("%s's pull request merged into %s, not %s", id, s.BaseRefName, base), nil
 	}
-	return fmt.Sprintf("%s has not merged (its pull request is %s)", underID, strings.ToLower(s.State))
+	return false, fmt.Sprintf("%s has not merged (its pull request is %s)", id, strings.ToLower(s.State)), nil
 }
 
 // remoteBranchGone reports whether origin has no branch named name.  An

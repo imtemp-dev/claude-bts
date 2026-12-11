@@ -84,6 +84,61 @@ func TestStack_ParentMergedBeforeItsRecordOpensAgainstTheBase(t *testing.T) {
 	}
 }
 
+// In the window with the branch under kept: the restack reads the merge
+// from the pull request, and the draft then opens against the base branch
+// the restack moved it onto, not the branch it was stacked on.
+func TestStack_ARestackInTheWindowMovesTheDraftsBase(t *testing.T) {
+	s := stackedUnopened(t)
+	s.mergeDoorOnGitHub(t)
+	gitT(t, s.main, "push", "-q", "origin", "me/NA-door") // GitHub kept the branch
+	if _, err := feature.Restack(s.wb, s.fid, s.i2); err != nil {
+		t.Fatal(err)
+	}
+	pr, _, err := feature.OpenDraftPR(s.wb, s.fid, s.i2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pr.Base != "master" || !strings.Contains(s.gh.created[len(s.gh.created)-1], "--base master") {
+		t.Fatalf("want i2's draft against master after its restack, got %+v, created %v", pr, s.gh.created)
+	}
+}
+
+// A failed read of the pull request under says nothing about the merge:
+// the refusals say it could not be read and to run the command again,
+// not that the item under has not merged.
+func TestStack_AFailedReadIsNotANoMerge(t *testing.T) {
+	s := stackedUnopened(t)
+	s.mergeDoorOnGitHub(t)
+	s.gh.failViews = 2
+	_, _, err := feature.OpenDraftPR(s.wb, s.fid, s.i2)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || !strings.Contains(err.Error(), "run bts feature pr again") || strings.Contains(err.Error(), "has not merged") {
+		t.Fatalf("want a read failure to run again, got %v", err)
+	}
+	_, err = feature.Restack(s.wb, s.fid, s.i2)
+	if err == nil || !strings.Contains(err.Error(), "could not be read") || !strings.Contains(err.Error(), "run bts feature restack again") {
+		t.Fatalf("want a read failure to run again, got %v", err)
+	}
+	if len(s.gh.created) != 1 {
+		t.Fatalf("no draft, created %v", s.gh.created)
+	}
+}
+
+// A merge recorded into another branch is named as such.
+func TestStack_AMergeRecordedElsewhereIsNamed(t *testing.T) {
+	s := stackedUnopened(t)
+	gitT(t, s.main, "push", "-q", "origin", "--delete", "me/NA-door")
+	if _, err := feature.Mutate(s.dir, "test", func(f *feature.Feature) (string, error) {
+		f.Multica.Items[s.i1].Merged = &feature.MergeRecord{SHA: "abc", At: "now", Into: "release"}
+		return "merged", nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err := feature.OpenDraftPR(s.wb, s.fid, s.i2)
+	if err == nil || !strings.Contains(err.Error(), s.i1+" merged into release, not master") {
+		t.Fatalf("want the recorded merge named, got %v", err)
+	}
+}
+
 // The branch is gone but the pull request under did not merge into the
 // base: bts feature pr refuses in plain words, and opens nothing.
 func TestStack_ParentBranchGoneWithoutAMergeIsRefused(t *testing.T) {
