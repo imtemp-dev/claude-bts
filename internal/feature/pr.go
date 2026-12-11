@@ -47,6 +47,9 @@ type RestackRecord struct {
 	NewFork string `json:"new_fork"`
 	HeadSHA string `json:"head_sha"`
 	At      string `json:"at"`
+	// Noop marks a restack that found the branch already on its target
+	// and did nothing; it is never recorded.
+	Noop bool `json:"-"`
 }
 
 // ghTimeout bounds one GitHub CLI call: a gh waiting on an auth prompt or a
@@ -237,8 +240,13 @@ func loadPRContext(root, featureID, item string) (*prContext, error) {
 
 // baseFor is the branch the item's pull request targets: the base dispatch
 // chose (an unmerged dependency's branch when stacked), else the feature's.
+// Once that dependency's work reached the base branch, it is the base
+// branch (bts #148).
 func (pc *prContext) baseFor() string {
 	if b := branchOf(pc.f, pc.plan.ID); b != nil && b.Base != "" {
+		if b.BaseItem != "" && reachedBase(pc.f, b.BaseItem) {
+			return pc.f.BaseBranch
+		}
 		return b.Base
 	}
 	return pc.f.BaseBranch
@@ -513,7 +521,11 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	}
 	base := pc.baseFor()
 	cur := branch(root)
-	for _, protected := range []string{base, pc.f.BaseBranch, "main", "master"} {
+	protectedNames := []string{base, pc.f.BaseBranch, "main", "master"}
+	if b := branchOf(pc.f, item); b != nil && b.Base != "" {
+		protectedNames = append(protectedNames, b.Base) // the branch it was stacked on
+	}
+	for _, protected := range protectedNames {
 		if cur == protected {
 			return nil, false, fmt.Errorf("the worktree is on %s; an item's work goes on its own branch", cur)
 		}
@@ -540,6 +552,18 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			if p, _ := itemPR(pc.dir, it); p != nil {
 				existing = p
 			}
+		}
+	}
+	// A draft against the base branch, once the item this one was stacked
+	// on merged, must not carry that item's commits as they were before the
+	// merge (bts #148).
+	if b := branchOf(pc.f, item); existing == nil && b != nil && b.BaseItem != "" && base == pc.f.BaseBranch && b.Base != base {
+		stale, _, err := onMergedParent(pc, b, base)
+		if err != nil {
+			return nil, false, fmt.Errorf("cannot tell whether this branch still holds %s's commits from before its merge: %w", b.BaseItem, err)
+		}
+		if stale {
+			return nil, false, fmt.Errorf("%s, which item %s was stacked on, merged into %s, but this branch still holds its commits from before the merge: run bts feature restack %s %s first, then bts feature pr again", b.BaseItem, item, base, pc.f.ID, item)
 		}
 	}
 
@@ -602,7 +626,17 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if state.ReadJSON(filepath.Join(pc.ad, PRFile), &pushed) == nil && pushed.URL == "" && pushed.Branch == cur {
 		lease = pushed.HeadSHA
 	}
-	newFork, err := pushItem(root, cur, lease, fork, true)
+	// The pushed head is compared with HEAD from where the item's commits
+	// began in it, over all attempts: after a fix-forward, or a restack
+	// with no pull request since the push, this attempt's own fork is not
+	// in the pushed head.
+	leaseFork := fork
+	if lease != "" {
+		if f := itemStart(pc, lease); f != "" {
+			leaseFork = f
+		}
+	}
+	newFork, err := pushItem(root, cur, lease, leaseFork, true)
 	if err != nil {
 		return nil, false, err
 	}
@@ -612,7 +646,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		return nil, false, err
 	}
 	if newFork != "" {
-		if err := recordRebase(pc.ad, base, fork, newFork, head); err != nil {
+		if err := recordRebase(pc.ad, base, leaseFork, newFork, head); err != nil {
 			return nil, false, err
 		}
 	}
@@ -845,10 +879,6 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	if it == nil {
 		return nil, fmt.Errorf("no item %s in %s", item, pc.f.ID)
 	}
-	pr, _ := itemPR(pc.dir, it)
-	if pr == nil {
-		return nil, fmt.Errorf("item %s has no pull request to restack", item)
-	}
 	b := branchOf(pc.f, item)
 	if b == nil || b.BaseItem == "" {
 		return nil, fmt.Errorf("item %s was not stacked on another item", item)
@@ -861,6 +891,10 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, fmt.Errorf("item %s is stacked on %s, which has not merged", item, underID)
 	}
 	target := pc.f.BaseBranch
+	pr, _ := itemPR(pc.dir, it)
+	if pr == nil {
+		return restackUnopened(pc, b, target)
+	}
 	atts := Attempts(pc.dir, it)
 	if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
 		return retarget(pc, pr, last)
@@ -908,6 +942,131 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, err
 	}
 	return retarget(pc, pr, &rec)
+}
+
+// parentFork is where a stacked item's own commits begin on the worktree's
+// HEAD, the later of two points in HEAD's history: where the item started
+// (the newest restack's new fork, else the oldest attempt's start), which
+// stays right after the item under it was restacked and rewritten; and the
+// merge base with the head that item last pushed, which is later when the
+// branch took in that item's newer commits.  It is "" when neither is in
+// HEAD's history.
+func parentFork(pc *prContext, b *ItemBranch) string {
+	inHead := func(sha string) bool {
+		return sha != "" && gitCmd(pc.root, "merge-base", "--is-ancestor", sha, "HEAD").Run() == nil
+	}
+	start := itemStart(pc, "HEAD")
+	if start == "" {
+		start = pc.claim.StartSHA
+	}
+	mb := ""
+	if under := pc.f.Item(b.BaseItem); under != nil {
+		if upr, _ := itemPR(pc.dir, under); upr != nil && upr.HeadSHA != "" {
+			mb, _ = gitRun(pc.root, "merge-base", upr.HeadSHA, "HEAD")
+		}
+	}
+	switch {
+	case !inHead(start):
+		if inHead(mb) {
+			return mb
+		}
+		return ""
+	case inHead(mb) && mb != start && gitCmd(pc.root, "merge-base", "--is-ancestor", start, mb).Run() == nil:
+		return mb
+	}
+	return start
+}
+
+// itemStart is where the item's commits begin in ref's history, over all
+// its attempts: a fix-forward or a reclaim starts above the earlier
+// attempts' commits, which are the item's too.  It is the newest restack's
+// new fork that is in ref, else the oldest attempt's start that is, else "".
+func itemStart(pc *prContext, ref string) string {
+	in := func(sha string) bool {
+		return sha != "" && gitCmd(pc.root, "merge-base", "--is-ancestor", sha, ref).Run() == nil
+	}
+	it := pc.f.Item(pc.plan.ID)
+	if it == nil {
+		return ""
+	}
+	atts := Attempts(pc.dir, it)
+	for i := len(atts) - 1; i >= 0; i-- {
+		if rs := latestRestack(atts[i].Dir); rs != nil && in(rs.NewFork) {
+			return rs.NewFork
+		}
+	}
+	for _, a := range atts {
+		if a.Claim != nil && in(a.Claim.StartSHA) {
+			return a.Claim.StartSHA
+		}
+	}
+	return ""
+}
+
+// onMergedParent reports whether the worktree's branch still holds the
+// commits of the item it was stacked on, which has since reached target,
+// as they were before the merge: they are not in origin/<target> (a squash
+// or rebase merge rewrote them), so a pull request against target would
+// show them again (bts #148).  fork is where the item's own commits begin.
+// It fails when origin/<target> cannot be fetched or fork is unknown,
+// rather than guess.
+func onMergedParent(pc *prContext, b *ItemBranch, target string) (stale bool, fork string, err error) {
+	fork = parentFork(pc, b)
+	if fork == "" {
+		return false, "", fmt.Errorf("no record of where item %s's commits begin on this branch (neither its start nor %s's pushed head is in HEAD's history)", pc.plan.ID, b.BaseItem)
+	}
+	if _, err := gitRun(pc.root, "fetch", "origin", target); err != nil {
+		return false, fork, err
+	}
+	if gitCmd(pc.root, "merge-base", "--is-ancestor", fork, "origin/"+target).Run() == nil {
+		return false, fork, nil
+	}
+	return true, fork, nil
+}
+
+// restackUnopened is Restack for an item that has no pull request yet,
+// still building on the branch of the item under it when that item merged
+// (bts #141): it rebases the worktree's branch onto origin/<target> from
+// where the item's own commits begin, and records it.  Nothing is pushed
+// and there is no pull request to retarget; bts feature pr then opens the
+// draft against target.
+func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecord, error) {
+	root := pc.root
+	cur := branch(root)
+	if cur == "" {
+		return nil, fmt.Errorf("the worktree is not on a branch; restack runs on the item's branch")
+	}
+	for _, protected := range []string{target, b.Base, "main", "master"} {
+		if cur == protected {
+			return nil, fmt.Errorf("the worktree is on %s; an item's work goes on its own branch", cur)
+		}
+	}
+	stale, fork, err := onMergedParent(pc, b, target)
+	if err != nil {
+		return nil, err
+	}
+	if !stale {
+		// Already moved (by hand, or an earlier restack): nothing to do.
+		head := headSHA(root)
+		return &RestackRecord{Schema: Schema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: fork, HeadSHA: head, At: now(), Noop: true}, nil
+	}
+	if dirty(root) {
+		return nil, fmt.Errorf("uncommitted changes: restack needs a clean worktree")
+	}
+	onto := "origin/" + target
+	if _, err := gitRun(root, "rebase", "--onto", onto, fork); err != nil {
+		_, _ = gitRun(root, "rebase", "--abort")
+		return nil, fmt.Errorf("rebase onto %s stopped on a conflict, and was aborted; resolve it by hand: %w", onto, err)
+	}
+	newFork, _ := gitRun(root, "merge-base", onto, "HEAD")
+	rec := RestackRecord{Schema: Schema, FromRef: b.Base, ToRef: target, OldFork: fork, NewFork: newFork, HeadSHA: headSHA(root), At: now()}
+	var list []RestackRecord
+	_ = state.ReadJSON(filepath.Join(pc.ad, RestackFile), &list)
+	list = append(list, rec)
+	if err := state.WriteJSON(filepath.Join(pc.ad, RestackFile), list); err != nil {
+		return nil, err
+	}
+	return &rec, nil
 }
 
 // retarget points the item's pull request at the restack's target branch

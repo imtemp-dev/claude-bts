@@ -72,6 +72,19 @@ func reachedBase(f *Feature, id string) bool {
 	return false
 }
 
+// hasStackToMove reports whether a stacked item's worker has a branch to
+// restack once the item under it reached the base: its pull request still
+// targets another branch, or, with none yet, an attempt is building or done
+// on the old base (bts #141).  An item no worker has begun is left until
+// one has.
+func hasStackToMove(dir string, f *Feature, it *Item) bool {
+	if pr, _ := itemPR(dir, it); pr != nil {
+		return pr.Base != f.BaseBranch
+	}
+	atts := Attempts(dir, it)
+	return len(atts) > 0 && (atts[len(atts)-1].Open() || atts[len(atts)-1].Done())
+}
+
 // stackDepth is how many items not yet on the base branch an item and those
 // under it make.
 func stackDepth(f *Feature, id string) int {
