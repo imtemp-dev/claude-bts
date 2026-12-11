@@ -67,7 +67,13 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    --answer` and their words; otherwise ask, and record
    `bts feature confirm <feature> --answer` and their words (§ Message
    text).
-3. `bts feature dispatch <feature> --via orca` shows the workers that would
+3. Every worker runs on this machine.  When the items share a device, a
+   database or the disk, ask the user how many may run at once before any
+   dispatch below (under `orca.launch: auto` the first one starts them),
+   and set it with `bts feature max-active <feature> <n>`: dispatch then
+   queues the rest and says so, and a later dispatch starts them as slots
+   free.
+   `bts feature dispatch <feature> --via orca` shows the workers that would
    start, each on its base branch.  Under `orca.launch: ask` (the default)
    ask the user once whether to run the feature on Orca; on their yes run it
    again with `--yes`, and pass `--yes` on this feature's later dispatches.
@@ -152,7 +158,13 @@ shows.
   --body-file -` with the body on stdin) or tell the user.  Release an
   item's attempt only on the user's word (`bts feature item release
   <feature> <item> --answer "$(cat "$f")"`, their words written to `$f`);
-  the next dispatch starts it again.
+  run `bts feature dispatch <feature> --via orca --yes` then: it starts the
+  item again, and under a max-active limit the release frees a slot.
+- **Dispatch says a worker "has not claimed"** its item: it was started
+  over 30 minutes ago and never ran `bts recipe create`, and dispatch
+  starts no other worker for it.  Read it and send it guidance as above, or
+  tell the user, who can start the item by hand.  **"restart pending"**
+  needs nothing yet: dispatch restarts it once more only after 30 minutes.
 
 ## Merges and the end
 

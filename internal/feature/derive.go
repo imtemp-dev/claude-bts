@@ -176,6 +176,7 @@ type ItemStatus struct {
 	InConfirmed bool        `json:"in_confirmed_plan"`
 	State       string      `json:"state"`
 	Note        string      `json:"note,omitempty"`
+	Waits       string      `json:"waits,omitempty"` // queued behind max_active, as MarkQueued says (bts #147)
 	Attempts    int         `json:"attempts"`
 	Latest      *AttemptRef `json:"latest,omitempty"`
 	DoneAttempt *AttemptRef `json:"done_attempt,omitempty"`
@@ -250,7 +251,9 @@ type Status struct {
 	Dir          string        `json:"dir"`
 	Repo         Repo          `json:"repo"`
 	BaseBranch   string        `json:"base_branch"`
-	MaxStack     int           `json:"max_stack"` // the feature's StackLimit
+	MaxStack     int           `json:"max_stack"`            // the feature's StackLimit
+	MaxActive    int           `json:"max_active,omitempty"` // set by MarkQueued (bts #147)
+	InFlight     []string      `json:"in_flight,omitempty"`  // what holds max_active's slots, set by MarkQueued
 	State        string        `json:"state"`
 	Confirmation int           `json:"confirmation"`
 	Pending      []string      `json:"pending,omitempty"`
