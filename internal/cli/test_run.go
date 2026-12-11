@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -26,7 +27,8 @@ func init() {
 	testRunCmd.Flags().String("cmd", "", "Test command, executed via sh -c at the project root (required)")
 	_ = testRunCmd.MarkFlagRequired("cmd")
 	testRunCmd.Flags().String("framework", "", "Framework label recorded in test-results.json")
-	testRunCmd.Flags().Int("timeout", 600, "Seconds before the run is stopped, a wait before the tests (a lock, a device) included; a run it stops is recorded timed out, status=fail")
+	testRunCmd.Flags().Int("timeout", 600, "Seconds before the run is stopped, a wait before the tests (a lock, a device) included unless --wait-timeout is given; a run it stops is recorded timed out, status=fail")
+	testRunCmd.Flags().Int("wait-timeout", 0, "Seconds the command may wait (for a lock, a device) before it touches $BTS_STARTED_FILE; --timeout then counts from the touch.  A run still waiting when this runs out is stopped and records nothing.  0: --timeout counts from launch")
 	testRunCmd.Flags().Int("total", 0, "Optional: total test count parsed from output (informational — status always comes from the exit code)")
 	testRunCmd.Flags().Int("passed", 0, "Optional: passed count (informational)")
 	testRunCmd.Flags().Int("failed", 0, "Optional: failed count (informational)")
@@ -52,17 +54,28 @@ var testRunCmd = &cobra.Command{
 		cmdStr, _ := cmd.Flags().GetString("cmd")
 		framework, _ := cmd.Flags().GetString("framework")
 		timeout, _ := cmd.Flags().GetInt("timeout")
+		wait, _ := cmd.Flags().GetInt("wait-timeout")
 		counts := testCounts{}
 		counts.Total, _ = cmd.Flags().GetInt("total")
 		counts.Passed, _ = cmd.Flags().GetInt("passed")
 		counts.Failed, _ = cmd.Flags().GetInt("failed")
 		counts.Skipped, _ = cmd.Flags().GetInt("skipped")
+		if wait < 0 {
+			return errors.New("--wait-timeout must be 0 or more seconds")
+		}
+		if w := waitBudgetWarning(wait, timeout); w != "" {
+			fmt.Fprintln(os.Stderr, w)
+		}
 
-		tr, err := executeTestRun(root, args[0], cmdStr, framework, timeout, counts, os.Stdout)
+		tr, run, err := executeTestRunWait(root, args[0], cmdStr, framework, timeout, wait, counts, os.Stdout)
 		if err != nil {
 			return err
 		}
-		fmt.Println("\n" + testRunLine(tr, timeout))
+		if run.StoppedWaiting {
+			fmt.Println("\n" + stoppedWaitingLine("test run", run, "test-results.json"))
+			os.Exit(1)
+		}
+		fmt.Println("\n" + testRunLineFor(tr, timeout, run))
 		if tr.Status != "pass" {
 			// Propagate failure so callers (and the implement/test loop)
 			// see a non-zero exit without parsing output.
@@ -76,12 +89,29 @@ var testRunCmd = &cobra.Command{
 // A run the timeout stopped says so: whatever it waited on before its
 // tests, a lock or a device, counted toward the limit (bts #89).
 func testRunLine(tr *state.TestResults, timeoutSec int) string {
+	return testRunLineFor(tr, timeoutSec, nil)
+}
+
+// testRunLineFor is testRunLine that, for a run given the start signal,
+// says whether the command had signalled its start when it was stopped.
+func testRunLineFor(tr *state.TestResults, timeoutSec int, run *shellRun) string {
 	if tr.TimedOut {
-		return fmt.Sprintf("[bts] test run recorded: status=%s exit=%d TIMED OUT after %ds (killed while still running; "+
-			"a wait before the tests, on a lock or a device, counts toward it: pass a larger --timeout if it needs one) iteration=%d → test-results.json",
-			tr.Status, tr.ExitCode, runTimeout(timeoutSec), tr.Iterations)
+		why := "a wait before the tests, on a lock or a device, counts toward it: pass a larger --timeout if it needs one"
+		if note := startNote(run); note != "" {
+			why = note
+		}
+		return fmt.Sprintf("[bts] test run recorded: status=%s exit=%d TIMED OUT after %ds (killed while still running; %s) iteration=%d → test-results.json",
+			tr.Status, tr.ExitCode, runTimeout(timeoutSec), why, tr.Iterations)
 	}
 	return fmt.Sprintf("[bts] test run recorded: status=%s exit=%d iteration=%d → test-results.json", tr.Status, tr.ExitCode, tr.Iterations)
+}
+
+// stoppedWaitingLine is the line for a run stopped before it signalled its
+// start: nothing was recorded, so the last recorded run stands.
+func stoppedWaitingLine(what string, run *shellRun, file string) string {
+	return fmt.Sprintf("[bts] %s stopped while waiting: no start signal ($%s) within the %ds --wait-timeout; nothing recorded in %s, the last recorded run stands: "+
+		"have the command touch $%s once it holds what it waits for (a command that never touches it is stopped after --wait-timeout whatever --timeout says), "+
+		"raise --wait-timeout, or find what it waits on", what, startedFileEnv, run.WaitSec, file, startedFileEnv)
 }
 
 type testCounts struct {
@@ -92,11 +122,19 @@ type testCounts struct {
 // to .bts/local/recipes/<id>/test-output.log, and writes
 // test-results.json with status derived SOLELY from the exit code.
 func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, counts testCounts, sink io.Writer) (*state.TestResults, error) {
+	tr, _, err := executeTestRunWait(root, recipeID, cmdStr, framework, timeoutSec, 0, counts, sink)
+	return tr, err
+}
+
+// executeTestRunWait is executeTestRun with the start signal and a wait
+// budget (bts #89).  A run stopped while waiting records nothing in
+// test-results.json and returns a nil result: it never reached its tests.
+func executeTestRunWait(root, recipeID, cmdStr, framework string, timeoutSec, waitSec int, counts testCounts, sink io.Writer) (*state.TestResults, *shellRun, error) {
 	if _, err := state.LoadRecipeState(root, recipeID); err != nil {
-		return nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
+		return nil, nil, fmt.Errorf("load recipe %s: %w", recipeID, err)
 	}
 	if cmdStr == "" {
-		return nil, errors.New("--cmd is required")
+		return nil, nil, errors.New("--cmd is required")
 	}
 	if timeoutSec <= 0 {
 		timeoutSec = 600
@@ -104,9 +142,24 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := state.RecipeImplHash(root, recipeID)
-	run, err := runShellCommand(root, cmdStr, timeoutSec, sink)
+	run, err := runShellCommandOpts(context.Background(), root, cmdStr, shellOpts{StartSignal: true, WaitSec: waitSec}, timeoutSec, sink)
 	if err != nil {
-		return nil, fmt.Errorf("run test command: %w", err)
+		return nil, nil, fmt.Errorf("run test command: %w", err)
+	}
+	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
+	if run.StoppedWaiting {
+		if err := os.MkdirAll(logDir, 0755); err == nil {
+			_ = os.WriteFile(filepath.Join(logDir, "test-output.log"), run.Output, 0644)
+		}
+		// A "test" entry whose result says no test ran: a new action would
+		// need the schema rule's list to change.
+		if err := state.AppendChangelog(root, recipeID, &state.ChangelogEntry{
+			Action: "test",
+			Result: fmt.Sprintf("stopped while waiting: no start signal within %ds; not recorded", waitSec),
+		}); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)
+		}
+		return nil, run, nil
 	}
 	buf := bytes.NewBuffer(run.Output)
 	exitCode, timedOut := run.ExitCode, run.TimedOut
@@ -124,7 +177,6 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 	}
 
 	// Persist the full output for diagnosis (local/, never committed).
-	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
 	if err := os.MkdirAll(logDir, 0755); err == nil {
 		_ = os.WriteFile(filepath.Join(logDir, "test-output.log"), buf.Bytes(), 0644)
 	}
@@ -160,7 +212,7 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 		ImplHash:   implHash,
 	}
 	if err := state.SaveTestResults(root, recipeID, tr); err != nil {
-		return nil, fmt.Errorf("save test results: %w", err)
+		return nil, nil, fmt.Errorf("save test results: %w", err)
 	}
 
 	if err := state.AppendChangelog(root, recipeID, &state.ChangelogEntry{
@@ -170,5 +222,5 @@ func executeTestRun(root, recipeID, cmdStr, framework string, timeoutSec int, co
 	}); err != nil {
 		fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)
 	}
-	return tr, nil
+	return tr, run, nil
 }

@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -310,12 +311,23 @@ func runRecorded(root, recipeID, cmdStr string, timeoutSec int, logName string, 
 // runRecordedOutput is runRecorded that returns the run's output too, for
 // engine.CouldNotRun.
 func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName string, sink io.Writer) (*state.CommandRun, []byte, error) {
+	cr, run, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{}, logName, sink)
+	if err != nil {
+		return nil, nil, err
+	}
+	return cr, run.Output, nil
+}
+
+// runRecordedOpts is runRecordedOutput with a start signal and a wait
+// budget (shellOpts), returning the shell run, which says whether the
+// command signalled its start or was stopped while waiting.
+func runRecordedOpts(root, recipeID, cmdStr string, timeoutSec int, o shellOpts, logName string, sink io.Writer) (*state.CommandRun, *shellRun, error) {
 	if cmdStr == "" {
 		return nil, nil, errors.New("--cmd is required")
 	}
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := engine.CodeHash(root, recipeID)
-	run, err := runShellCommand(root, cmdStr, timeoutSec, sink)
+	run, err := runShellCommandOpts(context.Background(), root, cmdStr, o, timeoutSec, sink)
 	if err != nil {
 		return nil, nil, fmt.Errorf("run %q: %w", cmdStr, err)
 	}
@@ -338,7 +350,7 @@ func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName st
 	if before != "" && hash != "" && before != hash {
 		cr.CodeHashAtStart = before
 	}
-	return cr, run.Output, nil
+	return cr, run, nil
 }
 
 // formatBeforeRecord runs implement.format_cmd, when the project sets one,
