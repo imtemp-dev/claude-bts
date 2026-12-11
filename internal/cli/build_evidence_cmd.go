@@ -631,11 +631,17 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	}
 	// Every falsifier can take minutes, so the evidence is read again and
 	// what another command recorded meanwhile is kept (trial problem #117).
-	// A falsifier recorded anew with another command keeps its own run.
-	var replaced []string
+	// A falsifier recorded anew with another command keeps its own run, and
+	// one retired meanwhile keeps its runs as they were (bts #286).
+	var replaced, retiredMeanwhile []string
 	err = state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
 		for _, id := range sortedKeys(results) {
 			f := ev.Falsifiers[id]
+			if f.IsRetired() {
+				retiredMeanwhile = append(retiredMeanwhile, id)
+				delete(results, id)
+				continue
+			}
 			if f == nil || f.Command != results[id].Command {
 				replaced = append(replaced, id)
 				delete(results, id)
@@ -654,6 +660,9 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	}
 	if len(replaced) > 0 {
 		fmt.Fprintf(sink, "\n[bts] %s recorded again while the check ran; the runs here were not recorded\n", strings.Join(replaced, ", "))
+	}
+	if len(retiredMeanwhile) > 0 {
+		fmt.Fprintf(sink, "\n[bts] %s retired while the check ran; the runs here were not recorded, and each keeps its runs as they were\n", strings.Join(retiredMeanwhile, ", "))
 	}
 	passed, noTest, timedOut := 0, 0, 0
 	for _, run := range results {
@@ -682,6 +691,9 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	}
 	if len(retired) > 0 {
 		result += fmt.Sprintf("; retired, not run: %s", strings.Join(retired, ", "))
+	}
+	if len(retiredMeanwhile) > 0 {
+		result += fmt.Sprintf("; retired while it ran, not recorded: %s", strings.Join(retiredMeanwhile, ", "))
 	}
 	if len(stopped) > 0 {
 		result += fmt.Sprintf("; %s stopped before the test, not recorded", stoppedIDs(stopped))

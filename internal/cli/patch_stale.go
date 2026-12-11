@@ -118,7 +118,8 @@ func standsTwice(dir string, patch []byte) string {
 		if len(at) > 1 && applies {
 			return fmt.Sprintf("the old side of the hunk at %s:%d (its context and the lines it changes) stands in %d places, %s, and git takes the one nearest the line its header names, "+
 				"which can be other code than the patch was written for (bts #284); bts cannot tell which of them, if any, is that code: "+
-				"if one is, write the patch with more lines of context until it stands once (`diff -U6 --label %s --label %s ...`, then -U9), else write a new patch",
+				"if one is, write the patch with more lines of context until it stands once (`diff -U6 --label %s --label %s ...`, "+
+				"or `git diff -U6 -R ...` for a revert made with git, then -U9), else write a new patch",
 				name, h.start, len(at), places(name, at), shellWord("a/"+name), shellWord("b/"+name))
 		}
 	}

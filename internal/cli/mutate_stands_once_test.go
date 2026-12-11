@@ -52,7 +52,8 @@ func TestFalsifierMutate_AHunkThatStandsTwiceIsRefused(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "the patch could change other code than it was written for: the old side of the hunk at src/relay.py:2 "+
 		"(its context and the lines it changes) stands in 2 places, src/relay.py:2, src/relay.py:12, and git takes the one nearest the line its header names, "+
 		"which can be other code than the patch was written for (bts #284); bts cannot tell which of them, if any, is that code: "+
-		"if one is, write the patch with more lines of context until it stands once (`diff -U6 --label a/src/relay.py --label b/src/relay.py ...`, then -U9), else write a new patch") {
+		"if one is, write the patch with more lines of context until it stands once (`diff -U6 --label a/src/relay.py --label b/src/relay.py ...`, "+
+		"or `git diff -U6 -R ...` for a revert made with git, then -U9), else write a new patch") {
 		t.Fatalf("a hunk that stands twice must be refused when recorded: %v", err)
 	}
 	if ev, _ := state.LoadBuildEvidence(root, id); ev.Falsifiers["INV-001"].Mutation != nil {
@@ -129,7 +130,7 @@ func TestApplyMutation_EveryPlaceAHunkStandsCounts(t *testing.T) {
 			map[string]string{"t.py": "x\na\nb\nc\ny\na\nb\nc\nz\n", "f.py": "->t.py"}, fpy + "@@ -2,3 +2,3 @@\n a\n-b\n+B\n c\n", "", "f.py is not a regular file", "stands in"},
 		{"a path the shell would split",
 			map[string]string{"my f.py": "x\na\nb\nc\ny\na\nb\nc\nz\n"}, "--- a/my f.py\n+++ b/my f.py\n@@ -2,3 +2,3 @@\n a\n-b\n+B\n c\n", "",
-			"(`diff -U6 --label 'a/my f.py' --label 'b/my f.py' ...`, then -U9)", ""},
+			"(`diff -U6 --label 'a/my f.py' --label 'b/my f.py' ...`, or", ""},
 		{"the file git patches, not the --- one",
 			map[string]string{"f.py.orig": "x\na\nb\nc\ny\n", "f.py": "x\na\nb\nc\ny\na\nb\nc\nz\n"},
 			"--- a/f.py.orig\n+++ b/f.py\n@@ -2,3 +2,3 @@\n a\n-b\n+B\n c\n", "", "stands in 2 places, f.py:2, f.py:6", "f.py.orig"},
@@ -159,6 +160,38 @@ func TestApplyMutation_EveryPlaceAHunkStandsCounts(t *testing.T) {
 				t.Errorf("%s: a refused patch changed %s: %q", c.name, name, b)
 			}
 		}
+	}
+}
+
+// An interrogate pin's revert goes through the same apply as a mutation:
+// a revert whose hunk stands twice is refused, and the finding is left as
+// it was, with no pin and no stored revert.
+func TestInterrogatePin_ARevertThatStandsTwiceIsRefused(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "shape.sh"), []byte(shapeRepro), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/shape.sh", "repro_files": []string{"repro/shape.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	// The fix, then another function with the same guard and comment.
+	const note = "# refused by returning False\n"
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode+note+"def other(x):\n    return x > 0\n"+note), 0644)
+	revert := "--- a/src/relay.py\n+++ b/src/relay.py\n@@ -2,2 +2,2 @@\n-    return x > 0\n+    return x >= 0\n " + note
+	_, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revert), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "the patch could change other code than it was written for: the old side of the hunk at src/relay.py:2 "+
+		"(its context and the lines it changes) stands in 2 places, src/relay.py:2, src/relay.py:5") {
+		t.Fatalf("a revert that stands twice must be refused: %v", err)
+	}
+	if r, _ := state.LoadInterrogateRun(root, id); r.Findings[0].Pin != nil || r.Findings[0].Status == state.InterrogateFixed {
+		t.Fatalf("a refused pin must change nothing: %+v", r.Findings[0])
+	}
+	if _, err := os.Stat(filepath.Join(state.RecipeDir(root, id), "interrogate", "pins", "F-001.patch")); err == nil {
+		t.Fatal("a refused pin must store no patch")
 	}
 }
 
