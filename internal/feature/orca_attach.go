@@ -60,6 +60,9 @@ type ItemWorker struct {
 	// same agent terminal.
 	Started string          `json:"follow_up_of,omitempty"`
 	Row     *orca.WorkerRow `json:"worker,omitempty"` // nil when Orca does not list it
+	// Released says the user released this worker's start before it
+	// claimed the item: the next dispatch starts a new one (bts #232).
+	Released bool `json:"start_released,omitempty"`
 }
 
 // MissedAnswer is an item whose worker reported before its answer reached
@@ -220,6 +223,19 @@ func isOrcaNotice(body string) bool {
 }
 
 // summarize reads run's mail and workers, each newest first.
+// releasedStart says the user released the item's latest worker start and
+// that worker has not claimed the item since (bts #232).
+func releasedStart(f *Feature, it Item, oi *OrcaItem) bool {
+	if oi.Released == nil || oi.Released.Dispatch != oi.Dispatch {
+		return false
+	}
+	dir, err := Find(f.ID)
+	if err != nil {
+		return true
+	}
+	return len(Attempts(dir, &it)) <= oi.StartAttempts
+}
+
 func summarize(f *Feature, run string, mail []orca.Mail, workers []orca.WorkerRow) RunSummary {
 	var rep RunSummary
 	coord := "run:" + run
@@ -269,7 +285,7 @@ func summarize(f *Feature, run string, mail []orca.Mail, workers []orca.WorkerRo
 		if oi == nil || oi.Dispatch == "" {
 			continue // not started, or adopted: no worker bts started
 		}
-		iw := ItemWorker{Item: it.ID, Dispatch: oi.Dispatch}
+		iw := ItemWorker{Item: it.ID, Dispatch: oi.Dispatch, Released: releasedStart(f, it, oi)}
 		if i, ok := row[oi.Dispatch]; ok {
 			latest := i
 			if term := workers[i].Terminal; term != "" {
@@ -290,7 +306,7 @@ func summarize(f *Feature, run string, mail []orca.Mail, workers []orca.WorkerRo
 
 		d := iw.Dispatch
 		q, unanswered := open[d]
-		if notReached[d] || (unanswered && settled(d)) {
+		if !iw.Released && (notReached[d] || (unanswered && settled(d))) {
 			ma := MissedAnswer{Item: it.ID, Dispatch: d}
 			if unanswered {
 				ma.Question = q.Body
@@ -344,6 +360,9 @@ func (s RunSummary) workerLines() []string {
 	var lines []string
 	for _, w := range s.Workers {
 		name := w.Item + " worker " + w.Dispatch
+		if w.Released {
+			name += " (start released)"
+		}
 		if w.Started != "" {
 			name += " (follow-up of " + w.Started + ")"
 		}

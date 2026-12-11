@@ -41,11 +41,18 @@ func SetMaxActive(dir string, n int) error {
 // startPending reports whether bts started a worker for the item that has
 // not claimed it yet (no attempt since the start), within startGrace.
 func startPending(oi *OrcaItem, is *ItemStatus) bool {
-	if oi == nil || oi.Dispatch == "" || oi.Merged != nil || is.Attempts > oi.StartAttempts {
+	if oi == nil || oi.Dispatch == "" || oi.Merged != nil || is.Attempts > oi.StartAttempts || startReleased(oi, is) {
 		return false
 	}
 	at, err := time.Parse(time.RFC3339, oi.At)
 	return err == nil && time.Since(at) < startGrace
+}
+
+// startReleased reports whether the user released the item's latest
+// worker start before it claimed (bts #232).  Once that worker claims
+// after all, the release no longer applies.
+func startReleased(oi *OrcaItem, is *ItemStatus) bool {
+	return oi != nil && oi.Released != nil && oi.Released.Dispatch == oi.Dispatch && is.Attempts <= oi.StartAttempts
 }
 
 // inFlight lists, in the status's order, the items whose work holds one of
@@ -126,8 +133,9 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 		case oi == nil:
 			base, baseItem, wait := chooseBase(dir, f, p, s)
 			c = orcaStart{p: p, verb: "started", base: base, baseItem: baseItem, wait: wait}
-		case is.State == StateClaimable && !startPending(oi, is):
-			// Its last attempt was released or cancelled: a new worker
+		case is.State == StateClaimable && !startPending(oi, is) || startReleased(oi, is):
+			// Its last attempt was released or cancelled, or the user
+			// released a start that never claimed (bts #232): a new worker
 			// starts on the base the item was given, or on the base branch
 			// once the item it was stacked on reached it (bts #141).
 			base, baseItem := oi.Base, oi.BaseItem
@@ -145,23 +153,24 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 						hold = "; it holds its slot meanwhile"
 					}
 					starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
-						"restart pending: worker %s, started %s ago, has not claimed it yet; dispatch restarts it again only after %d minutes%s",
-						oi.Dispatch, startAge(oi), int(startGrace.Minutes()), hold)})
+						"restart pending: worker %s, started %s ago, has not claimed it yet; dispatch restarts it again after %d minutes, or sooner on the user's word: stop it (orca orchestration worker-stop --dispatch %s), then bts feature item release %s %s --answer \"<their words>\"%s",
+						oi.Dispatch, startAge(oi), int(startGrace.Minutes()), oi.Dispatch, f.ID, p.ID, hold)})
 				}
 				continue
 			}
 			if is.State == StatePlanned {
 				// Nobody cancelled or released it, so dispatch does not
-				// start another worker on its own; item release cannot
-				// clear it either, as there is no attempt to release.
+				// start another worker on its own; the user's release of
+				// the start does (bts #232).
 				hold := ""
 				if f.MaxActive > 0 {
 					hold = " and holds no slot"
 				}
 				starts = append(starts, orcaStart{p: p, note: fmt.Sprintf(
 					"worker %s, started %s ago, has not claimed it in %d minutes%s: read it (orca orchestration worker-read --dispatch %s) "+
-						"and message it (orca orchestration send --to dispatch:%s), or tell the user, who can start the item by hand",
-					oi.Dispatch, startAge(oi), int(startGrace.Minutes()), hold, oi.Dispatch, oi.Dispatch)})
+						"and message it (orca orchestration send --to dispatch:%s); or, on the user's word, stop it (orca orchestration worker-stop --dispatch %s) "+
+						"and release the start (bts feature item release %s %s --answer \"<their words>\"), and the next dispatch starts a new worker",
+					oi.Dispatch, startAge(oi), int(startGrace.Minutes()), hold, oi.Dispatch, oi.Dispatch, oi.Dispatch, f.ID, p.ID)})
 			}
 			continue
 		default:

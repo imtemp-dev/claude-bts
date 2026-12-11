@@ -237,24 +237,55 @@ func RestoreItem(dir, id, answer string) error {
 // ReleaseItem frees the item's open attempt, whose worktree or run is gone,
 // so the item can be claimed again.
 func ReleaseItem(dir, id, answer string) (int, error) {
+	r, err := ReleaseWorker(dir, id, answer)
+	return r.Attempt, err
+}
+
+// Released is what Release freed: an open attempt (Attempt), or an Orca
+// worker start that never claimed the item (Dispatch).
+type Released struct {
+	Attempt  int
+	Dispatch string
+}
+
+// ReleaseWorker frees an item from a worker that will not finish it, on the
+// user's words: its open attempt, so the item can be claimed again, or,
+// with no open attempt, the Orca worker start that has not claimed it, so
+// it holds no slot and the next dispatch starts a new worker (bts #232).
+// bts never stops a worker: the start's own may still run.
+func ReleaseWorker(dir, id, answer string) (Released, error) {
+	var out Released
 	if strings.TrimSpace(answer) == "" {
-		return 0, fmt.Errorf("--answer must carry the user's words")
+		return out, fmt.Errorf("--answer must carry the user's words")
 	}
-	var n int
 	_, err := Mutate(dir, "item-release", func(f *Feature) (string, error) {
 		it := f.Item(id)
 		if it == nil {
 			return "", fmt.Errorf("no item %s in %s", id, f.ID)
 		}
 		atts := Attempts(dir, it)
-		if len(atts) == 0 || !atts[len(atts)-1].Open() {
-			return "", fmt.Errorf("%s has no open attempt to release", id)
+		if len(atts) > 0 && atts[len(atts)-1].Open() {
+			out.Attempt = atts[len(atts)-1].N
+			it.Released = append(it.Released, Release{Attempt: out.Attempt, Answer: strings.TrimSpace(answer), At: now()})
+			return fmt.Sprintf("%s a%d: %s", id, out.Attempt, answer), nil
 		}
-		n = atts[len(atts)-1].N
-		it.Released = append(it.Released, Release{Attempt: n, Answer: strings.TrimSpace(answer), At: now()})
-		return fmt.Sprintf("%s a%d: %s", id, n, answer), nil
+		var oi *OrcaItem
+		if f.Orca != nil {
+			oi = f.Orca.Items[id]
+		}
+		switch {
+		case it.Decision != nil:
+			return "", fmt.Errorf("%s is %s: dispatch starts no worker for it, so there is no start to release (bts feature item restore first)", id, it.Decision.Kind)
+		case oi == nil || oi.Dispatch == "" || len(atts) > oi.StartAttempts || oi.Merged != nil:
+			return "", fmt.Errorf("%s has no open attempt and no worker start that has not claimed it, so there is nothing to release", id)
+		case oi.Released != nil && oi.Released.Dispatch == oi.Dispatch:
+			return "", fmt.Errorf("%s's start by worker %s is already released; the next dispatch starts a new worker", id, oi.Dispatch)
+		}
+		oi.Released = &StartRelease{Dispatch: oi.Dispatch, Answer: strings.TrimSpace(answer), At: now()}
+		out.Dispatch = oi.Dispatch
+		return fmt.Sprintf("%s start by %s: %s", id, oi.Dispatch, answer), nil
 	})
-	return n, err
+	return out, err
 }
 
 // Close ends the feature: "done" once every confirmed item is done, skipped
