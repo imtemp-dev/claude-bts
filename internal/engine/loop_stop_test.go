@@ -273,7 +273,7 @@ func TestLoopStop_AnEditedDraftNamesTheExits(t *testing.T) {
 	}
 	s := readStop(t, root, id)
 	remedy := s.Remedy()
-	restore := "`cp .bts/local/recipes/r-stop/verify-snapshots/draft.md .bts/specs/recipes/r-stop/draft.md`"
+	restore := "`cp .bts/local/recipes/r-stop/verify-snapshots/draft.md .bts/specs/recipes/r-stop/draft.md" + restoreLog("r-stop", "draft.md") + "`"
 	if s.Refusal == nil || len(printedGrants(remedy)) > 0 || !strings.Contains(remedy, restore) ||
 		!strings.Contains(remedy, "full verify round on the current text") {
 		t.Fatalf("an edited draft: want the restore %s and the full round, no grant:\n%s", restore, remedy)
@@ -296,10 +296,16 @@ func TestRestoreCommand_WritesWhereTheRoundReadIt(t *testing.T) {
 	}
 	writeHashed(t, docs, "# edited after the round\n")
 	e := &state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocPath: "docs/draft.md", DocHash: hDocs}
-	want := "cp .bts/local/recipes/r-001-round/verify-snapshots/draft.md docs/draft.md"
+	want := "cp .bts/local/recipes/r-001-round/verify-snapshots/draft.md docs/draft.md" + restoreLog("r-001-round", "draft.md")
 	if got := RestoreCommand(root, id, RoundSubject(root, id, e)); got != want {
 		t.Errorf("restore = %q, want %q", got, want)
 	}
+}
+
+// restoreLog is the step RestoreCommand appends: the copy is recorded as a
+// restore of doc as it is made (issue #210).
+func restoreLog(id, doc string) string {
+	return " && bts recipe log " + id + " --action restore --output " + doc
 }
 
 // A path the shell would split is quoted, so the command runs as printed.
@@ -315,7 +321,7 @@ func TestRestoreCommand_QuotesAPathTheShellWouldSplit(t *testing.T) {
 	}
 	writeHashed(t, doc, "# edited\n")
 	e := &state.VerifyLogEntry{Iteration: 1, Doc: "draft.md", DocPath: "my docs/draft.md", DocHash: h}
-	want := "cp .bts/local/recipes/r-stop/verify-snapshots/draft.md 'my docs/draft.md'"
+	want := "cp .bts/local/recipes/r-stop/verify-snapshots/draft.md 'my docs/draft.md'" + restoreLog("r-stop", "draft.md")
 	if got := RestoreCommand(root, id, RoundSubject(root, id, e)); got != want {
 		t.Errorf("restore = %q, want %q", got, want)
 	}
@@ -402,7 +408,7 @@ func TestLoopStop_AnotherDocumentThatIsGoneIsPutBack(t *testing.T) {
 	s := readStop(t, root, id)
 	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "wireframe.md"))
 	want := "wireframe.md is missing: put back the text its last full pass read with `cp " + filepath.ToSlash(snap) +
-		" .bts/specs/recipes/" + id + "/wireframe.md`, run from the project root, or write it again and run a full verify round on it"
+		" .bts/specs/recipes/" + id + "/wireframe.md" + restoreLog(id, "wireframe.md") + "`, run from the project root, or write it again and run a full verify round on it"
 	if remedy := s.Remedy(); !strings.Contains(remedy, want) || strings.Contains(remedy, "run a full verify round on wireframe.md") {
 		t.Errorf("want %q before the marker, and no round on the file as it is:\n%s", want, remedy)
 	}
@@ -449,7 +455,7 @@ func TestOverridePinFor_AMissingDocumentsWayBack(t *testing.T) {
 	}
 	snap, _ := filepath.Rel(root, state.VerifySnapshotPath(root, id, "draft.md"))
 	if got, want := remedy(), "Put back the text the round read with `cp "+filepath.ToSlash(snap)+" .bts/specs/recipes/"+id+
-		"/draft.md`, run from the project root, or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
+		"/draft.md"+restoreLog(id, "draft.md")+"`, run from the project root, or write draft.md again, run a full verify round on it and grant on its findings."; got != want {
 		t.Errorf("with the snapshot:\n got  %q\n want %q", got, want)
 	}
 	if err := os.Remove(state.VerifySnapshotPath(root, id, "draft.md")); err != nil {
@@ -506,7 +512,7 @@ func TestLoopStop_AnotherDocumentIsRestoredWhereItsFullPassReadIt(t *testing.T) 
 	}
 	writeHashed(t, doc, "# Wireframe, edited\n")
 	remedy := readStop(t, root, id).Remedy()
-	want := "`cp .bts/local/recipes/r-stop/verify-snapshots/wireframe.md docs/wireframe.md`, run from the project root, " +
+	want := "`cp .bts/local/recipes/r-stop/verify-snapshots/wireframe.md docs/wireframe.md" + restoreLog("r-stop", "wireframe.md") + "`, run from the project root, " +
 		"which discards the edits made since"
 	if !strings.Contains(remedy, want) {
 		t.Errorf("want the restore of wireframe.md where its full pass read it, %q, in:\n%s", want, remedy)

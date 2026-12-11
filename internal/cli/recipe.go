@@ -287,8 +287,12 @@ var recipeLogCmd = &cobra.Command{
 			result, _ := cmd.Flags().GetString("result")
 			gaps, _ := cmd.Flags().GetInt("gaps")
 
+			// A restore names the document it put back as its rounds read
+			// it, which the manifest has already (issue #210): it is
+			// recorded in the changelog only.
+			registers := output != "" && action != "restore"
 			var manifestType string
-			if output != "" {
+			if registers {
 				if docType == "" {
 					docType = recipeFileDocType(output)
 				}
@@ -340,7 +344,7 @@ var recipeLogCmd = &cobra.Command{
 			}
 
 			// Update manifest if output specified
-			if output != "" {
+			if registers {
 				manifest, _ := state.LoadManifest(root, recipeID)
 				var deps []string
 				if basedOn != "" {
@@ -1147,7 +1151,7 @@ func init() {
 	recipeLogCmd.Flags().String("scope", "full", "Verification scope of this round: full (whole document), delta (changed sections + reference closure), or confirm (only the previous round's minors, after a round with no critical or major; raises nothing new). Only a full pass may satisfy the completion gate.")
 	recipeLogCmd.Flags().StringSlice("dimension", nil, "Semantic pass(es) that produced this round's counts: verify, audit (simulate is a legacy name, accepted and ignored). Repeatable or comma-separated. Rounds are only compared against rounds of the same dimensions+scope, and completion needs all three.")
 	// Changelog flags
-	recipeLogCmd.Flags().String("action", "", "Action type (research, improve, verify, debate, audit, assess, implement, test, sync, status)")
+	recipeLogCmd.Flags().String("action", "", "Action type (research, improve, verify, debate, audit, assess, implement, test, sync, status, restore)")
 	recipeLogCmd.Flags().String("output", "", "Output file path")
 	recipeLogCmd.Flags().String("based-on", "", "Dependency document path")
 	recipeLogCmd.Flags().String("doc-type", "", "Manifest document type (overrides auto-detection from action)")

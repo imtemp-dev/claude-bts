@@ -1071,6 +1071,9 @@ var ChangelogActions = map[string]bool{
 	"midrun-review":         true,
 	"comment-apply":         true,
 	"defend":                true,
+	// a verified document put back as its rounds read it: the command a
+	// stop's remedy prints records it (RestoreCommand, issue #210)
+	"restore": true,
 	// build recipe: written by `bts check build`, `bts falsifier run|check|mutate`
 	"skeleton":        true,
 	"falsify":         true,

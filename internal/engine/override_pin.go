@@ -41,7 +41,7 @@ func RoundTextRestorable(root, recipeID string, s GateSubject) bool {
 // last full pass's copy of the document (state.SaveVerifySnapshot), so it
 // is the round's text only when its hash is the one the round recorded:
 // never for a delta round on edited text.  The copy writes where the
-// round read the document.
+// round read the document, and the command records it as a restore.
 func RestoreCommand(root, recipeID string, s GateSubject) string {
 	if s.Doc == "" || s.Rev == "" || s.Path == "" {
 		return ""
@@ -55,7 +55,11 @@ func RestoreCommand(root, recipeID string, s GateSubject) string {
 	if err != nil {
 		return ""
 	}
-	return fmt.Sprintf("cp %s %s", shellWord(filepath.ToSlash(rel)), shellWord(s.Path))
+	// The copy is recorded as it is made, so the changelog says the edits
+	// before it never reached DONE, and doctor's flow check reads that
+	// (issue #210).
+	return fmt.Sprintf("cp %s %s && bts recipe log %s --action restore --output %s",
+		shellWord(filepath.ToSlash(rel)), shellWord(s.Path), shellWord(recipeID), shellWord(s.Doc))
 }
 
 // shellWord quotes s for a POSIX shell when it needs it, so a printed

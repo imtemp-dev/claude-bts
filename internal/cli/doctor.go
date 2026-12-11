@@ -763,19 +763,30 @@ func checkFlowCompliance(recipeDir string, recipe *state.RecipeState, view engin
 
 	pw := phaseWeightOf(recipe.Phase)
 
-	// Check: improve before finalize without verify
-	for i, action := range actions {
-		if action == "finalize" {
-			for j := i - 1; j >= 0; j-- {
-				if actions[j] == "verify" || actions[j] == "sync-check" {
-					break
-				}
-				if actions[j] == "improve" {
+	// Check: improve before finalize without verify.  A restore after the
+	// improve put that document back as its rounds read it, so the edit
+	// never reached finalize: a stop's remedy offers it, and the command
+	// it prints records it (issue #210).
+	steps := readChangelogSteps(changelogPath)
+	for i, s := range steps {
+		if s.Action != "finalize" {
+			continue
+		}
+		restored := map[string]bool{}
+	walk:
+		for j := i - 1; j >= 0; j-- {
+			switch steps[j].Action {
+			case "verify", "sync-check":
+				break walk
+			case "restore":
+				restored[steps[j].doc()] = true
+			case "improve":
+				if !restored[steps[j].doc()] {
 					issues = append(issues, doctorIssue{"warning", "flow",
 						"improve before finalize without verify",
 						"Run /bts-verify before finalizing"})
-					break
 				}
+				break walk
 			}
 		}
 	}
@@ -823,6 +834,39 @@ func containsAction(actions []string, target string) bool {
 		}
 	}
 	return false
+}
+
+// changelogStep is a changelog entry's action and the document it names.
+type changelogStep struct {
+	Action string `json:"action"`
+	Output string `json:"output"`
+}
+
+// doc is the step's document by name; draft.md, which improve edits, when
+// it names none.
+func (s changelogStep) doc() string {
+	if s.Output == "" {
+		return "draft.md"
+	}
+	return filepath.Base(s.Output)
+}
+
+// readChangelogSteps reads the changelog's steps in order, skipping lines
+// that do not parse, as readActions does.
+func readChangelogSteps(path string) []changelogStep {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	var steps []changelogStep
+	for _, line := range strings.Split(string(data), "\n") {
+		var s changelogStep
+		if strings.TrimSpace(line) == "" || json.Unmarshal([]byte(line), &s) != nil || s.Action == "" {
+			continue
+		}
+		steps = append(steps, s)
+	}
+	return steps
 }
 
 func readActions(path string) []string {
