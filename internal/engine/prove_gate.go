@@ -105,7 +105,7 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var undriven, failing, timedOut, stale []string
+	var undriven, failing, timedOut, moved, stale []string
 	for _, n := range names {
 		j := rec.Journeys[n]
 		switch {
@@ -116,6 +116,11 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 		case j.Run.TimedOut:
 			// The drive never finished, so its checks say nothing (bts #224).
 			timedOut = append(timedOut, n)
+		case j.Run.CodeHashAtStart != "" && passedButForMovedCode(j):
+			// The drive passed, but the code changed under it, so it
+			// proves neither version; the app and the drive are fine
+			// (bts #166).
+			moved = append(moved, n)
 		case !j.Passed():
 			failing = append(failing, n)
 		case currentHash != "" && j.Run.CodeHash != currentHash:
@@ -132,6 +137,10 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 	if len(timedOut) > 0 {
 		parts = append(parts, fmt.Sprintf("%s %s: drive it again, with a larger --timeout if it waits for a device or lane", strings.Join(timedOut, ", "), state.TimedOutText))
 	}
+	if len(moved) > 0 {
+		parts = append(parts, fmt.Sprintf("the code changed while %s was driven, so the drive proves neither version: "+
+			"drive it again without editing the recipe's code files meanwhile", strings.Join(moved, ", ")))
+	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after %s was driven", strings.Join(stale, ", ")))
 	}
@@ -141,4 +150,14 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 	return fmt.Sprintf("The app is not shown working: %s. Drive each with `bts prove run %s --journey <name> --cmd \"<drive>\" --evidence <path>`, "+
 		"or, when it cannot run here, `bts prove defer %s --journey <name> --reason \"...\" --owner \"...\"`.",
 		strings.Join(parts, "; "), recipeID, recipeID)
+}
+
+// passedButForMovedCode reports whether the journey's last drive would
+// have passed had the code held still while it ran.
+func passedButForMovedCode(j *state.Journey) bool {
+	run := *j.Run
+	run.CodeHashAtStart = ""
+	still := *j
+	still.Run = &run
+	return still.Passed()
 }
