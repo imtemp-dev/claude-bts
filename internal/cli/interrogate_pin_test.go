@@ -271,3 +271,38 @@ func mustFinding(t *testing.T, root, id string) *state.InterrogateFinding {
 	}
 	return r.Findings[0]
 }
+
+// A fixed finding whose repro misses a dependency in a fresh copy, where
+// the recipe's own tests fail too: the copy lacks setup, so the stop says
+// nothing about the target, and the pin is refused with the way on.
+func TestInterrogatePin_AFixedFindingInACopyWithoutSetupIsNotPinned(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	a1, a2 := run.Adversaries[0], run.Adversaries[1]
+	_ = os.MkdirAll(filepath.Join(a1.Copy, "repro"), 0755)
+	_ = os.WriteFile(filepath.Join(a1.Copy, "repro", "zero.sh"), []byte(reproScript), 0755)
+	writeReport(t, root, id, a1, []map[string]any{
+		{"title": "allow(0) is true", "command": "sh repro/zero.sh", "repro_files": []string{"repro/zero.sh"}},
+	})
+	writeReport(t, root, id, a2, []map[string]any{})
+	if _, err := executeInterrogateVerify(root, id, 30, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	if r, _ := executeInterrogateRecheck(root, id, 30, io.Discard); r.Findings[0].Status != state.InterrogateFixed {
+		t.Fatalf("F-001 is fixed: %s", r.Findings[0].Status)
+	}
+	// Both the repro and the recipe's tests need a tool no copy has.
+	if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Command = "./env/bin/depcli repro"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := state.SaveTestResults(root, id, &state.TestResults{RecipeID: id, Status: "pass", Command: "./env/bin/depcli", RecordedBy: "bts"}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "give the copies a setup") {
+		t.Fatalf("a stop the copy's missing setup explains is not a pin: %v", err)
+	}
+}

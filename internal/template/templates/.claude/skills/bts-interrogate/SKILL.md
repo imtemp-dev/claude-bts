@@ -150,8 +150,11 @@ refactor removed what it drove): bts reruns that command first and pins
 only when it stops before its assertion (or runs no test), never when it
 still passes or fails at its assertion (then the fix regressed: recheck
 and fix it).  A finding with no `expect` text cannot tell those apart, so
-any failure is refused: recheck it, which reopens it, then fix it or pin it
-as a reproduced finding.  The pinned test replaces the command in later
+a failure with no sign that the command could not run (such as a missing
+command or module) is refused: recheck it, which reopens it, then fix it
+or pin it as a reproduced finding.  A missing dependency counts as a stop
+only when the recipe's own tests pass in a fresh copy; otherwise give the
+copies a setup first.  The pinned test replaces the command in later
 rechecks.
 
 A finding may stay unfixed only if the user agrees. Ask with

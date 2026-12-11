@@ -232,7 +232,8 @@ type pinOptions struct {
 
 // executeInterrogatePin closes a reproduced finding whose fix refuses the
 // input another way than the adversary's command asserts, so that command
-// keeps failing (trial problem #83).  The regression test must pass on the
+// keeps failing (trial problem #83), or re-points a fixed finding whose
+// command can no longer run (bts #109, checkCannotRecheck).  The regression test must pass on the
 // current code and, in a copy with the revert patch applied, fail and print
 // its own id: that is what shows it pins this fix, not merely passes.  The
 // patch changes code files only, never a test.  A refused pin writes
@@ -1220,6 +1221,18 @@ func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pi
 	switch {
 	case cr.TimedOut:
 		return fmt.Errorf("%s: its recheck %s after %ds, so it shows nothing; pin it again with a larger --timeout", f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	case stopped && f.Pin == nil && engine.MissingDependency(out, cr.ExitCode) != "":
+		// What it misses may be the copy's (no setup) rather than the
+		// target the code removed; the recheck's control run tells them
+		// apart, and so does this.
+		setup := copySetup(root, recipeID, o.Setup)
+		// With no recorded test command there is nothing to compare
+		// with, and the pin's own revert proof still has to hold.
+		if control := controlCopyRun(root, recipeID, setup, o.TimeoutSec); control.ok && !control.passed {
+			return fmt.Errorf("%s: its command misses a dependency in a fresh copy (%s). %s So the copy may lack setup rather than the code its target: "+
+				"give the copies a setup (`--setup`, or implement.setup_cmd) and pin again", f.ID, engine.MissingDependency(out, cr.ExitCode), control.detail)
+		}
+		return nil
 	case stopped:
 		return nil
 	case cr.Passed():
