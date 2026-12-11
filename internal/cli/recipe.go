@@ -9,6 +9,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/feature"
@@ -28,7 +29,7 @@ func init() {
 	)
 	recipeCreateCmd.Flags().String("type", "blueprint", "Recipe type (blueprint, build, design, analyze, fix, debug)")
 	recipeCreateCmd.Flags().String("topic", "", "Recipe topic description")
-	recipeCreateCmd.Flags().String("amends", "", "A completed recipe this fix recipe changes (--type fix); its records answer for the files the fix touches once it completes")
+	recipeCreateCmd.Flags().StringArray("amends", nil, "A completed recipe this fix recipe changes (--type fix); its records answer for the files the fix touches once it completes.  Repeatable or comma-separated, for a fix across several")
 	recipeCreateCmd.Flags().String("ref", "", "A recipe this one reads for context (sets ref_recipe)")
 	recipeCreateCmd.Flags().Bool("express", false, "Express mode for a small build recipe (--type build): no architect runners or debate, no review round on final.md, one interrogate adversary. bts recipe mode <id> full moves it to the full recipe later")
 	recipeCreateCmd.Flags().String("feature", "", "Take an item of this feature (with --item): its type, mode and title come from the plan, and the recipe is synced to the feature store")
@@ -977,7 +978,7 @@ var recipeCreateCmd = &cobra.Command{
 
 		recipeType, _ := cmd.Flags().GetString("type")
 		topic, _ := cmd.Flags().GetString("topic")
-		amends, _ := cmd.Flags().GetString("amends")
+		amends, _ := cmd.Flags().GetStringArray("amends")
 		ref, _ := cmd.Flags().GetString("ref")
 		express, _ := cmd.Flags().GetBool("express")
 		featureID, _ := cmd.Flags().GetString("feature")
@@ -987,7 +988,7 @@ var recipeCreateCmd = &cobra.Command{
 			if featureID == "" || itemID == "" {
 				return fmt.Errorf("--feature and --item go together")
 			}
-			if amends != "" || ref != "" || cmd.Flags().Changed("express") {
+			if len(amends) > 0 || ref != "" || cmd.Flags().Changed("express") {
 				return fmt.Errorf("an item's recipe takes its type, mode and amended recipe from the feature; drop --amends, --ref and --express")
 			}
 			typeFlag := ""
@@ -1008,7 +1009,7 @@ var recipeCreateCmd = &cobra.Command{
 		}
 
 		refreshTemplatesBeforeCreate(root)
-		id, err := executeRecipeCreate(root, recipeType, topic, amends, ref, express)
+		id, err := executeRecipeCreateList(root, recipeType, topic, amends, ref, express, nil)
 		if err != nil {
 			return err
 		}
@@ -1027,6 +1028,16 @@ var recipeCreateCmd = &cobra.Command{
 // express one (feature #132).
 func executeRecipeCreate(root, recipeType, topic, amends, ref string, express bool) (string, error) {
 	return executeRecipeCreateWith(root, recipeType, topic, amends, ref, express, nil)
+}
+
+// executeRecipeCreateWith is executeRecipeCreateList with at most one
+// amended recipe.
+func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, express bool, beforeSave func(id string, r *state.RecipeState) error) (string, error) {
+	var list []string
+	if strings.TrimSpace(amends) != "" {
+		list = []string{amends}
+	}
+	return executeRecipeCreateList(root, recipeType, topic, list, ref, express, beforeSave)
 }
 
 // featureOpen reports whether the feature a recipe is bound to still takes
@@ -1071,22 +1082,37 @@ func amendAdvice(root, recipeID string) string {
 				r.Feature, r.Feature, r.FeatureItem, r.Feature)
 		}
 	}
-	return "record the change in a fix recipe that amends this one (`bts recipe create --type fix --amends " + recipeID + "`) so the spec and the code agree again"
+	return "record the change in a fix recipe that amends this one (`bts recipe create --type fix --amends " + recipeID + "`; for a fix that also changed other completed recipes, repeat --amends for each) so the spec and the code agree again"
 }
 
-// executeRecipeCreateWith is executeRecipeCreate with beforeSave, which runs
-// once the id is known and before the recipe is first saved, so it can bind
-// the recipe (a feature item's claim) before the first phase change reaches
-// the phase observers.
-func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, express bool, beforeSave func(id string, r *state.RecipeState) error) (string, error) {
+// executeRecipeCreateList is executeRecipeCreate with every recipe a fix
+// changes (amends, bts #279) and beforeSave, which runs once the id is
+// known and before the recipe is first saved, so it can bind the recipe (a
+// feature item's claim) before the first phase change reaches the phase
+// observers.  Every amended recipe is checked before anything is written:
+// one that does not qualify refuses the whole create.
+func executeRecipeCreateList(root, recipeType, topic string, amendsList []string, ref string, express bool, beforeSave func(id string, r *state.RecipeState) error) (string, error) {
 	if express && recipeType != "build" {
 		return "", fmt.Errorf("--express is a mode of the build recipe; use --type build")
 	}
-	amends, ref = strings.TrimSpace(amends), strings.TrimSpace(ref)
-	if amends != "" {
-		if recipeType != "fix" {
-			return "", fmt.Errorf("--amends opens a fix recipe; use --type fix")
+	ref = strings.TrimSpace(ref)
+	var targets []string
+	seen := map[string]bool{}
+	// Ids are slugs: commas and whitespace separate them, so a list pasted
+	// one per line is every id, not the first one (bts #279).
+	for _, v := range amendsList {
+		for _, a := range strings.FieldsFunc(v, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
+			if !seen[a] {
+				seen[a] = true
+				targets = append(targets, a)
+			}
 		}
+	}
+	if len(targets) > 0 && recipeType != "fix" {
+		return "", fmt.Errorf("--amends opens a fix recipe; use --type fix")
+	}
+	var notes []string
+	for _, amends := range targets {
 		target, err := state.LoadRecipeState(root, amends)
 		if err != nil || target == nil {
 			return "", fmt.Errorf("--amends %s: no such recipe", amends)
@@ -1106,17 +1132,26 @@ func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, expres
 				return "", amendsThroughFeature(target)
 			}
 			if note != "" {
-				fmt.Fprintln(os.Stderr, note)
+				notes = append(notes, note)
 			}
 		}
-		if ref == "" {
-			ref = amends
-		}
+	}
+	if ref == "" && len(targets) > 0 {
+		ref = targets[0]
 	}
 	if ref != "" {
 		if r, err := state.LoadRecipeState(root, ref); err != nil || r == nil {
 			return "", fmt.Errorf("--ref %s: no such recipe", ref)
 		}
+	}
+
+	// Notes only once every target passed: never a note before a refusal.
+	for _, n := range notes {
+		fmt.Fprintln(os.Stderr, n)
+	}
+	amends, amendsAlso := "", []string(nil)
+	if len(targets) > 0 {
+		amends, amendsAlso = targets[0], targets[1:]
 	}
 
 	id := state.NewRecipeID(root, topic)
@@ -1129,13 +1164,14 @@ func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, expres
 	}
 
 	recipe := &state.RecipeState{
-		ID:        id,
-		Type:      recipeType,
-		Topic:     topic,
-		Phase:     initialPhase,
-		StartedAt: time.Now().UTC().Format(time.RFC3339),
-		RefRecipe: ref,
-		Amends:    amends,
+		ID:         id,
+		Type:       recipeType,
+		Topic:      topic,
+		Phase:      initialPhase,
+		StartedAt:  time.Now().UTC().Format(time.RFC3339),
+		RefRecipe:  ref,
+		Amends:     amends,
+		AmendsAlso: amendsAlso,
 	}
 	if express {
 		recipe.Mode = state.ModeExpress
@@ -1175,8 +1211,8 @@ func executeRecipeCreateWith(root, recipeType, topic, amends, ref string, expres
 			fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)
 		}
 	}
-	if amends != "" {
-		_ = state.AppendChangelog(root, amends, &state.ChangelogEntry{
+	for _, target := range targets {
+		_ = state.AppendChangelog(root, target, &state.ChangelogEntry{
 			Action: "amended",
 			Result: fmt.Sprintf("amended by %s: %s", id, state.TruncateRunes(topic, 160)),
 		})

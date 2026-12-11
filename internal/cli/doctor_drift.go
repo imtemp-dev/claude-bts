@@ -134,7 +134,7 @@ func amendmentsOf(root, recipeID string) (answered map[string]bool, inProgress [
 		return answered, nil
 	}
 	for _, r := range recipes {
-		if r == nil || r.Amends != recipeID {
+		if r == nil || !containsString(r.AmendedRecipes(), recipeID) {
 			continue
 		}
 		if r.Phase != "complete" {
