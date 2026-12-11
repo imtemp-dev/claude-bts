@@ -3,6 +3,7 @@ package feature
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -627,6 +628,18 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			}
 		}
 	}
+	// The branch it was stacked on is gone from origin before a dispatch
+	// recorded the merge of the item under it (GitHub deletes a merged
+	// branch): gh pr create would fail on it.  The merge is read from that
+	// item's pull request instead (bts #214).
+	if b := branchOf(pc.f, item); existing == nil && b != nil && b.BaseItem != "" && base == b.Base && base != pc.f.BaseBranch && remoteBranchGone(root, base) {
+		merged, s := pc.parentMerged(b)
+		if !merged {
+			return nil, false, fmt.Errorf("item %s is stacked on %s, whose branch %s is gone from origin, and %s; the draft has no branch to target: ask the user how to go on",
+				item, b.BaseItem, base, parentPRText(b.BaseItem, s, pc.f.BaseBranch))
+		}
+		base = pc.f.BaseBranch
+	}
 	// A draft against the base branch, once the item this one was stacked
 	// on merged, must not carry that item's commits as they were before the
 	// merge (bts #148).
@@ -957,11 +970,11 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, fmt.Errorf("item %s was not stacked on another item", item)
 	}
 	underID := b.BaseItem
-	if !reachedBase(pc.f, underID) {
-		if under := branchOf(pc.f, underID); under != nil && under.Merged != nil {
-			return nil, fmt.Errorf("item %s is stacked on %s, which merged into %s, not %s", item, underID, under.Merged.Into, pc.f.BaseBranch)
-		}
-		return nil, fmt.Errorf("item %s is stacked on %s, which has not merged", item, underID)
+	if under := branchOf(pc.f, underID); under != nil && under.Merged != nil && !reachedBase(pc.f, underID) {
+		return nil, fmt.Errorf("item %s is stacked on %s, which merged into %s, not %s", item, underID, under.Merged.Into, pc.f.BaseBranch)
+	}
+	if merged, s := pc.parentMerged(b); !merged {
+		return nil, fmt.Errorf("item %s is stacked on %s, and %s", item, underID, parentPRText(underID, s, pc.f.BaseBranch))
 	}
 	target := pc.f.BaseBranch
 	pr, _ := itemPR(pc.dir, it)
@@ -1095,6 +1108,55 @@ func onMergedParent(pc *prContext, b *ItemBranch, target string) (stale bool, fo
 		return false, fork, nil
 	}
 	return true, fork, nil
+}
+
+// parentMerged reports whether the item b is stacked on has reached the
+// feature's base branch: by the record a dispatch writes (reachedBase),
+// or, in the window before one records the merge, by that item's pull
+// request on GitHub, merged into the base branch (bts #214).  A worker's
+// command reads GitHub and writes nothing to feature.json; the next
+// dispatch records the merge.  s is the pull request's state when it was
+// read, else nil.
+func (pc *prContext) parentMerged(b *ItemBranch) (merged bool, s *PRState) {
+	if reachedBase(pc.f, b.BaseItem) {
+		return true, nil
+	}
+	if under := branchOf(pc.f, b.BaseItem); under != nil && under.Merged != nil {
+		return false, nil // recorded, into another branch
+	}
+	it := pc.f.Item(b.BaseItem)
+	if it == nil {
+		return false, nil
+	}
+	upr, _ := itemPR(pc.dir, it)
+	if upr == nil || upr.URL == "" {
+		return false, nil
+	}
+	s, err := prState(upr.URL)
+	if err != nil {
+		return false, nil
+	}
+	return s.State == "MERGED" && s.BaseRefName == pc.f.BaseBranch, s
+}
+
+// parentPRText says, for a refusal, why the item under has not reached
+// base: what its pull request's state is, or that it has none to read.
+func parentPRText(underID string, s *PRState, base string) string {
+	switch {
+	case s == nil:
+		return underID + " has not merged (no merge is recorded, and its pull request's state could not be read)"
+	case s.State == "MERGED":
+		return fmt.Sprintf("%s's pull request merged into %s, not %s", underID, s.BaseRefName, base)
+	}
+	return fmt.Sprintf("%s has not merged (its pull request is %s)", underID, strings.ToLower(s.State))
+}
+
+// remoteBranchGone reports whether origin has no branch named name.  An
+// error other than "no such ref" (no network) is not read as gone.
+func remoteBranchGone(root, name string) bool {
+	err := gitCmd(root, "ls-remote", "--exit-code", "--heads", "origin", "refs/heads/"+name).Run()
+	var ee *exec.ExitError
+	return errors.As(err, &ee) && ee.ExitCode() == 2
 }
 
 // restackUnopened is Restack for an item that has no pull request yet,
