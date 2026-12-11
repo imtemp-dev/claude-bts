@@ -93,6 +93,41 @@ func TestBuildImportGraph_OneNodePerModule(t *testing.T) {
 	}
 }
 
+// Edges the first test does not pin: .ts over .d.ts on a plain spelling,
+// asset imports only in TypeScript (a Python module named json is code),
+// an alias to an asset, no self-edge, a Go package linked to the recipe's
+// files in it, and a quote in a path.
+func TestBuildImportGraph_Edges(t *testing.T) {
+	root := graphTree(t, map[string]string{
+		"tsconfig.json":        `{"compilerOptions": {"baseUrl": ".", "paths": {"@/*": ["src/*"]}}}`,
+		"src/a.ts":             "import { db } from './db'\nimport post from '@/content/post.mdx'\nimport s from './x.css?inline'\nimport { a } from './a'\n",
+		"src/db.ts":            "export const db = 1\n",
+		"src/db.d.ts":          "export declare const db: number\n",
+		"src/content/post.mdx": "# post\n",
+		"pkg/__init__.py":      "",
+		"pkg/json.py":          "",
+		"pkg/m.py":             "from .json import x\nimport flask.json\n",
+		"go.mod":               "module example.com/svc\n",
+		"cmd/main.go":          "package main\n\nimport \"example.com/svc/store\"\n",
+		"store/s.go":           "package store\n",
+		`src/we"ird.ts`:        "export {}\n",
+	})
+	g := BuildImportGraph(root, []string{"src/a.ts", "pkg/m.py", "cmd/main.go", "store/s.go", `src/we"ird.ts`})
+	if got := edges(g, "src/a.ts"); got != "src/db.ts" {
+		t.Errorf("./db is db.ts, not db.d.ts; asset imports and the self-import are left out: %q", got)
+	}
+	if got := edges(g, "pkg/m.py"); got != "pkg/json.py,flask.json" {
+		t.Errorf("a Python module named json is a module: %q", got)
+	}
+	out := g.RenderMermaid()
+	if !strings.Contains(out, "f_store_ -.- f_store_s_go") {
+		t.Errorf("a Go package is linked to the recipe's files in it:\n%s", out)
+	}
+	if !strings.Contains(out, `["src/we#quot;ird.ts"]`) {
+		t.Errorf("a quote in a label is escaped:\n%s", out)
+	}
+}
+
 // Node ids that sanitize alike get distinct suffixes.
 func TestResolvedGraph_IDsDoNotCollide(t *testing.T) {
 	root := graphTree(t, map[string]string{"a-b.ts": "import './a_b'\n", "a_b.ts": "export {}\n"})

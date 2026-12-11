@@ -45,7 +45,7 @@ func TestGraphImport_SaysWhyThereIsNoGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stderr, err := graphImport(t, "--recipe", fix)
-	if err == nil || !strings.Contains(err.Error(), "(fix) has no tasks.json and no wireframe.md") || !strings.Contains(err.Error(), "skip the import graph") {
+	if err == nil || !strings.Contains(err.Error(), "(fix) names no files in a tasks.json or a wireframe.md") || !strings.Contains(err.Error(), "skip the import graph") {
 		t.Fatalf("a fix recipe says it has nothing to graph: %v", err)
 	}
 	if strings.Contains(stderr, "Usage:") {
@@ -59,6 +59,51 @@ func TestGraphImport_SaysWhyThereIsNoGraph(t *testing.T) {
 	}
 	if _, _, err := graphImport(t, "--recipe", fix); err == nil || !strings.Contains(err.Error(), "read tasks.json") {
 		t.Errorf("a tasks.json that does not parse is its own error: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, fix), "recipe.json"), []byte("{"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := graphImport(t, "--recipe", fix); err == nil || !strings.Contains(err.Error(), "read recipe "+fix) || strings.Contains(err.Error(), "no recipe") {
+		t.Errorf("a recipe.json that does not parse is not an unknown recipe: %v", err)
+	}
+}
+
+func TestGraphImport_FromTasksJSON(t *testing.T) {
+	root := newModeProject(t)
+	id, err := executeRecipeCreate(root, "build", "cards", "", "", false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A wireframe is there too: tasks.json wins.
+	wf := "# Wireframe\n\n## File Structure\n\n| Path | Action | Purpose |\n|---|---|---|\n| src/wf.ts | create | w |\n"
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "wireframe.md"), []byte(wf), 0644); err != nil {
+		t.Fatal(err)
+	}
+	writeGraphFile(t, root, "src/wf.ts", "export {}\n")
+	writeGraphFile(t, root, "src/a.ts", "import { b } from './b'\n")
+	writeGraphFile(t, root, "src/b.ts", "export const b = 1\n")
+	tasks := `{"recipe_id": "` + id + `", "tasks": [{"id": "t1", "file": "./src/a.ts"}, {"id": "t2", "file": "` + filepath.ToSlash(filepath.Join(root, "src", "b.ts")) + `"}, {"id": "t3", "file": "src/a.ts"}, {"id": "t4", "file": "../elsewhere/x.ts"}]}`
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "tasks.json"), []byte(tasks), 0644); err != nil {
+		t.Fatal(err)
+	}
+	out, stderr, err := graphImport(t, "--recipe", id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(out, "src/wf.ts") || strings.Count(out, `["src/a.ts"]`) != 1 || !strings.Contains(out, `["src/b.ts"]`) || !strings.Contains(out, "f_src_a_ts --> f_src_b_ts") {
+		t.Errorf("tasks.json's files are graphed, each spelling of one file one node:\n%s", out)
+	}
+	if !strings.Contains(stderr, "left out ../elsewhere/x.ts: outside the project") {
+		t.Errorf("a file outside the project is named:\n%s", stderr)
+	}
+
+	// Every file left out: not "not on disk yet".
+	tasks = `{"recipe_id": "` + id + `", "tasks": [{"id": "t1", "file": "../elsewhere/x.ts"}]}`
+	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "tasks.json"), []byte(tasks), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := graphImport(t, "--recipe", id); err == nil || !strings.Contains(err.Error(), "1 left out") || strings.Contains(err.Error(), "implement them first") {
+		t.Errorf("a recipe whose files were all left out says so: %v", err)
 	}
 }
 

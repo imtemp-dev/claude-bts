@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -97,21 +98,27 @@ func runGraph(cmd *cobra.Command, args []string) error {
 // recipe, gets a message saying so (bts #170).
 func renderImportGraph(root, recipeID string) error {
 	r, err := state.LoadRecipeState(root, recipeID)
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("no recipe %s in this project", recipeID)
+	}
 	if err != nil {
-		return fmt.Errorf("no recipe %s in this project: %w", recipeID, err)
+		return fmt.Errorf("read recipe %s: %w", recipeID, err)
 	}
 	files, source, err := engine.RecipeGraphFiles(root, recipeID)
 	if err != nil {
 		return err
 	}
 	if len(files) == 0 {
-		return fmt.Errorf("recipe %s (%s) has no tasks.json and no wireframe.md File Structure, so it names no files to graph; there is no planned structure to compare with, so skip the import graph", recipeID, r.Type)
+		return fmt.Errorf("recipe %s (%s) names no files in a tasks.json or a wireframe.md File Structure; there is no planned structure to compare with, so skip the import graph", recipeID, r.Type)
 	}
 	graph := engine.BuildImportGraph(root, files)
 	for _, s := range graph.Skipped {
 		fmt.Fprintf(os.Stderr, "[bts] graph --import left out %s\n", s)
 	}
 	if len(graph.Files) == 0 {
+		if len(graph.Skipped) > 0 {
+			return fmt.Errorf("no file of the %d %s of %s lists could be graphed: %d left out (named above), the rest not on disk yet", len(files), source, recipeID, len(graph.Skipped))
+		}
 		return fmt.Errorf("none of the %d files %s of %s lists is on disk yet: implement them first", len(files), source, recipeID)
 	}
 	fmt.Println(graph.RenderMermaid())

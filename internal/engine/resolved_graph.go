@@ -29,11 +29,14 @@ type ResolvedImportGraph struct {
 	Skipped []string
 }
 
-// assetExts are imports of files that are not code: a stylesheet or an
-// image is no module edge.
-var assetExts = map[string]bool{
-	".css": true, ".scss": true, ".sass": true, ".less": true, ".svg": true, ".png": true,
-	".jpg": true, ".jpeg": true, ".gif": true, ".webp": true, ".ico": true, ".json": true,
+// tsImporter reports whether a file is TypeScript or JavaScript, the only
+// languages that import assets through a bundler.
+func tsImporter(rel string) bool {
+	switch strings.ToLower(path.Ext(rel)) {
+	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
+		return true
+	}
+	return false
 }
 
 // BuildImportGraph reads files (paths from root, or absolute) and resolves
@@ -77,8 +80,8 @@ func BuildImportGraph(root string, files []string) ResolvedImportGraph {
 		g.Files = append(g.Files, rel)
 		local, external := map[string]bool{}, map[string]bool{}
 		for _, spec := range specs {
-			if assetExts[strings.ToLower(path.Ext(spec))] {
-				continue
+			if bare, _, _ := strings.Cut(spec, "?"); tsImporter(rel) && assetExtRe.MatchString(bare) {
+				continue // a stylesheet or an image is no module edge
 			}
 			if ri, ok := r.resolve(rel, spec); ok {
 				key := ri.file
@@ -107,6 +110,11 @@ func BuildImportGraph(root string, files []string) ResolvedImportGraph {
 	return g
 }
 
+// mermaidLabel escapes a double quote, which would end a quoted label.
+func mermaidLabel(s string) string {
+	return strings.ReplaceAll(s, `"`, "#quot;")
+}
+
 func sortedSet(m map[string]bool) []string {
 	out := make([]string, 0, len(m))
 	for k := range m {
@@ -119,7 +127,9 @@ func sortedSet(m map[string]bool) []string {
 // RenderMermaid draws the graph: the recipe's files as boxes, the other
 // project modules they import as double boxes, and imports that leave
 // the project as rounded module nodes, each labelled with its repository
-// path or import specifier; nodes and edges in sorted order.
+// path or import specifier; nodes and edges in sorted order.  A Go
+// package is linked by a dotted line to the recipe's files in it, since a
+// Go import names the package, not a file.
 func (g ResolvedImportGraph) RenderMermaid() string {
 	inRecipe := map[string]bool{}
 	for _, f := range g.Files {
@@ -160,15 +170,25 @@ func (g ResolvedImportGraph) RenderMermaid() string {
 	sort.Strings(externals)
 
 	lines := []string{"```mermaid", "flowchart LR",
-		"    %% boxes: the recipe's files; double boxes: other project modules; rounded: imports from outside the project"}
+		"    %% boxes: the recipe's files; double boxes: other project modules; rounded: imports from outside the project; dotted: a Go package's files in the recipe"}
 	for _, f := range g.Files {
-		lines = append(lines, fmt.Sprintf(`    %s["%s"]`, id("f:"+f), f))
+		lines = append(lines, fmt.Sprintf(`    %s["%s"]`, id("f:"+f), mermaidLabel(f)))
 	}
 	for _, t := range others {
-		lines = append(lines, fmt.Sprintf(`    %s[["%s"]]`, id("f:"+t), t))
+		lines = append(lines, fmt.Sprintf(`    %s[["%s"]]`, id("f:"+t), mermaidLabel(t)))
 	}
 	for _, m := range externals {
-		lines = append(lines, fmt.Sprintf(`    %s(["%s"])`, id("m:"+m), m))
+		lines = append(lines, fmt.Sprintf(`    %s(["%s"])`, id("m:"+m), mermaidLabel(m)))
+	}
+	for _, t := range others {
+		if !strings.HasSuffix(t, "/") {
+			continue
+		}
+		for _, f := range g.Files {
+			if path.Dir(f) == strings.TrimSuffix(t, "/") {
+				lines = append(lines, fmt.Sprintf("    %s -.- %s", id("f:"+t), id("f:"+f)))
+			}
+		}
 	}
 	for _, f := range g.Files {
 		for _, t := range g.Local[f] {
