@@ -124,7 +124,9 @@ stops before its assertion (no `expect` text, or a pinned test's id, in
 the failing output) is not recorded: the finding keeps its status, and the
 recheck names it with the end of its output.  Run the recheck again once
 whatever failed first (a dev server, a shared database, machine load)
-settles; never pin or waive a finding for it.  A rerun the timeout stopped
+settles; never pin or waive a finding for a stop like that, which passes
+once the environment does.  A stop that lasts because the code no longer
+has what the command drove is the pin case below.  A rerun the timeout stopped
 is not recorded either: rerun the recheck with a larger `--timeout`, and
 if it times out again run its command by hand, since a hang may be the
 defect itself.
@@ -144,7 +146,10 @@ patch applied (it must fail and print its id), then marks the finding
 `fixed`; later rechecks rerun the pinned test.  This is a fix, not a waiver:
 it needs no agreement, but the test must really pin the fix.  Pin a
 `fixed` finding the same way when its command can no longer run (a later
-refactor removed what it drove): the pinned test replaces it.
+refactor removed what it drove): bts reruns that command first and pins
+only when it stops before its assertion, never when it still passes or
+fails at its assertion (then the fix regressed: recheck and fix it).  The
+pinned test replaces the command in later rechecks.
 
 A finding may stay unfixed only if the user agrees. Ask with
 `AskUserQuestion`, then record the user's reason:

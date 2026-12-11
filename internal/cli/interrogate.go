@@ -265,6 +265,11 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 		return nil, fmt.Errorf("%s is %s; only a reproduced or fixed finding can be pinned", f.ID, f.Status)
 	}
 	status := f.Status
+	if status == state.InterrogateFixed {
+		if err := checkCannotRecheck(root, recipeID, f, o, sink); err != nil {
+			return nil, err
+		}
+	}
 	patch, err := os.ReadFile(o.RevertFile)
 	if err != nil {
 		// Diff text in place of the path would otherwise fail as a file
@@ -1185,4 +1190,37 @@ func printInterrogateFindings(run *state.InterrogateRun) {
 // to an end (bts #229).
 func neverRan(f *state.InterrogateFinding) bool {
 	return f.Status == state.InterrogateReproduced && f.Pin == nil && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut
+}
+
+// checkCannotRecheck refuses to pin a fixed finding whose recheck still
+// works: its command (or its pinned test) runs to an end, so a pin would
+// only hide what a recheck says.  Passing, it needs no pin; failing at its
+// assertion, the fix regressed and a recheck must reopen it.  Only a run
+// that stops before its assertion (a refactor removed what it drove) can
+// be replaced by a regression test (bts #109).
+func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pinOptions, sink io.Writer) error {
+	var cr *state.CommandRun
+	var out []byte
+	var err error
+	expect := f.Expect
+	if f.Pin != nil {
+		fmt.Fprintf(sink, "[bts] %s is fixed: its pinned test must no longer run to be pinned again: %s\n", f.ID, f.Pin.Command)
+		cr, out, err = runRecordedOutput(root, recipeID, f.Pin.Command, o.TimeoutSec, "interrogate-pin-"+f.ID+".log", io.Discard)
+		expect = f.Pin.Expect
+	} else {
+		fmt.Fprintf(sink, "[bts] %s is fixed: its command must no longer run to be pinned: %s\n", f.ID, f.Command)
+		cr, out, err = rerunFinding(root, recipeID, f, copySetup(root, recipeID, o.Setup), o.TimeoutSec, sink)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", f.ID, err)
+	}
+	switch {
+	case cr.TimedOut:
+		return fmt.Errorf("%s: its recheck %s after %ds, so it shows nothing; pin it again with a larger --timeout", f.ID, state.TimedOutText, runTimeout(o.TimeoutSec))
+	case cr.Passed():
+		return fmt.Errorf("%s is fixed and its recheck still passes, so it needs no pin; run `bts interrogate verify %s --recheck` to refresh it", f.ID, recipeID)
+	case engine.CouldNotRun(out, cr.ExitCode, false, expect) == "":
+		return fmt.Errorf("%s: its recheck fails at its assertion (exit %d), so the fix regressed; run `bts interrogate verify %s --recheck` to reopen it, and fix it", f.ID, cr.ExitCode, recipeID)
+	}
+	return nil
 }

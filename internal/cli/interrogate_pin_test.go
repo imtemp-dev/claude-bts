@@ -199,20 +199,38 @@ func TestInterrogatePin_RepointsAFixedFindingWhoseReproIsGone(t *testing.T) {
 		t.Fatalf("F-001 is fixed: %s", r.Findings[0].Status)
 	}
 
-	f, err := executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	pin := func() (*state.InterrogateFinding, error) {
+		return executeInterrogatePin(root, id, pinOptions{Finding: "F-001", Command: pinTest, RevertFile: writePatch(t, root, revertFixDiff), Expect: pinTestID, TimeoutSec: 30}, io.Discard)
+	}
+	setCommand := func(c string) {
+		t.Helper()
+		if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+			r.Findings[0].Command = c
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Its repro still runs and passes: no pin is needed.
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "needs no pin") {
+		t.Fatalf("a fixed finding whose recheck still passes is not pinned: %v", err)
+	}
+	// Its repro runs and fails at its assertion: the fix regressed, and a
+	// pin must not hide it.
+	setCommand(`echo 'FAILED allow(0)'; exit 1`)
+	if _, err := pin(); err == nil || !strings.Contains(err.Error(), "the fix regressed") {
+		t.Fatalf("a fixed finding whose repro fails at its assertion is not pinned: %v", err)
+	}
+
+	// The repro is gone: the regression test replaces it.
+	setCommand("sh repro/gone.sh")
+	f, err := pin()
 	if err != nil {
-		t.Fatalf("a fixed finding can be pinned: %v", err)
+		t.Fatalf("a fixed finding whose repro can no longer run can be pinned: %v", err)
 	}
 	if f.Status != state.InterrogateFixed || f.Pin == nil || f.Pin.Command != pinTest {
 		t.Fatalf("the finding stays fixed, pinned by the regression test: %+v", f)
-	}
-	// The repro is gone; the recheck runs the pinned test instead.
-	err = state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
-		r.Findings[0].Command = "sh repro/gone.sh"
-		return nil
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 	if r, err := executeInterrogateRecheck(root, id, 30, io.Discard); err != nil || r.Findings[0].Status != state.InterrogateFixed {
 		t.Fatalf("the recheck runs the pinned test: %+v %v", r.Findings[0], err)
