@@ -186,27 +186,83 @@ func phaseChange(e state.ChangelogEntry) (from, to string, ok bool) {
 	return from, to, ok
 }
 
-// phaseBeforeCancel is the phase a cancelled recipe was cancelled from,
-// or "" when its changelog does not say.
+// phaseBeforeCancel is the phase a cancelled recipe was cancelled from:
+// the last phase change's origin when it is the cancel, else (a cancel
+// written by a build before `bts recipe cancel` logged one, v0.21.0, or by
+// an edit to recipe.json) the phase the last change moved it to.  "" when
+// the changelog has no phase change.
 func phaseBeforeCancel(entries []state.ChangelogEntry) string {
 	for i := len(entries) - 1; i >= 0; i-- {
-		if from, to, ok := phaseChange(entries[i]); ok && to == "cancelled" {
+		from, to, ok := phaseChange(entries[i])
+		if !ok {
+			continue
+		}
+		if to == "cancelled" {
 			return from
 		}
+		return to
+	}
+	return ""
+}
+
+// PhaseBeforeCancel is the phase a cancelled recipe was cancelled in, from
+// its changelog, or "" when the changelog does not say.
+func PhaseBeforeCancel(root, recipeID string) string {
+	entries, _ := state.ReadChangelog(root, recipeID)
+	return phaseBeforeCancel(entries)
+}
+
+// DoneMovedPast says how a recipe moved past DONE without its gate: the
+// phase change that did it, and whether it was set on the command line
+// (`bts recipe log --phase ... --force`) or by `bts recipe reconcile`.  ""
+// when DONE's gate passed it, when it has not passed DONE, or when the
+// changelog does not say.  The override view marks the grants that stood
+// then as Forced; this says it with no grant at all.  Its one reader,
+// `bts recipe status`, shows no cancelled recipe, so a cancelled recipe
+// reads as one that has passed nothing.
+func DoneMovedPast(root string, r *state.RecipeState) string {
+	passed := false
+	for _, m := range RecipeMarkers(r.Type) {
+		passed = passed || (m == MarkerDone || m == MarkerBuildDone) && MarkerPassed(m, r.Phase)
+	}
+	if !passed {
+		return ""
+	}
+	entries, _ := state.ReadChangelog(root, r.ID)
+	i, e := markerEntry(entries, "finalize")
+	switch {
+	case e == nil:
+		return ""
+	case e.Via == state.PhaseViaCLI:
+		return e.Result + ", set on the command line"
+	case reconciled(entries, i):
+		return e.Result + ", by bts recipe reconcile, which runs no gate"
 	}
 	return ""
 }
 
 // markerEntry is the phase change by which the recipe passed the
-// markers leading to phase: for finalize (DONE), the last one out of the
-// spec loop into a phase past it, since the recipe may have moved on and
-// been set back into finalize by hand; for complete, the last one into
-// complete.  nil when the changelog has none.
+// markers leading to phase: for finalize (DONE), the last pass of DONE's
+// gate, or the last move out of the spec loop into a phase past it, since
+// the recipe may have moved on and been set back into finalize by hand;
+// for complete, the last one into complete.  nil when the changelog has
+// none.  DONE's gate can pass a recipe already moved past the spec loop on
+// the command line (the stop hook decides a marker by its text), so a move
+// into finalize the gate wrote is the marker's wherever it started.  A
+// move out of cancelled is read as a move out of the phase the recipe was
+// cancelled in, so a recipe cancelled in its spec loop and moved into
+// implement on the command line reads as moved past DONE.
 func markerEntry(entries []state.ChangelogEntry, phase string) (int, *state.ChangelogEntry) {
 	for i := len(entries) - 1; i >= 0; i-- {
 		from, to, ok := phaseChange(entries[i])
 		if !ok {
 			continue
+		}
+		if phase == "finalize" && to == "finalize" && entries[i].Via == state.PhaseViaGate {
+			return i, &entries[i]
+		}
+		if from == "cancelled" {
+			from = phaseBeforeCancel(entries[:i])
 		}
 		if phase == "complete" && to == "complete" ||
 			phase == "finalize" && state.Rule3Applies(from) && !state.Rule3Applies(to) && to != "cancelled" {

@@ -580,18 +580,22 @@ func checkVerifyLog(recipeDir string, recipeID string, view engine.OverrideView)
 // "" when it did not.  Only a marker passed counts: with an override in
 // force the recipe is still in its verify loop, where doctor names the
 // override beside the error, and DONE may yet go another way.  An
-// override on another document or revision excused another round.
+// override on another document or revision excused another round.  A
+// marker the recipe was moved past on the command line excuses nothing:
+// no gate accepted the grant there (OverrideView.StandsIn).
 func doneExcused(view engine.OverrideView, last *state.VerifyLogEntry) string {
-	p, ok := view.PassedUnder("verification_not_passed")
-	switch {
-	case !ok:
-		return ""
-	case p.Doc != "" && last.Doc != "" && p.Doc != last.Doc:
-		return ""
-	case p.DocHash != "" && last.DocHash != "" && p.DocHash != last.DocHash:
-		return ""
+	for _, p := range view.Passed {
+		switch {
+		case p.Gate != "verification_not_passed" || p.Forced:
+			continue
+		case p.Doc != "" && last.Doc != "" && p.Doc != last.Doc:
+			continue
+		case p.DocHash != "" && last.DocHash != "" && p.DocHash != last.DocHash:
+			continue
+		}
+		return p.How()
 	}
-	return p.How()
+	return ""
 }
 
 func checkTasks(recipeDir string) []doctorIssue {

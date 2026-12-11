@@ -123,6 +123,11 @@ var recipeStatusCmd = &cobra.Command{
 				fmt.Printf("                (completion markers passed under a recorded override)\n")
 			}
 		}
+		// A move past DONE that no gate made shows with no grant at all
+		// (bts #29, part b).
+		if how := engine.DoneMovedPast(root, recipe); how != "" {
+			fmt.Printf("  DONE:         moved past without its gate (%s)\n", how)
+		}
 		// A retired falsifier is skipped by the gates, so it is shown
 		// beside the overrides (bts #28).
 		if ev, eerr := state.LoadBuildEvidence(root, recipe.ID); eerr == nil {
@@ -190,6 +195,7 @@ var recipeLogCmd = &cobra.Command{
 
 			// Pre-condition checks for phase transition
 			force, _ := cmd.Flags().GetBool("force")
+			skippedDone, _ := skipsDone(root, recipe, phase)
 			if err := checkPhasePreConditions(root, recipe, phase, force); err != nil {
 				cmd.SilenceUsage = true // the refusal says what to do; usage would bury it
 				return err
@@ -216,6 +222,12 @@ var recipeLogCmd = &cobra.Command{
 				fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)
 			}
 			fmt.Printf("Phase → %s\n", phase)
+			if skippedDone {
+				// Only --force gets here, and only once every other gate
+				// let the move through.
+				fmt.Fprintf(os.Stderr, "⚠ %s moved from %s to '%s' past DONE without its gate (--force): DONE's gates were not checked.\n",
+					recipeID, phaseLabel(previousPhase), phase)
+			}
 			// Past the domain model, an express recipe's size shows in
 			// its invariants (feature #132).
 			switch phase {
@@ -1143,7 +1155,7 @@ func init() {
 	recipeLogCmd.Flags().Int("gaps", 0, "Number of gaps found (for simulate)")
 	// Phase flag
 	recipeLogCmd.Flags().String("phase", "", "Update recipe phase (implement, test, sync, status, etc.)")
-	recipeLogCmd.Flags().Bool("force", false, "Force protected phase transitions (complete, finalize)")
+	recipeLogCmd.Flags().Bool("force", false, "Force protected phase transitions (complete, finalize, and an implement phase before DONE)")
 }
 
 // actionToDocType maps changelog action names to manifest document types.
@@ -1273,6 +1285,113 @@ func checkSpecConfirmed(root string, recipe *state.RecipeState, newPhase string)
 		doc, recipe.ID, newPhase, recipe.ID, record, recipe.ID, specConfirmKey, doc)
 }
 
+// checkDonePassed refuses the move into the implement phases before DONE,
+// for a recipe whose lifecycle has that marker (bts #29, part b).  DONE is
+// where the stop hook checks the spec's gates and moves the recipe to
+// finalize.  A phase set on the command line went around it: on
+// silver-parrot a debug recipe at the round cap copied draft.md to
+// final.md, logged --phase implement, and left DONE's gates and the
+// overrides that would have carried it unchecked.  DONE is passed in the
+// phases MarkerPassed names: finalize and the phases after it.  A fix
+// recipe's lifecycle has no DONE; it enters implement from its spec phase
+// by design.  A cancelled recipe is judged by the phase it was cancelled
+// in.  --force passes: the move is then a phase change set on the command
+// line, which `bts recipe status` shows as DONE moved past without its
+// gate (engine.DoneMovedPast), and the override view reads the grants
+// that stood then as Forced.
+func checkDonePassed(root string, recipe *state.RecipeState, newPhase string, force bool) error {
+	skip, cancelledIn := skipsDone(root, recipe, newPhase)
+	if !skip || force {
+		return nil
+	}
+	from := phaseLabel(recipe.Phase)
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s has not passed DONE, so it cannot enter '%s' from %s.  DONE is where the stop hook checks the spec's gates "+
+		"and moves the recipe to finalize, and the implement phases start there.\n", recipe.ID, newPhase, from)
+	stop, stopped := engine.ReadLoopStop(root, recipe)
+	stopped = stopped && stop.Lifted == ""
+	switch {
+	case recipe.Phase == "":
+		// GetActiveRecipe skips a recipe with no phase, so neither the
+		// stop hook nor `bts recipe finish` would read its DONE.
+		fmt.Fprintf(&b, "It records no phase, so neither the stop hook nor `bts recipe finish` sees it: set the phase its work is at "+
+			"first (`bts recipe log %s --phase <phase>`), then go on with its steps to its Finalize step.\n", recipe.ID)
+	case recipe.Phase == "cancelled" && cancelledIn != "":
+		fmt.Fprintf(&b, "It was cancelled in phase '%s', before DONE.  To take it up again, set it back to that phase "+
+			"(`bts recipe log %s --phase %s`) and go on with its steps from there.\n", cancelledIn, recipe.ID, cancelledIn)
+	case recipe.Phase == "cancelled":
+		fmt.Fprintf(&b, "It was cancelled, and its changelog records no phase change, so it does not say where.  To take it up "+
+			"again, set it back to the spec phase its work reached (`bts recipe log %s --phase <phase>`) and go on with its steps "+
+			"from there.\n", recipe.ID)
+	case stopped && recipe.Type != "build":
+		b.WriteString("Its verify loop stopped.  The way on:\n")
+		b.WriteString(strings.TrimRight(stop.Remedy(), "\n"))
+		b.WriteString("\n")
+		b.WriteString(doneReadNote(recipe.ID))
+	case stopped:
+		// A build recipe's DONE reads no round's status, and LoopStop's
+		// advice for it ("start implementing") ends at the move refused
+		// here (#209).
+		fmt.Fprintf(&b, "Its review stopped at round %d: tell the user.  A build recipe's DONE does not read the round's status: "+
+			"build_review_clean reads final.md's review counts, so with no critical or major open it passes, and otherwise its block "+
+			"names the fix and the review that clears it.  It takes no override.  Go on with the recipe's steps to its Finalize step.\n",
+			stop.Round.Iteration)
+		b.WriteString(doneReadNote(recipe.ID))
+	default:
+		b.WriteString("Go on with the recipe's steps to its Finalize step.\n")
+		b.WriteString(doneReadNote(recipe.ID))
+	}
+	fmt.Fprintf(&b, "To enter an implement phase without DONE, which leaves its gates unchecked, ask the user first, and on their word run "+
+		"this command again with --force.  It moves the phase and nothing else: the changelog records the move from %s as set on the "+
+		"command line, `bts recipe status` shows DONE as moved past without its gate, and /bts-implement still checks that the spec's "+
+		"review passed (its Prerequisite 2).", from)
+	return fmt.Errorf("%s", b.String())
+}
+
+// phaseLabel names a phase in a message: "phase 'verify'", or "no phase"
+// for a recipe that records none.
+func phaseLabel(phase string) string {
+	if phase == "" {
+		return "no phase"
+	}
+	return "phase '" + phase + "'"
+}
+
+// doneReadNote says when DONE's gates run.
+func doneReadNote(recipeID string) string {
+	return fmt.Sprintf("The stop hook reads the DONE marker when the turn ends; `bts recipe finish %s` runs the same gates now.\n", recipeID)
+}
+
+// skipsDone reports whether moving recipe to newPhase enters an implement
+// phase before DONE, for a recipe whose lifecycle has that marker, and for
+// a cancelled recipe the phase it was cancelled in.
+func skipsDone(root string, recipe *state.RecipeState, newPhase string) (skip bool, cancelledIn string) {
+	if !state.IsImplementPhase(newPhase) {
+		return false, ""
+	}
+	marker := doneMarker(recipe.Type)
+	if marker == "" {
+		return false, ""
+	}
+	at := recipe.Phase
+	if at == "cancelled" {
+		cancelledIn = engine.PhaseBeforeCancel(root, recipe.ID)
+		at = cancelledIn
+	}
+	return !engine.MarkerPassed(marker, at), cancelledIn
+}
+
+// doneMarker is the DONE marker a recipe of the given type reaches before
+// its implement phases, "" for a type whose lifecycle has none (fix).
+func doneMarker(recipeType string) string {
+	for _, m := range engine.RecipeMarkers(recipeType) {
+		if m == engine.MarkerDone || m == engine.MarkerBuildDone {
+			return m
+		}
+	}
+	return ""
+}
+
 func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase string, force bool) error {
 	recipeDir := state.RecipeDir(root, recipe.ID)
 	exists := func(name string) bool {
@@ -1288,6 +1407,11 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 	}
 
 	if err := checkIntentConfirmed(root, recipe, newPhase); err != nil {
+		return err
+	}
+	// DONE comes before the spec's confirmation in a recipe's order, so a
+	// recipe short of both hears about DONE first.
+	if err := checkDonePassed(root, recipe, newPhase, force); err != nil {
 		return err
 	}
 	if err := checkSpecConfirmed(root, recipe, newPhase); err != nil {
