@@ -39,6 +39,9 @@ type PRRecord struct {
 	// worktree, with --leave-uncommitted (bts #159).
 	LeftUncommitted []string `json:"left_uncommitted,omitempty"`
 	UpdatedAt       string   `json:"updated_at,omitempty"`
+	// PushedFrom is the worktree bts pushed HeadSHA from: a forced push
+	// from it needs no reflog to show it held that head (bts #214).
+	PushedFrom string `json:"pushed_from,omitempty"`
 }
 
 // MissingIssue reads the open pull request's body and returns the item's
@@ -758,18 +761,28 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 
 	// A fix-forward pushes to the pull request an earlier attempt opened.
 	existing := readPR(pc.ad)
-	// held: the attempt whose record holds the head bts last pushed ran in
-	// this worktree, and bts pushed that head from it (bts #214).
-	held := existing != nil
+	owner := pc.claim
 	if existing == nil {
 		if it := pc.f.Item(item); it != nil {
 			if p, a := itemPR(pc.dir, it); p != nil {
 				existing = p
-				held = a != nil && a.Claim != nil && a.Claim.Worktree != "" && pc.claim.Worktree != "" &&
-					samePath(a.Claim.Worktree, pc.claim.Worktree)
+				owner = nil
+				if a != nil {
+					owner = a.Claim
+				}
 			}
 		}
 	}
+	// held: bts pushed the head the record holds from this worktree, as
+	// the record's PushedFrom says, or for a record written before it, the
+	// worktree of the attempt that owns it (bts #214).
+	pushedHere := func(from string, c *Claim) bool {
+		if from == "" && c != nil {
+			from = c.Worktree
+		}
+		return from != "" && samePath(from, root)
+	}
+	held := existing != nil && pushedHere(existing.PushedFrom, owner)
 	// The branch it was stacked on is gone from origin before a dispatch
 	// recorded the merge of the item under it (GitHub deletes a merged
 	// branch): gh pr create would fail on it.  The merge is read from that
@@ -813,12 +826,12 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 				prFork = f
 			}
 		}
-		newFork, err := pushItem(root, existing.Branch, existing.HeadSHA, prFork, "origin/"+base, held, false)
+		newFork, err := pushItem(root, existing.Branch, existing.HeadSHA, prFork, base, held, false)
 		if err != nil {
 			return nil, false, fmt.Errorf("the item's open pull request: %w", err)
 		}
 		rec := *existing
-		rec.HeadSHA, rec.UpdatedAt, rec.LeftUncommitted = head, now(), left
+		rec.HeadSHA, rec.UpdatedAt, rec.LeftUncommitted, rec.PushedFrom = head, now(), left, root
 		if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), &rec); err != nil {
 			return nil, false, err
 		}
@@ -866,13 +879,12 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			leaseFork = f
 		}
 	}
-	// The lease is this attempt's own record, pushed from this worktree.
-	newFork, err := pushItem(root, cur, lease, leaseFork, "origin/"+base, true, true)
+	newFork, err := pushItem(root, cur, lease, leaseFork, base, pushedHere(pushed.PushedFrom, pc.claim), true)
 	if err != nil {
 		return nil, false, err
 	}
 
-	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left}
+	rec := &PRRecord{Schema: Schema, Branch: cur, Base: base, HeadSHA: head, OpenedAt: now(), LeftUncommitted: left, PushedFrom: root}
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
 		return nil, false, err
 	}
@@ -924,13 +936,13 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 // that HEAD lacks must have a rebased copy in HEAD (same author, author
 // time and subject).  A stale worktree, a reset or a squash cannot drop
 // commits from the pull request.  newFork is where the item's commits
-// begin after a forced rebase that moved them, else "".  held says bts's
-// records show this worktree pushed lease: the attempt that recorded it
-// ran here.  Otherwise the worktree's reflog must hold lease, as in a
-// fix-forward's fresh worktree; the reflog alone misread an expired entry
-// as another worktree's push (bts #214).  baseRef is the base branch's
-// remote ref, whose commits are never the item's.
-func pushItem(root, dest, lease, fork, baseRef string, held, upstream bool) (newFork string, err error) {
+// begin after a forced rebase that moved them, else "".  held says the
+// pull request record names this worktree as where bts pushed lease.
+// Otherwise the worktree's reflog must hold lease, as in a fix-forward's
+// fresh worktree; the reflog alone misread an expired entry as another
+// worktree's push (bts #214).  base is the pull request's base branch,
+// whose commits are never the item's.
+func pushItem(root, dest, lease, fork, base string, held, upstream bool) (newFork string, err error) {
 	args := []string{"push"}
 	if upstream {
 		args = append(args, "-u")
@@ -949,6 +961,12 @@ func pushItem(root, dest, lease, fork, baseRef string, held, upstream bool) (new
 	}
 	if !held && !inReflog(root, lease) {
 		return "", fmt.Errorf("push to %s refused: this worktree never held %s, the head bts last pushed there (another worktree pushed it); bring this branch up to date with origin/%s, then run bts feature pr again", dest, short(lease), dest)
+	}
+	baseRef := ""
+	if base != "" {
+		// A stale base ref only holds the fork; the fetch keeps it current.
+		_, _ = gitRun(root, "fetch", "origin", base)
+		baseRef = "refs/remotes/origin/" + base
 	}
 	lost, newFork, lerr := rebaseOf(root, lease, fork, baseRef)
 	if lerr != nil {
@@ -1048,15 +1066,18 @@ func rebaseOf(root, old, fork, baseRef string) (lost []string, newFork string, e
 		return lost, "", nil
 	}
 	// Item commits HEAD still shares with old (an amend of the last one)
-	// keep the fork where it was.  The item's commits are old's own line
-	// above fork (first parents, no merges) that the base branch lacks:
-	// base commits a merge brought in are not the item's, whichever side of
-	// the merge they came from, and sharing them does not hold the fork
-	// after the item is rebased onto that base (bts #214).
+	// keep the fork where it was.  The item's commits are old's above fork
+	// that the base branch lacks (no merges): base commits a merge brought
+	// in are not the item's, whichever side of the merge they came from,
+	// and sharing them does not hold the fork after the item is rebased
+	// onto that base (bts #214).  With no base ref to read, old's first
+	// parents stand in for the item's line.
 	if fork != "" && gitCmd(root, "merge-base", "--is-ancestor", fork, old).Run() == nil {
-		ownArgs := []string{"rev-list", "--first-parent", "--no-merges", old, "^" + fork}
+		ownArgs := []string{"rev-list", "--no-merges", old, "^" + fork}
 		if baseRef != "" && gitCmd(root, "rev-parse", "--verify", "-q", baseRef+"^{commit}").Run() == nil {
 			ownArgs = append(ownArgs, "^"+baseRef)
+		} else {
+			ownArgs = append(ownArgs, "--first-parent")
 		}
 		own, err := gitRun(root, ownArgs...)
 		if err != nil {
@@ -1201,7 +1222,7 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	if err := state.WriteJSON(filepath.Join(pc.ad, RestackFile), list); err != nil {
 		return nil, err
 	}
-	pr.HeadSHA, pr.UpdatedAt = head, now()
+	pr.HeadSHA, pr.UpdatedAt, pr.PushedFrom = head, now(), root
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), pr); err != nil {
 		return nil, err
 	}
