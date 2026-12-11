@@ -114,7 +114,7 @@ func TestFeaturePR_ClosesTheItemsIssue(t *testing.T) {
 		t.Errorf("once the body closes #50 by any closing keyword, nothing is named:\n%s", stderr)
 	}
 	gh.bodies[0] = strings.ReplaceAll(gh.bodies[0], "Fixes #50", "")
-	gh.failViews = 1
+	gh.failBodies = 1
 	if _, stderr, err = cobraRun("feature", "pr", fid, i1); err != nil {
 		t.Fatal(err)
 	}

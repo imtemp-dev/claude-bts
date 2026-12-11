@@ -36,6 +36,9 @@ type fakeGH struct {
 	failCreates int               // pr create fails this many times
 	mergedInto  map[string]string // a merged pull request's base, by URL; unset means open
 	failViews   int               // pr view <url> fails this many times
+	closed      map[string]bool   // a pull request closed without a merge, by URL
+	failBodies  int               // pr view <url> --json body fails this many times
+	baseOfURL   map[string]string // the base GitHub reports for a pull request, by URL
 }
 
 func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
@@ -64,12 +67,22 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 				g.failViews--
 				return nil, fmt.Errorf("gh pr view: HTTP 502")
 			}
+			if g.failBodies > 0 && strings.Contains(strings.Join(args, " "), "--json body") {
+				g.failBodies--
+				return nil, fmt.Errorf("gh pr view: HTTP 502")
+			}
 			v := map[string]interface{}{"number": 1, "state": "OPEN"}
 			// The body bts wrote when it created the pull request, as a
 			// test may have changed it since.
 			var n int
 			if _, err := fmt.Sscanf(args[2], "https://github.com/org/app/pull/%d", &n); err == nil && n >= 1 && n <= len(g.bodies) {
 				v["body"] = g.bodies[n-1]
+			}
+			if g.closed[args[2]] {
+				v["state"] = "CLOSED"
+			}
+			if base := g.baseOfURL[args[2]]; base != "" {
+				v["baseRefName"] = base
 			}
 			if into, ok := g.mergedInto[args[2]]; ok {
 				v["state"], v["baseRefName"], v["mergedAt"] = "MERGED", into, "2026-12-12T00:00:00Z"
@@ -90,6 +103,9 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 		if g.failEdits > 0 {
 			g.failEdits--
 			return nil, fmt.Errorf("gh pr edit: HTTP 502")
+		}
+		if len(args) >= 3 && g.closed[args[2]] {
+			return nil, fmt.Errorf("GraphQL: Cannot change the base branch of a closed pull request. (updatePullRequest)")
 		}
 		g.edits = append(g.edits, strings.Join(args, " "))
 		return nil, nil
