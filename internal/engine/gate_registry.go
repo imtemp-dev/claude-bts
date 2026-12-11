@@ -92,7 +92,7 @@ var HardGates = []HardGate{
 		Markers:     []string{MarkerImplementDone},
 		Rule:        "bts-implement-protocol.md §Execution Rules rule 1",
 		Enforcement: "internal/cli/recipe.go:checkPhasePreConditions(implement)",
-		Summary:     "Phase transition to implement warns if final.md missing; stop hook blocks IMPLEMENT DONE without tasks.json",
+		Summary:     "Phase transition into an implement phase refuses a recipe that has not passed DONE (--force passes), and to implement warns if final.md missing; stop hook blocks IMPLEMENT DONE without tasks.json",
 	},
 	{
 		ID:          "build_verification",
