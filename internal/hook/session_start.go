@@ -577,11 +577,23 @@ func nextStepHint(root string, recipe *state.RecipeState) string {
 			}
 			return drove
 		}
+		// Step 5.2's gaps, read once.  The override is asked only when
+		// there is one, as overridden() names the gates it carried.
+		var gaps []string
+		gapsRead := false
+		step52 := func() []string {
+			if !gapsRead && recipe.Type == "build" {
+				gaps, gapsRead = buildStep52Gaps(root, recipe), true
+			}
+			return gaps
+		}
 		switch {
 		case !exists("test-results.json"):
 			detail = "run tests"
-		case recipe.Type == "build" && buildUnmutatedInvariants(root, recipe) > 0 && !overridden("falsifiers_able_to_fail"):
-			detail = "show each falsifier can fail (Step 5.2): break each introduced invariant's guard and record it with `bts falsifier mutate`"
+		case len(step52()) > 0 && !overridden("falsifiers_able_to_fail"):
+			detail = fmt.Sprintf("show each falsifier can fail (Step 5.2): %s; break a guard with "+
+				"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`, or rerun the stored mutations with `bts falsifier mutate %s --rerun`",
+				strings.Join(step52(), "; "), recipe.ID, recipe.ID)
 		case exists("prove.json") && exists("review.md"):
 			detail = afterReview()
 		case driven() && reviewed():

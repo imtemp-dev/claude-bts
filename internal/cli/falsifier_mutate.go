@@ -197,6 +197,9 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err != nil {
 		return nil, err
 	}
+	if f.IsRetired() {
+		return nil, retiredTakesNoRun(recipeID, o.Inv, f.Retired.Reason)
+	}
 	if o.PatchFile == "" {
 		return nil, errors.New("--patch is required (or --not-mutable, or --rerun)")
 	}
@@ -240,8 +243,13 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	// is kept (trial problem #117).
 	err = state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
 		g := ev.Falsifiers[o.Inv]
+		if g.IsRetired() {
+			return refusal{fmt.Errorf("%s was retired while the mutation ran (%s); nothing was recorded, its patch was not stored, and it keeps its mutation run as it was.  "+
+				"To count it again, put it back with `bts falsifier retire %s --inv %s --undo --reason \"<why>\"`, then run the mutation again",
+				o.Inv, g.Retired.Reason, recipeID, o.Inv)}
+		}
 		if g == nil || g.Command != f.Command {
-			return fmt.Errorf("%s's falsifier was recorded again while the mutation ran; run the mutation again", o.Inv)
+			return refusal{fmt.Errorf("%s's falsifier was recorded again while the mutation ran; run the mutation again", o.Inv)}
 		}
 		if err := os.MkdirAll(filepath.Join(state.RecipeDir(root, recipeID), "mutations"), 0755); err != nil {
 			return err
@@ -253,24 +261,64 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 		return nil
 	})
 	if err != nil {
-		return nil, errors.Join(fmt.Errorf("save build evidence: %w", err), res.Teardown)
+		return nil, errors.Join(evidenceErr(err), res.Teardown)
 	}
 	appendEvidenceChangelog(root, recipeID, "mutate", mutationSummary(o.Inv, m), m.BaseHash)
 	return m, errors.Join(mutationError(o.Inv, m), res.Teardown)
 }
 
+// refusal is an evidence update refusing what it found changed: no failure
+// to save, so it is not reported as one (evidenceErr).
+type refusal struct{ error }
+
+func (r refusal) Unwrap() error { return r.error }
+
+// evidenceErr reports an evidence update's error: a refusal as it is, any
+// other error as a failure to save.
+func evidenceErr(err error) error {
+	var r refusal
+	if errors.As(err, &r) {
+		return r.error
+	}
+	return fmt.Errorf("save build evidence: %w", err)
+}
+
+// retiredTakesNoRun refuses a mutation or a not-mutable reason on a
+// retired falsifier, whose runs stay as they were (bts #28, #304).
+func retiredTakesNoRun(recipeID, inv, reason string) error {
+	return fmt.Errorf("%s's falsifier is retired (%s): the gates skip it and its runs stay as they were, so nothing was recorded.  "+
+		"If its test holds the invariant again, put it back with `bts falsifier retire %s --inv %s --undo --reason \"<why>\"`, "+
+		"or, where the test moved, with `bts falsifier repoint %s --inv %s --cmd \"<test command>\"`; then run this again",
+		inv, reason, recipeID, inv, recipeID, inv)
+}
+
 func executeMutateNotMutable(root, recipeID, inv, reason string) error {
-	f, ev, err := loadFalsifierFor(root, recipeID, inv)
-	if err != nil {
+	if _, _, err := loadFalsifierFor(root, recipeID, inv); err != nil {
 		return err
 	}
-	f.NotMutable = strings.TrimSpace(reason)
-	f.Mutation = nil
-	if err := state.SaveBuildEvidence(root, recipeID, ev); err != nil {
-		return fmt.Errorf("save build evidence: %w", err)
+	why := strings.TrimSpace(reason)
+	if why == "" {
+		// A blank reason would drop the mutation run and record none.
+		return errors.New("--not-mutable needs a reason: why the invariant has no code guard to break")
+	}
+	// Under the update, so what another command recorded is kept, and a
+	// retired falsifier is refused (bts #304).
+	err := state.UpdateBuildEvidence(root, recipeID, func(ev *state.BuildEvidence) error {
+		g := ev.Falsifiers[inv]
+		if g.IsRetired() {
+			return refusal{retiredTakesNoRun(recipeID, inv, g.Retired.Reason)}
+		}
+		if g == nil || g.Command == "" {
+			return refusal{fmt.Errorf("%s has no falsifier recorded; record it with `bts falsifier run %s --inv %s --cmd \"<test>\"`", inv, recipeID, inv)}
+		}
+		g.NotMutable, g.Mutation = why, nil
+		return nil
+	})
+	if err != nil {
+		return evidenceErr(err)
 	}
 	hash, _ := engine.CodeHash(root, recipeID)
-	appendEvidenceChangelog(root, recipeID, "mutate", fmt.Sprintf("%s not mutable: %s", inv, f.NotMutable), hash)
+	appendEvidenceChangelog(root, recipeID, "mutate", fmt.Sprintf("%s not mutable: %s", inv, why), hash)
 	return nil
 }
 
@@ -370,8 +418,26 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 			notRerun[inv] = why
 			continue
 		}
+		// The patch its run recorded is checked again as a first run checks
+		// it: one whose file left the recipe's code files, or now reads as a
+		// test, would record a kill that `mutate --patch` refuses (bts #304).
+		// The files recorded are the ones it changes now.
+		files, err := checkMutationPatch(root, recipeID, patch)
+		if err != nil {
+			// One retired or recorded anew since the rerun loaded it is
+			// told so, not sent to a `mutate --patch` that would refuse it.
+			if how := changedMeanwhile(root, recipeID, inv, f.Command, prev); how != "" {
+				fmt.Fprintf(sink, "[bts] %s %s while the mutations ran; not rerun, it keeps what it has now\n", inv, how)
+				meanwhile = append(meanwhile, inv)
+				continue
+			}
+			why := patchNoLongerTaken(root, recipeID, inv, stored, err, prev.Expect, setup, teardown)
+			fmt.Fprintf(sink, "[bts] %s not rerun: %s\n", inv, why)
+			notRerun[inv] = why
+			continue
+		}
 		res, err := runMutation(ctx, root, recipeID, mutationSpec{
-			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: prev.Files,
+			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: files,
 			Expect: prev.Expect, Setup: setup, Teardown: teardown, TimeoutSec: timeoutSec, WarnSchema: true,
 		}, sink)
 		if td := res.teardownErr(); td != nil {
@@ -529,23 +595,50 @@ func changedMeanwhile(root, recipeID, inv, command string, was *state.MutationRu
 // the patch from elsewhere, or a `mutate --patch` before bts #268, which
 // stored a patch it then refused.
 func storedPatchChanged(root, recipeID, inv, stored, expect, setup, teardown string) string {
+	path := storedPatchPath(root, stored)
+	cmd := mutateCommand(root, recipeID, inv, shellWord(path), expect, setup, teardown)
+	return fmt.Sprintf("the stored patch %s is not the patch its run recorded (its hash is not the record's patch_hash), "+
+		"so the file or the record changed outside that run, and a rerun runs only the patch its run recorded.  "+
+		"If it is the mutation you mean, record it from the project root with `%s`, which checks it as a first run does; "+
+		"else put back the patch its run recorded and rerun, or break the guard again in a new patch",
+		path, cmd)
+}
+
+// patchNoLongerTaken is why a rerun does not run the patch its run
+// recorded when a first run would now refuse it (bts #304): the recipe's
+// code files, or what bts reads as a test, changed since that run.
+func patchNoLongerTaken(root, recipeID, inv, stored string, refused error, expect, setup, teardown string) string {
+	cmd := mutateCommand(root, recipeID, inv, "<file>", expect, setup, teardown)
+	return fmt.Sprintf("the stored patch %s is the one its run recorded, but a first run would no longer take it: %v.  "+
+		"The recipe's code files, or what bts reads as a test, changed since that run.  "+
+		"Break the guard again in a new patch against a code file the recipe lists (its tasks, else its wireframe's File Structure rows), from the project root: `%s`; "+
+		"if the guard now lives in a file the recipe does not list, add that file to its tasks first; "+
+		"or record `--not-mutable \"<reason>\"` if no code guard is left",
+		storedPatchPath(root, stored), refused, cmd)
+}
+
+// storedPatchPath is a stored patch's path from the project root, where it
+// lies under it.
+func storedPatchPath(root, stored string) string {
 	path := stored
 	if rel, err := filepath.Rel(root, stored); err == nil && filepath.IsLocal(rel) {
 		path = rel
 	}
-	path = filepath.ToSlash(path)
-	cmd := fmt.Sprintf("bts falsifier mutate %s --inv %s --patch %s --expect %s", recipeID, inv, shellWord(path), shellWord(expect))
+	return filepath.ToSlash(path)
+}
+
+// mutateCommand is the `bts falsifier mutate --patch` command that records
+// inv's mutation from patchArg, a shell word, with the setup and teardown a
+// rerun used where a first run would not use them by default.
+func mutateCommand(root, recipeID, inv, patchArg, expect, setup, teardown string) string {
+	cmd := fmt.Sprintf("bts falsifier mutate %s --inv %s --patch %s --expect %s", recipeID, inv, patchArg, shellWord(expect))
 	if setup != "" && setup != copySetup(root, recipeID, "") {
 		cmd += " --setup " + shellWord(setup)
 	}
 	if teardown != "" && teardown != copyTeardown(root, recipeID, "") {
 		cmd += " --teardown " + shellWord(teardown)
 	}
-	return fmt.Sprintf("the stored patch %s is not the patch its run recorded (its hash is not the record's patch_hash), "+
-		"so the file or the record changed outside that run, and a rerun runs only the patch its run recorded.  "+
-		"If it is the mutation you mean, record it from the project root with `%s`, which checks it as a first run does; "+
-		"else put back the patch its run recorded and rerun, or break the guard again in a new patch",
-		path, cmd)
+	return cmd
 }
 
 // rerunErrors is what a rerun could not record, or nil: patches it did not

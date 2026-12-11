@@ -612,6 +612,70 @@ func TestInterrogatePin_KeepsAWaiverRecordedWhileItRan(t *testing.T) {
 	}
 }
 
+// bts #304: a pin refused because its own finding changed while it ran
+// stores no revert: the revert is stored only with the pin that records it.
+func TestInterrogatePin_StoresNoRevertWhenItsFindingChangedWhileItRan(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	verifiedTwoFindings(t, root, id, run, shapeRepro, "sh repro/zero.sh")
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	path, other := state.InterrogatePath(root, id), filepath.Join(t.TempDir(), "interrogate.json")
+	recordedMeanwhile(t, path, other, func() error {
+		return executeInterrogateWaive(root, id, "F-001", "the user accepts it")
+	})
+	_, err := executeInterrogatePin(root, id, pinOptions{
+		Finding: "F-001", Command: cpOver(other, path) + pinTest, RevertFile: writePatch(t, root, revertFixDiff),
+		Expect: pinTestID, TimeoutSec: 30,
+	}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "F-001 changed while its pin ran; nothing was recorded") {
+		t.Fatalf("a pin whose finding was waived while it ran must be refused: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(state.RecipeDir(root, id), "interrogate", "pins", "F-001.patch")); err == nil {
+		t.Fatal("a refused pin must store no revert")
+	}
+	if r, _ := state.LoadInterrogateRun(root, id); r.Findings[0].Status != state.InterrogateWaived || r.Findings[0].Pin != nil {
+		t.Fatalf("the waiver recorded while the pin ran must stand: %+v", r.Findings[0])
+	}
+}
+
+// bts #299: a fixed finding pinned again keeps its status, so a pin
+// recorded for it while this one ran is told by the pin itself: this one
+// is refused, and the pin recorded meanwhile stands with its revert.
+func TestInterrogatePin_KeepsAPinRecordedWhileItRan(t *testing.T) {
+	root, id, run := newInterrogateFixture(t)
+	verifiedTwoFindings(t, root, id, run, shapeRepro, "sh repro/zero.sh")
+	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
+	pin := func(cmd, revert string) error {
+		_, err := executeInterrogatePin(root, id, pinOptions{
+			Finding: "F-001", Command: cmd, RevertFile: writePatch(t, root, revert), Expect: pinTestID, TimeoutSec: 30,
+		}, io.Discard)
+		return err
+	}
+	if err := pin(pinTest, revertFixDiff); err != nil {
+		t.Fatal(err)
+	}
+	// A pin recorded before bts #268 that placed its revert may be pinned
+	// again while its test passes.
+	if err := state.UpdateInterrogateRun(root, id, func(r *state.InterrogateRun) error {
+		r.Findings[0].Pin.Revert.AppliedWith = "-C1"
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	path, other := state.InterrogatePath(root, id), filepath.Join(t.TempDir(), "interrogate.json")
+	recordedMeanwhile(t, path, other, func() error { return pin(pinTest, revertFixDiff) })
+	err := pin(cpOver(other, path)+pinTest, revertFixGitDiffR)
+	if err == nil || !strings.Contains(err.Error(), "F-001 changed while its pin ran; nothing was recorded") {
+		t.Fatalf("a pin whose finding was pinned again while it ran must be refused: %v", err)
+	}
+	r, _ := state.LoadInterrogateRun(root, id)
+	if f := r.Findings[0]; f.Status != state.InterrogateFixed || f.Pin == nil || f.Pin.Command != pinTest || f.Pin.Revert.AppliedWith != "" {
+		t.Fatalf("the pin recorded meanwhile must stand: %+v", f.Pin)
+	}
+	if got, _ := os.ReadFile(filepath.Join(state.RecipeDir(root, id), "interrogate", "pins", "F-001.patch")); string(got) != revertFixDiff {
+		t.Errorf("a refused pin must leave the revert of the pin recorded meanwhile: %q", got)
+	}
+}
+
 func TestInterrogateVerify_KeepsAWaiverRecordedWhileItRan(t *testing.T) {
 	root, id, run := newInterrogateFixture(t)
 	a1, a2 := run.Adversaries[0], run.Adversaries[1]

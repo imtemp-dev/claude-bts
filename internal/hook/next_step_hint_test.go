@@ -113,6 +113,88 @@ func TestNextStepHint_TestPhaseFollowsTheResumeTable(t *testing.T) {
 	}
 }
 
+// bts #299: Step 5.2 is done when gate falsifiers_able_to_fail holds but
+// for the runs the code changed after, which the Completion step reruns.
+// A run that placed its patch before bts #268, survived, timed out or ran
+// a command since repointed shows nothing about its falsifier, so the hint
+// stays at Step 5.2, names why, and names the rerun.
+func TestNextStepHint_Step52NamesEachRunThatShowsNothing(t *testing.T) {
+	// INV-002's run is killed, on code that changed since: not a gap.
+	killed := func(inv string) *state.MutationRun {
+		return &state.MutationRun{Command: "pytest -k " + inv, ExitCode: 1, Matched: true, BaseHash: "older code"}
+	}
+	// recipe sets INV-001's and INV-002's runs; hint reads the hint.
+	recipe := func(t *testing.T, change func(m1, m2 *state.MutationRun)) (root, id string) {
+		t.Helper()
+		root, id = setupBuildRoot(t)
+		gitInit(t, root)
+		recordEvidence(t, root, id, 0, "INV-001", "INV-002")
+		setPhase(t, root, id, "test")
+		if err := os.WriteFile(filepath.Join(state.RecipeDir(root, id), "test-results.json"), []byte(`{"status":"pass","recorded_by":"bts"}`), 0644); err != nil {
+			t.Fatal(err)
+		}
+		ev, _ := state.LoadBuildEvidence(root, id)
+		for _, inv := range []string{"INV-001", "INV-002"} {
+			ev.Falsifiers[inv].Mutation = killed(inv)
+		}
+		change(ev.Falsifiers["INV-001"].Mutation, ev.Falsifiers["INV-002"].Mutation)
+		if err := state.SaveBuildEvidence(root, id, ev); err != nil {
+			t.Fatal(err)
+		}
+		return root, id
+	}
+	hint := func(t *testing.T, change func(m *state.MutationRun)) (string, string) {
+		t.Helper()
+		root, id := recipe(t, func(m1, _ *state.MutationRun) { change(m1) })
+		return hintFor(t, root, id), id
+	}
+	tail := func(id string) string {
+		return "; break a guard with `bts falsifier mutate " + id + " --inv <id> --patch <file> --expect \"<its test id>\"`, " +
+			"or rerun the stored mutations with `bts falsifier mutate " + id + " --rerun`)"
+	}
+	placedWhy := "the mutation run for INV-001 placed its patch with less context (git apply -C1 or -C0, before bts #268), " +
+		"so it may have broken other lines than the guard: rerun it, and where the rerun refuses the patch, break the guard again in a new one"
+	survivedWhy := func(inv string) string {
+		return "the falsifier did not fail in its own test with the guard broken for " + inv + ", so it does not test that invariant yet: " +
+			"make its test assert the invariant's outcome and run `bts falsifier check`, then mutate it again"
+	}
+	for _, c := range []struct {
+		name   string
+		change func(m *state.MutationRun)
+		why    string
+	}{
+		{"placed before bts #268", func(m *state.MutationRun) { m.AppliedWith = "-C1" }, placedWhy},
+		{"survived", func(m *state.MutationRun) { m.ExitCode = 0 }, survivedWhy("INV-001")},
+		{"timed out", func(m *state.MutationRun) { m.TimedOut = true },
+			"the mutation run for INV-001 " + state.TimedOutText + ", so it shows nothing yet: rerun it with a larger --timeout if it needs one"},
+		{"repointed since", func(m *state.MutationRun) { m.Command = "pytest -k old_name" },
+			"the falsifier's command changed after the mutation runs for INV-001"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, id := hint(t, c.change)
+			want := "next: show each falsifier can fail (Step 5.2): " + c.why + tail(id)
+			if !strings.Contains(h, want) || strings.Contains(h, "INV-002") {
+				t.Errorf("want %q, and no word of INV-002, whose run only predates the code, got %q", want, h)
+			}
+		})
+	}
+	// Two kinds of gap: each is named, in the gate's order.
+	root, id := recipe(t, func(m1, m2 *state.MutationRun) { m1.AppliedWith, m2.ExitCode = "-C1", 0 })
+	if want := "next: show each falsifier can fail (Step 5.2): " + survivedWhy("INV-002") + "; " + placedWhy + tail(id); !strings.Contains(hintFor(t, root, id), want) {
+		t.Errorf("want %q, got %q", want, hintFor(t, root, id))
+	}
+	// Runs the code changed after only: Step 5.2 is done, and the prove
+	// stage is next.
+	if h, _ := hint(t, func(*state.MutationRun) {}); strings.Contains(h, "Step 5.2") || !strings.Contains(h, "next: run the prove stage") {
+		t.Errorf("killed runs on older code leave Step 5.2 done, got %q", h)
+	}
+	// With nothing left for Step 5.2, an override of its gate carried the
+	// hint past nothing, so the hint does not name it.
+	root, id = recipe(t, func(*state.MutationRun, *state.MutationRun) {})
+	grantCode(t, root, id, "falsifiers_able_to_fail")
+	wantHint(t, root, id, "run the prove stage", "falsifiers_able_to_fail")
+}
+
 // bts #29: a spec loop the round cap stopped is not resumed by assessing
 // the draft again.  The hint is the stop's summary, until the owner lifts
 // the cap.

@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"time"
@@ -265,7 +266,9 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
 		return nil, fmt.Errorf("%s is %s; only a reproduced or fixed finding can be pinned", f.ID, f.Status)
 	}
-	status := f.Status
+	// The pin this one starts from: a fixed finding pinned anew meanwhile
+	// keeps its status, so the status alone does not tell (bts #299).
+	status, startPin := f.Status, f.Pin
 	if status == state.InterrogateFixed {
 		if err := checkCannotRecheck(root, recipeID, f, o, sink); err != nil {
 			return nil, err
@@ -316,16 +319,12 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	case !m.Matched:
 		return nil, fmt.Errorf("%s: the regression test failed with the fix reverted, but %q was not in its output; name the test's own id with --expect, and revert only the fix", f.ID, o.Expect)
 	}
-	dir := filepath.Join(state.RecipeDir(root, recipeID), "interrogate", "pins")
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return nil, err
-	}
-	if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), filepath.FromSlash(rel)), patch, 0644); err != nil {
-		return nil, fmt.Errorf("store the revert patch: %w", err)
-	}
 	// Read again after the runs (trial problem #117): what another command
 	// recorded meanwhile is kept, and a finding waived or pinned meanwhile
-	// is no longer the one this pin was checked against.
+	// is no longer the one this pin was checked against.  The revert is
+	// stored only with the pin that records it, so a refused pin leaves the
+	// stored revert of an earlier one as it was (bts #304, as #268 did for
+	// a mutation's patch).
 	findingID := f.ID
 	err = state.UpdateInterrogateRun(root, recipeID, func(cur *state.InterrogateRun) error {
 		f = nil
@@ -334,8 +333,14 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 				f = cand
 			}
 		}
-		if f == nil || f.Status != status {
+		if f == nil || f.Status != status || !reflect.DeepEqual(f.Pin, startPin) {
 			return fmt.Errorf("%s changed while its pin ran; nothing was recorded", findingID)
+		}
+		if err := os.MkdirAll(filepath.Join(state.RecipeDir(root, recipeID), "interrogate", "pins"), 0755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(state.RecipeDir(root, recipeID), filepath.FromSlash(rel)), patch, 0644); err != nil {
+			return fmt.Errorf("store the revert patch: %w", err)
 		}
 		f.Status, f.Recheck = state.InterrogateFixed, cr
 		f.Pin = &state.InterrogatePin{Command: o.Command, Expect: o.Expect, Revert: m}
@@ -1238,6 +1243,34 @@ func neverRan(f *state.InterrogateFinding) bool {
 	return f.Status == state.InterrogateReproduced && f.Pin == nil && f.Recheck == nil && f.Verify != nil && f.Verify.TimedOut
 }
 
+// checkInterrogateRecords is `bts doctor`'s view of a recipe's interrogate
+// run: the fixed findings closed by a pin that placed its revert with less
+// context before bts #268 (bts #299).  Gate interrogate_clean names them
+// too, but a completed recipe's gates no longer run.
+func checkInterrogateRecords(root, recipeID string) []doctorIssue {
+	run, err := state.LoadInterrogateRun(root, recipeID)
+	if err != nil || run == nil {
+		return nil
+	}
+	var placed []string
+	for _, f := range run.Findings {
+		if f.Status == state.InterrogateFixed && f.Pin != nil && f.Pin.Revert.Placed() {
+			placed = append(placed, f.ID)
+		}
+	}
+	if len(placed) == 0 {
+		return nil
+	}
+	return []doctorIssue{{
+		level:   "warning",
+		section: "verification",
+		message: fmt.Sprintf("the pin that closed %s placed its revert with less context (git apply -C1 or -C0, before bts #268), "+
+			"so it may have reverted other lines than the fix, and its failing test shows nothing about the fix", strings.Join(placed, ", ")),
+		fix: fmt.Sprintf("pin each again with a revert that applies as written: `bts interrogate pin %s --finding <id> --cmd \"<its test>\" --revert <file> --expect \"<its test id>\"`, "+
+			"starting from the revert stored for it, interrogate/pins/<id>.patch in the recipe's directory", recipeID),
+	}}
+}
+
 // checkCannotRecheck refuses to pin a fixed finding whose recheck still
 // works: its command (or its pinned test) runs to an end, so a pin would
 // only hide what a recheck says.  Passing, it needs no pin; failing at its
@@ -1249,11 +1282,21 @@ func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pi
 	var out []byte
 	var err error
 	expect := f.Expect
-	if f.Pin != nil {
-		fmt.Fprintf(sink, "[bts] %s is fixed: its pinned test must no longer run to be pinned again: %s\n", f.ID, f.Pin.Command)
+	// A pin whose revert was placed with less context before bts #268
+	// shows nothing about the fix, so a test that still passes may pin it
+	// again; one that now fails at its assertion is still a regression
+	// (bts #299).
+	placed := f.Pin != nil && f.Pin.Revert.Placed()
+	switch {
+	case f.Pin != nil:
+		if placed {
+			fmt.Fprintf(sink, "[bts] %s's pin placed its revert with less context: a new revert replaces it unless its pinned test now fails at its assertion: %s\n", f.ID, f.Pin.Command)
+		} else {
+			fmt.Fprintf(sink, "[bts] %s is fixed: its pinned test must no longer run to be pinned again: %s\n", f.ID, f.Pin.Command)
+		}
 		cr, out, err = runRecordedOutput(root, recipeID, f.Pin.Command, o.TimeoutSec, "interrogate-pin-"+f.ID+".log", io.Discard)
 		expect = f.Pin.Expect
-	} else {
+	default:
 		fmt.Fprintf(sink, "[bts] %s is fixed: its command must no longer run to be pinned: %s\n", f.ID, f.Command)
 		cr, out, _, err = rerunFinding(root, recipeID, f, copySetup(root, recipeID, o.Setup), o.TimeoutSec, sink)
 	}
@@ -1279,6 +1322,8 @@ func checkCannotRecheck(root, recipeID string, f *state.InterrogateFinding, o pi
 		}
 		return nil
 	case stopped:
+		return nil
+	case cr.Passed() && placed:
 		return nil
 	case cr.Passed():
 		return fmt.Errorf("%s is fixed and its recheck still passes, so it needs no pin; run `bts interrogate verify %s --recheck` to refresh it", f.ID, recipeID)

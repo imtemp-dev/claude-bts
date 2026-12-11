@@ -228,13 +228,22 @@ func CheckInterrogateClean(root string, run *state.InterrogateRun, currentHash, 
 	if run.VerifiedAt == "" {
 		return fmt.Sprintf("The interrogate run was prepared but not verified. Run `bts interrogate verify %s` once every adversary has written its report.", recipeID)
 	}
-	var open, stale []string
+	var open, stale, placed []string
 	changed := map[string]bool{}
 	for _, f := range run.Findings {
 		switch f.Status {
 		case state.InterrogateReproduced:
 			open = append(open, f.ID)
 		case state.InterrogateFixed:
+			// A pin whose revert was placed with less context, before bts
+			// #268, may have reverted other lines than the fix, so it shows
+			// nothing about the fix (bts #299).  A recheck reruns its test,
+			// which passes, and cannot clear it: only a new pin does, and
+			// that refreshes the recheck too, so it is told as placed only.
+			if f.Pin != nil && f.Pin.Revert.Placed() {
+				placed = append(placed, f.ID)
+				continue
+			}
 			if isStale, files := RecheckStale(root, run, f.Recheck, currentHash); isStale {
 				stale = append(stale, f.ID)
 				for _, c := range files {
@@ -252,25 +261,30 @@ func CheckInterrogateClean(root string, run *state.InterrogateRun, currentHash, 
 		sort.Strings(names)
 		which = " (" + strings.Join(names, ", ") + ")"
 	}
-	if len(open) == 0 && len(stale) > 0 {
+	var msgs []string
+	switch {
+	case len(open) == 0 && len(stale) > 0:
 		// Nothing is open: the fixes stand until a recheck says otherwise,
 		// so the step is the recheck alone, not a fix.
-		return fmt.Sprintf("The code changed after %s was rechecked%s, so the recheck no longer describes it; nothing is open to fix. "+
-			"Run `bts interrogate verify %s --recheck`.", strings.Join(stale, ", "), which, recipeID)
+		msgs = append(msgs, fmt.Sprintf("The code changed after %s was rechecked%s, so the recheck no longer describes it; nothing is open to fix. "+
+			"Run `bts interrogate verify %s --recheck`.", strings.Join(stale, ", "), which, recipeID))
+	case len(open) > 0:
+		parts := []string{fmt.Sprintf("%s reproduced and not fixed", strings.Join(open, ", "))}
+		if len(stale) > 0 {
+			parts = append(parts, fmt.Sprintf("the code changed after %s was rechecked%s", strings.Join(stale, ", "), which))
+		}
+		msgs = append(msgs, fmt.Sprintf("Interrogate findings are open: %s. Fix each and run `bts interrogate verify %s --recheck`; "+
+			"a fix that refuses the input another way than the finding's command asserts is closed by its regression test, through "+
+			"`bts interrogate pin %s --finding <id> --cmd \"<test>\" --revert <file> --expect \"<test id>\"`; "+
+			"leave one unfixed only with the user's agreement, through `bts interrogate waive %s --finding <id> --reason \"...\"`.",
+			strings.Join(parts, "; "), recipeID, recipeID, recipeID))
 	}
-	var parts []string
-	if len(open) > 0 {
-		parts = append(parts, fmt.Sprintf("%s reproduced and not fixed", strings.Join(open, ", ")))
+	if len(placed) > 0 {
+		msgs = append(msgs, fmt.Sprintf("The pin that closed %s placed its revert with less context (git apply -C1 or -C0, before bts #268), "+
+			"so it may have reverted other lines than the fix and shows nothing about it; a recheck cannot clear that. "+
+			"Pin each again with a revert that applies as written, through "+
+			"`bts interrogate pin %s --finding <id> --cmd \"<its test>\" --revert <file> --expect \"<its test id>\"`, "+
+			"starting from the revert stored for it, interrogate/pins/<id>.patch in the recipe's directory.", strings.Join(placed, ", "), recipeID))
 	}
-	if len(stale) > 0 {
-		parts = append(parts, fmt.Sprintf("the code changed after %s was rechecked%s", strings.Join(stale, ", "), which))
-	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("Interrogate findings are open: %s. Fix each and run `bts interrogate verify %s --recheck`; "+
-		"a fix that refuses the input another way than the finding's command asserts is closed by its regression test, through "+
-		"`bts interrogate pin %s --finding <id> --cmd \"<test>\" --revert <file> --expect \"<test id>\"`; "+
-		"leave one unfixed only with the user's agreement, through `bts interrogate waive %s --finding <id> --reason \"...\"`.",
-		strings.Join(parts, "; "), recipeID, recipeID, recipeID)
+	return strings.Join(msgs, " ")
 }

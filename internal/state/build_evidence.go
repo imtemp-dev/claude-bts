@@ -146,6 +146,10 @@ type Retirement struct {
 // IsRetired reports whether f is a retired falsifier.
 func (f *Falsifier) IsRetired() bool { return f != nil && f.Retired != nil }
 
+// Placed reports whether m placed its patch with less context, before bts
+// #268 (AppliedWith).  The gates, doctor and the session hint read it.
+func (m *MutationRun) Placed() bool { return m != nil && m.AppliedWith != "" }
+
 // MutationRun is one falsifier run against a broken variant of the code.
 type MutationRun struct {
 	// Patch is the stored mutation, relative to the recipe directory, so
@@ -157,8 +161,9 @@ type MutationRun struct {
 	// ("-C1", "-C0") that placed a patch which no longer applied with its
 	// full context, wherever git first matched the lines left, so such a
 	// run may have broken other lines than the ones the patch was written
-	// for.  Gate falsifiers_able_to_fail does not count such a run.  A
-	// patch is now applied only as written, and this stays empty.
+	// for.  Gate falsifiers_able_to_fail does not count such a run, nor
+	// gate interrogate_clean a pin whose revert was placed so (bts #299).
+	// A patch is now applied only as written, and this stays empty.
 	AppliedWith string `json:"applied_with,omitempty"`
 	// Setup runs in the copy before the falsifier (e.g. dependency install).
 	Setup string `json:"setup,omitempty"`

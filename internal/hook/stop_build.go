@@ -272,25 +272,23 @@ func firstSentence(s string) string {
 	return state.TruncateRunes(s, 300)
 }
 
-// buildUnmutatedInvariants counts the introduced invariants with neither a
-// mutation run nor a no-guard reason: Step 5.2's work still to do.
-func buildUnmutatedInvariants(root string, recipe *state.RecipeState) int {
+// buildStep52Gaps is Step 5.2's work still to do: what gate
+// falsifiers_able_to_fail finds missing for the introduced invariants, a
+// clause per kind, less the runs the code changed after, which the
+// Completion step reruns.  A run that survived, timed out, ran a command
+// since repointed or placed its patch before bts #268 is not done (bts
+// #299): the hint used to count only the invariants with no run at all.
+func buildStep52Gaps(root string, recipe *state.RecipeState) []string {
 	ev, err := state.LoadBuildEvidence(root, recipe.ID)
 	if err != nil {
-		return 0
+		return nil
 	}
 	intro, _, derr := engine.DomainInvariantKinds(filepath.Join(state.RecipeDir(root, recipe.ID), "domain.md"))
 	if derr != nil {
-		return 0
+		return nil
 	}
-	n := 0
-	for _, id := range intro {
-		f := ev.Falsifiers[id]
-		if f == nil || (!f.IsRetired() && f.Mutation == nil && strings.TrimSpace(f.NotMutable) == "") {
-			n++
-		}
-	}
-	return n
+	gaps, _ := engine.FalsifierProofGaps(ev, intro, "")
+	return gaps
 }
 
 // buildReviewGate is gate build_review_clean: final.md had one full

@@ -217,7 +217,23 @@ func CheckFalsifiersGreen(ev *state.BuildEvidence, invariants []string, currentH
 // one it wrote, and falsifiers_green already requires their tests to pass
 // on the change (trial problem #41).
 func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, currentHash, recipeID string) string {
-	var unproven, moved, timedOut, survived, placed, stale, retired []string
+	gaps, retired := FalsifierProofGaps(ev, invariants, currentHash)
+	if len(gaps) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("Falsifiers are not shown able to fail: %s. Break each invariant's guard in a patch and run "+
+		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`; after a code or command change run "+
+		"`bts falsifier mutate %s --rerun`; an invariant with no code guard is recorded with --not-mutable \"<reason>\".",
+		strings.Join(gaps, "; "), recipeID, recipeID) + retiredNote(retired)
+}
+
+// FalsifierProofGaps is what gate falsifiers_able_to_fail finds missing,
+// one clause per kind, and the retired invariants it skips.  An empty
+// currentHash checks no freshness: the session hint sends a recipe back to
+// Step 5.2 for any gap but a run the code changed after, which the
+// Completion step reruns (bts #299).
+func FalsifierProofGaps(ev *state.BuildEvidence, invariants []string, currentHash string) (gaps, retired []string) {
+	var unproven, moved, timedOut, survived, placed, stale []string
 	for _, id := range invariants {
 		f := ev.Falsifiers[id]
 		switch {
@@ -237,7 +253,7 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 			timedOut = append(timedOut, id)
 		case !f.Mutation.Killed():
 			survived = append(survived, id)
-		case f.Mutation.AppliedWith != "":
+		case f.Mutation.Placed():
 			// Placed with less context before bts #268, wherever git first
 			// matched: it may have broken other lines than the guard.
 			placed = append(placed, id)
@@ -256,7 +272,8 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 		parts = append(parts, fmt.Sprintf("the mutation run for %s %s, so it shows nothing yet: rerun it with a larger --timeout if it needs one", strings.Join(timedOut, ", "), state.TimedOutText))
 	}
 	if len(survived) > 0 {
-		parts = append(parts, fmt.Sprintf("the falsifier did not fail in its own test with the guard broken for %s, so it does not test that invariant yet", strings.Join(survived, ", ")))
+		parts = append(parts, fmt.Sprintf("the falsifier did not fail in its own test with the guard broken for %s, so it does not test that invariant yet: "+
+			"make its test assert the invariant's outcome and run `bts falsifier check`, then mutate it again", strings.Join(survived, ", ")))
 	}
 	if len(placed) > 0 {
 		parts = append(parts, fmt.Sprintf("the mutation run for %s placed its patch with less context (git apply -C1 or -C0, before bts #268), "+
@@ -265,13 +282,7 @@ func CheckFalsifiersAbleToFail(ev *state.BuildEvidence, invariants []string, cur
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after the mutation runs for %s", strings.Join(stale, ", ")))
 	}
-	if len(parts) == 0 {
-		return ""
-	}
-	return fmt.Sprintf("Falsifiers are not shown able to fail: %s. Break each invariant's guard in a patch and run "+
-		"`bts falsifier mutate %s --inv <id> --patch <file> --expect \"<its test id>\"`; after a code or command change run "+
-		"`bts falsifier mutate %s --rerun`; an invariant with no code guard is recorded with --not-mutable \"<reason>\".",
-		strings.Join(parts, "; "), recipeID, recipeID) + retiredNote(retired)
+	return parts, retired
 }
 
 // FalsifierIDs returns the recorded invariant ids in sorted order.
