@@ -34,6 +34,8 @@ type fakeGH struct {
 	baseOf      map[string]string // a pull request's base, by head; unset means none reported
 	failEdits   int               // pr edit fails this many times
 	failCreates int               // pr create fails this many times
+	mergedInto  map[string]string // a merged pull request's base, by URL; unset means open
+	failViews   int               // pr view <url> fails this many times
 }
 
 func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
@@ -58,7 +60,15 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 		return []byte(url + "\n"), nil
 	case len(args) >= 3 && args[0] == "pr" && args[1] == "view":
 		if strings.HasPrefix(args[2], "https://") {
-			b, _ := json.Marshal(map[string]interface{}{"number": 1, "state": "OPEN"})
+			if g.failViews > 0 {
+				g.failViews--
+				return nil, fmt.Errorf("gh pr view: HTTP 502")
+			}
+			v := map[string]interface{}{"number": 1, "state": "OPEN"}
+			if into, ok := g.mergedInto[args[2]]; ok {
+				v["state"], v["baseRefName"], v["mergedAt"] = "MERGED", into, "2026-12-12T00:00:00Z"
+			}
+			b, _ := json.Marshal(v)
 			return b, nil
 		}
 		if url, ok := g.byHead[args[2]]; ok {
