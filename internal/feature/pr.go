@@ -46,6 +46,81 @@ type PRRecord struct {
 	// this one follows it up; its Merged is that merge (bts #305).
 	FollowUpOf *PRRecord    `json:"follow_up_of,omitempty"`
 	Merged     *MergeRecord `json:"merged,omitempty"`
+	// BodyEdited says this push also updated the open pull request's body
+	// with what --closes and --body-append named; GitHubBase is the open
+	// pull request's base on GitHub when it was read (neither is stored).
+	BodyEdited bool   `json:"-"`
+	GitHubBase string `json:"-"`
+}
+
+// ShownBase is the base to name for the pull request: GitHub's when it was
+// read, else the recorded one.
+func (p *PRRecord) ShownBase() string {
+	if p.GitHubBase != "" {
+		return p.GitHubBase
+	}
+	return p.Base
+}
+
+// applyBodyOptions puts into an open pull request's body what the caller's
+// --closes (closes) and --body-append name, when it named any, and notes on
+// rec whether the body changed.
+func applyBodyOptions(root string, rec *PRRecord, closes []int, o PROptions, repoKey string) error {
+	if len(closes) == 0 && strings.TrimSpace(o.BodyAppend) == "" {
+		return nil
+	}
+	edited, err := editOpenBody(root, rec.URL, closes, o.BodyAppend, repoKey)
+	if err != nil {
+		return fmt.Errorf("pushed to %s, but its body could not be updated (run the same command again): %w", rec.URL, err)
+	}
+	rec.BodyEdited = edited
+	return nil
+}
+
+// editOpenBody adds to an open pull request's body the closing references
+// to closes that it lacks, before it, and extra after it unless the body
+// already holds it, so running the same command again changes nothing.
+// It reports whether the body changed.
+func editOpenBody(root, url string, closes []int, extra, repoKey string) (bool, error) {
+	out, err := ghRun(root, "", "pr", "view", url, "--json", "body")
+	if err != nil {
+		return false, err
+	}
+	var v struct {
+		Body string `json:"body"`
+	}
+	if err := json.Unmarshal(out, &v); err != nil {
+		return false, err
+	}
+	body := v.Body
+	var lead strings.Builder
+	for _, n := range closes {
+		if !closesIssue(body, n, repoKey) {
+			fmt.Fprintf(&lead, "Closes #%d\n", n)
+		}
+	}
+	if lead.Len() > 0 {
+		body = lead.String() + "\n" + body
+	}
+	// GitHub keeps a body edited on the web with CRLF line ends: compare
+	// with those, and trailing spaces, set aside.
+	norm := func(s string) string {
+		lines := strings.Split(strings.ReplaceAll(s, "\r\n", "\n"), "\n")
+		for i := range lines {
+			lines[i] = strings.TrimRight(lines[i], " \t")
+		}
+		return strings.Join(lines, "\n")
+	}
+	if extra = strings.TrimSpace(extra); extra != "" && !strings.Contains(norm(v.Body), norm(extra)) {
+		body = strings.TrimRight(body, "\n") + "\n\n" + extra + "\n"
+	}
+	if body == v.Body {
+		return false, nil
+	}
+	if _, err := ghRun(root, body, "pr", "edit", url, "--body-file", "-"); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // priorMerge is the item's merge when this pull request follows up merged
@@ -767,6 +842,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if pc.r.Phase != terminalPhase(pc.r.Type) {
 		return nil, false, fmt.Errorf("%s is in phase %s: the pull request opens once the recipe completes", pc.r.ID, pc.r.Phase)
 	}
+	explicitCloses := o.Closes // what the caller named, for an open pull request's body
 	o.Closes = withItemIssue(pc.f.Item(item), o.Closes)
 	base := pc.baseFor()
 	cur := branch(root)
@@ -864,12 +940,18 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		if err != nil {
 			return nil, false, err
 		}
-		return openFollowUp(pc, o, prior, cur, head, fork, left, issueKey)
+		return openFollowUp(pc, o, explicitCloses, prior, cur, head, fork, left, issueKey)
 	}
 
 	if existing != nil {
-		if err := ownPROpen(root, existing); err != nil {
+		// GitHub's base, which a coordinator may have moved since bts
+		// recorded it (bts #294): the push, the record and the line read it.
+		prBase, err := ownPROpen(root, existing)
+		if err != nil {
 			return nil, false, err
+		}
+		if prBase != "" {
+			base = prBase
 		}
 		prFork := fork
 		if it := pc.f.Item(item); it != nil {
@@ -881,8 +963,11 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		if err != nil {
 			return nil, false, fmt.Errorf("the item's open pull request: %w", err)
 		}
+		// rec.Base stays bts's record of where the item was stacked, which
+		// dispatch reads to ask for a restack; GitHub's base is what the
+		// line names.
 		rec := *existing
-		rec.HeadSHA, rec.UpdatedAt, rec.LeftUncommitted, rec.PushedFrom = head, now(), left, root
+		rec.HeadSHA, rec.UpdatedAt, rec.LeftUncommitted, rec.PushedFrom, rec.GitHubBase = head, now(), left, root, base
 		if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), &rec); err != nil {
 			return nil, false, err
 		}
@@ -892,6 +977,11 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			if err := recordRebase(pc.ad, rec.Base, prFork, newFork, head); err != nil {
 				return nil, false, err
 			}
+		}
+		// Last, once the push is recorded: what --closes and --body-append
+		// name goes into the open pull request's body (bts #294).
+		if err := applyBodyOptions(root, &rec, explicitCloses, o, pc.f.Repo.Key); err != nil {
+			return nil, false, err
 		}
 		return &rec, false, nil
 	}
@@ -974,6 +1064,13 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), rec); err != nil {
 		return nil, false, err
 	}
+	// A pull request bts adopted (a teammate's draft on the branch, #50)
+	// takes what --closes and --body-append name, as one it pushes to does.
+	if !created {
+		if err := applyBodyOptions(root, rec, explicitCloses, o, pc.f.Repo.Key); err != nil {
+			return nil, false, err
+		}
+	}
 	return rec, created, nil
 }
 
@@ -1045,7 +1142,7 @@ func attemptIndex(atts []*Attempt, ad string) int {
 // new branch that holds none of prior's commits from before the merge; the
 // item's commits on it begin where it left the base branch, which is
 // recorded as a restack so later pushes and restacks read it.
-func openFollowUp(pc *prContext, o PROptions, prior *PRRecord, cur, head, oldFork string, left []string, issueKey string) (*PRRecord, bool, error) {
+func openFollowUp(pc *prContext, o PROptions, explicitCloses []int, prior *PRRecord, cur, head, oldFork string, left []string, issueKey string) (*PRRecord, bool, error) {
 	root, base := pc.root, pc.f.BaseBranch
 	if _, err := gitRun(root, "fetch", "origin", "refs/heads/"+base+":refs/remotes/origin/"+base); err != nil {
 		return nil, false, fmt.Errorf("cannot tell where the follow-up's commits begin: %w", err)
@@ -1128,6 +1225,11 @@ func openFollowUp(pc *prContext, o PROptions, prior *PRRecord, cur, head, oldFor
 	}
 	if err := recordRebase(pc.ad, base, oldFork, fork, head); err != nil {
 		return nil, false, err
+	}
+	if !created {
+		if err := applyBodyOptions(root, rec, explicitCloses, o, pc.f.Repo.Key); err != nil {
+			return nil, false, err
+		}
 	}
 	return rec, created, nil
 }
@@ -1379,7 +1481,7 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	// merge, so it is not read again.  A pull request that is no longer
 	// open is refused first, before a rebase is pushed to it (bts #249).
 	if pr != nil {
-		if err := ownPROpen(root, pr); err != nil {
+		if _, err := ownPROpen(root, pr); err != nil {
 			return nil, err
 		}
 		if last := itemRestack(atts, pr); last != nil && last.ToRef == target && last.HeadSHA == pr.HeadSHA && pr.Base != target {
@@ -1672,10 +1774,12 @@ func retarget(pc *prContext, pr *PRRecord, rec *RestackRecord) (*RestackRecord, 
 // base branch is deleted outside the merge flow; a retarget then fails on
 // every retry, and a forced push to its branch can keep it from being
 // reopened.  A pull request that cannot be read is not pushed to either.
-func ownPROpen(root string, pr *PRRecord) error {
+// It returns the open pull request's base on GitHub, which someone may
+// have moved since bts recorded it (bts #294).
+func ownPROpen(root string, pr *PRRecord) (string, error) {
 	s, err := prState(pr.URL)
 	if err != nil {
-		return fmt.Errorf("the item's pull request %s could not be read (%v): nothing was pushed; run this again", pr.URL, err)
+		return "", fmt.Errorf("the item's pull request %s could not be read (%v): nothing was pushed; run this again", pr.URL, err)
 	}
 	// GitHub's base, not the record's: GitHub retargets a stacked pull
 	// request when its parent merges, before bts records it.
@@ -1685,7 +1789,7 @@ func ownPROpen(root string, pr *PRRecord) error {
 	}
 	switch s.State {
 	case "MERGED":
-		return fmt.Errorf("the item's pull request %s has merged into %s, so nothing was pushed.  A further change needs its own pull request, which the user decides: with their go, bts feature pr --follow-up opens it from a new branch off origin/%s", pr.URL, base, base)
+		return "", fmt.Errorf("the item's pull request %s has merged into %s, so nothing was pushed.  A further change needs its own pull request, which the user decides: with their go, bts feature pr --follow-up opens it from a new branch off origin/%s", pr.URL, base, base)
 	case "CLOSED":
 		reopen := "The user can reopen it on GitHub, then run this again"
 		why := ""
@@ -1693,9 +1797,9 @@ func ownPROpen(root string, pr *PRRecord) error {
 			why = fmt.Sprintf(": its base branch %s is no longer on origin, the usual reason GitHub closes one", base)
 			reopen = fmt.Sprintf("The user can put %s back on origin and reopen it on GitHub (GitHub may still refuse), then run this again", base)
 		}
-		return fmt.Errorf("the item's pull request %s is closed on GitHub%s.  bts pushes only to an open pull request, so nothing was pushed.  %s; otherwise the user decides how the item goes on", pr.URL, why, reopen)
+		return "", fmt.Errorf("the item's pull request %s is closed on GitHub%s.  bts pushes only to an open pull request, so nothing was pushed.  %s; otherwise the user decides how the item goes on", pr.URL, why, reopen)
 	}
-	return nil
+	return base, nil
 }
 
 // PRState is a pull request's state on GitHub.
