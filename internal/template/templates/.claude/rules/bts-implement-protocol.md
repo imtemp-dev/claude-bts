@@ -19,7 +19,7 @@ See `bts-recipe-protocol.md § Mandatory Rules` for the taxonomy
 2. **Build verification is mandatory**: After writing each file, run the build. Do not proceed to the next file if the build fails. {gate: hard}
 3. **Fix code, not spec**: During implementation, fix the code to match the spec. Only update the spec during the `/sync` step. {gate: practice}
 4. **Test after implement**: Always run `/test` after implementation completes, on the code being completed: `bts test run` records `impl_hash`, and the stop hook refuses a pass the task files no longer match. {gate: hard}
-5. **Sync after test**: Always run `/sync` after tests pass to keep spec and code aligned. {gate: hard}
+5. **Sync after test**: Always run `/sync` after tests pass to keep spec and code aligned, unless the user decided to finish without it: then IMPLEMENT DONE passes `sync_after_test` under the override recorded for that (bts-implement § When the user decides to finish early). {gate: hard}
 6. **Status tracking**: Update `tasks.json` after every file completion. Run `/status` at the end. {gate: hard}
 7. **Phase transitions**: Update recipe.json phase at each lifecycle step via `bts recipe log {id} --phase <phase>`. {gate: hard}
 
@@ -42,7 +42,7 @@ Able to fail runs for build recipes only.  The prove steps run in phase
 `test`; resolving Known Uncertainties runs in phase `review`.
 
 On resume, check recipe phase and skip completed sub-steps.  A sub-step
-whose gate `bts recipe status` lists under `Overrides:` counts as
+whose gate `bts recipe status {id}` lists under `Overrides:` counts as
 completed, wherever the steps reach it: the user decided to finish without
 it, and the gate passes under the override (bts-implement § When the user
 decides to finish early).  A stale override is not listed, so its sub-step
@@ -50,7 +50,7 @@ runs.
 - phase=implement → resume task loop
 - phase=test → check test-results.json, skip the run if it passed on the current code; then each prove step (bts-implement Steps 5.2-5.45), skipped when its record already holds for the current code or its gate (`falsifiers_able_to_fail`, `interrogate_clean`, `app_proven`) is listed
 - phase=review → check review.md, skip if it exists or `review_before_done` is listed; then resolve Known Uncertainties (Step 5.7), which no override passes (`uncertainties_resolved`)
-- phase=sync → check deviation.md, skip if it exists or `sync_after_test` is listed
+- phase=sync → run sync (bts-implement Step 6) even when deviation.md exists, since the code may have changed since it was written; skip it only when `sync_after_test` is listed
 - phase=status → run status only
 
 `bts-recipe-protocol.md § Completion` lists every gate `<bts>IMPLEMENT DONE</bts>` checks.

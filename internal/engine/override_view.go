@@ -232,9 +232,10 @@ func PhaseBeforeCancel(root, recipeID string) string {
 // (`bts recipe log --phase ... --force`) or by `bts recipe reconcile`.  ""
 // when DONE's gate passed it, when it has not passed DONE, or when the
 // changelog does not say.  The override view marks the grants that stood
-// then as Forced; this says it with no grant at all.  Its one reader,
-// `bts recipe status`, shows no cancelled recipe, so a cancelled recipe
-// reads as one that has passed nothing.
+// then as Forced; this says it with no grant at all.  Its readers, `bts
+// recipe status`, doctor, `bts stats --outcomes` and the feature
+// manifest's moved_past_done (feature.Sync), read a cancelled recipe
+// as one that has passed nothing.
 func DoneMovedPast(root string, r *state.RecipeState) string {
 	passed := false
 	for _, m := range RecipeMarkers(r.Type) {

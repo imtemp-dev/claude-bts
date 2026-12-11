@@ -132,7 +132,13 @@ func BuildWorkState(root string) (*WorkState, error) {
 
 	// Extended enrichments — all best-effort
 	ws.NextAction = LoadAssessNextAction(root, recipe.ID)
-	ws.PendingFindings = pendingFindingsFromVerifyLog(root, recipe.ID)
+	// The verify loop's findings are pending only while it runs: past
+	// DONE they were resolved, or DONE passed under overrides recorded to
+	// finish with them open, and the resume summary said "Pending
+	// findings" in every phase after (issue #202).
+	if Rule3Applies(recipe.Phase) {
+		ws.PendingFindings = pendingFindingsFromVerifyLog(root, recipe.ID)
+	}
 	ws.SubState = loadSubStateForRecipe(root, recipe)
 	if tail, _ := TailToolTrace(root, 8); len(tail) > 0 {
 		for _, e := range tail {
