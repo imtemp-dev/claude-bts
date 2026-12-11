@@ -446,6 +446,33 @@ func checkActiveOverrides(root, recipeID string) []doctorIssue {
 	return issues
 }
 
+// checkDoneMovedPast names a move past DONE that no gate made
+// (engine.DoneMovedPast), granted overrides or none: doctor saw it only
+// as the open findings it left, and a recipe moved past with a clean
+// round and no grant showed nothing (issue #218).  DONE's gate still
+// takes the recipe after the move, and its pass is then the record, so
+// the fix is the marker; a completed recipe has no turn left for it, so
+// there it is history.
+func checkDoneMovedPast(root string, recipe *state.RecipeState) []doctorIssue {
+	how := engine.DoneMovedPast(root, recipe)
+	if how == "" {
+		return nil
+	}
+	msg := "DONE: moved past without its gate (" + how + "), so no gate checked the spec"
+	if recipe.Phase == "complete" {
+		return []doctorIssue{{level: "info", section: "flow", message: msg}}
+	}
+	done := engine.MarkerLabel(engine.MarkerDone)
+	fix := "end a turn with the " + done + " completion marker: its gate runs on the spec in this phase too, and its pass becomes the record"
+	if back := engine.DoneWayBack(root, recipe); back != "" {
+		// No marker reaches a recipe in finalize: the hooks decide one
+		// only for an active recipe.
+		fix = "run `" + back + "` to put it back in its spec loop, then end a turn with the " + done +
+			" completion marker: no marker reaches a recipe in finalize, and in the loop its gate runs on the spec and its pass becomes the record"
+	}
+	return []doctorIssue{{level: "warning", section: "flow", message: msg, fix: fix}}
+}
+
 // checkLedgerAgreesWithVerifyLog compares the two counts of the same
 // thing.
 //

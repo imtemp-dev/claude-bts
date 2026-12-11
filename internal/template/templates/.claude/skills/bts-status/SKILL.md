@@ -98,7 +98,7 @@ For each recipe, determine its state:
 | `implementing` | tasks.json exists, some tasks pending |
 | `implemented` | tasks.json exists, all tasks done |
 | `tested` | test-results.json exists, status=pass |
-| `synced` | deviation.md exists |
+| `synced` | deviation.md exists, or the user decided to finish without the sync: `bts recipe status <id>` lists `sync_after_test` under `Overrides:` or `Passed under:` |
 | `complete` | recipe.json `phase` is `complete` |
 
 Only the phase says complete.  A recipe that is tested and synced is

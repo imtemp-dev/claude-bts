@@ -130,7 +130,11 @@ gate no marker of the recipe's type lists, or whose markers the recipe is
 already past: its completion gates would never read it.  A marker the
 recipe's type does not complete with, DONE once the recipe is past
 finalize, and IMPLEMENT DONE while the recipe is still in its spec loop
-are refused with nothing checked or completed.
+are refused with nothing checked or completed.  A recipe `bts recipe
+status {id}` shows as `DONE: moved past without its gate` is the
+exception: DONE's gate still runs on it in an implement phase, and in
+finalize, which no marker reaches, it takes the command status prints to
+put the recipe back in its spec loop first.
 
 ### Spec Completion
 `<bts>DONE</bts>` on a blueprint, design, analyze or debug recipe.  First,

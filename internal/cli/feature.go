@@ -319,9 +319,16 @@ worker, and each worker that reported before its answer reached it.  With
 		if root := cwdRoot(); root != "" {
 			recipes, _ := state.ListRecipes(root)
 			for _, r := range recipes {
-				if r.Feature == f.ID && feature.Behind(root, r) {
-					fmt.Printf("  This worktree's %s (%s) is not synced to the store yet: bts feature harvest\n", r.ID, r.Phase)
+				if r.Feature != f.ID || !feature.Behind(root, r) {
+					continue
 				}
+				// A harvest runs the sync a superseded attempt is refused
+				// by, so it gets the refusal's own remedy (bts #218).
+				if why := feature.Superseded(root, r.ID); why != "" {
+					fmt.Printf("  This worktree's %s (%s) will not sync to the store: %s\n", r.ID, r.Phase, why)
+					continue
+				}
+				fmt.Printf("  This worktree's %s (%s) is not synced to the store yet: bts feature harvest\n", r.ID, r.Phase)
 			}
 		}
 		fmt.Println("  (* not in the latest confirmation)")

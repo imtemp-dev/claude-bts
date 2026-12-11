@@ -177,6 +177,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		issues = append(issues, checkUnenforceableRule3(root, recipe.ID)...)
 		issues = append(issues, checkUnrecordedRevisions(root, recipe.ID)...)
 		issues = append(issues, checkActiveOverrides(root, recipe.ID)...)
+		issues = append(issues, checkDoneMovedPast(root, recipe)...)
 		issues = append(issues, checkFalsifierRecords(root, recipe.ID)...)
 		issues = append(issues, checkLedgerAgreesWithVerifyLog(root, recipe.ID)...)
 		issues = append(issues, checkDebateTreeDivergence(root, recipe.ID)...)
@@ -242,20 +243,12 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		}
 	}
 
-	// Feature items: a bound recipe whose records have not reached the
-	// feature store (a sync failed or the hook ran out of time).
-	if recipes, err := state.ListRecipes(root); err == nil {
-		var behind []string
-		for _, r := range recipes {
-			if feature.Behind(root, r) {
-				behind = append(behind, fmt.Sprintf("%s (item %s of %s)", r.ID, r.FeatureItem, r.Feature))
-			}
+	for _, iss := range checkFeatureSync(root) {
+		fmt.Printf("   ⚠ %s\n", iss.message)
+		if iss.fix != "" {
+			fmt.Printf("     → %s\n", iss.fix)
 		}
-		if len(behind) > 0 {
-			fmt.Printf("   ⚠ not synced to the feature store: %s\n", strings.Join(behind, ", "))
-			fmt.Println("     → bts feature harvest")
-			totalWarnings++
-		}
+		totalWarnings++
 	}
 
 	// Config drift checks — user-owned files (settings.yaml, .mcp.json)
@@ -608,6 +601,36 @@ func doneExcused(view engine.OverrideView, last *state.VerifyLogEntry) (gate, ho
 		return p.Gate, p.How()
 	}
 	return "", ""
+}
+
+// checkFeatureSync warns about feature-bound recipes whose records have
+// not reached the feature store.  One a sync failed for, or the hook ran
+// out of time on, is fixed by `bts feature harvest`, which syncs again.
+// One whose attempt ended and later attempts superseded is refused by
+// every sync (feature.Superseded, bts #218), so harvest would refuse it
+// too: doctor gives the refusal's own words, which say what to do.
+func checkFeatureSync(root string) []doctorIssue {
+	recipes, err := state.ListRecipes(root)
+	if err != nil {
+		return nil
+	}
+	var issues []doctorIssue
+	var behind []string
+	for _, r := range recipes {
+		if !feature.Behind(root, r) {
+			continue
+		}
+		name := fmt.Sprintf("%s (item %s of %s)", r.ID, r.FeatureItem, r.Feature)
+		if why := feature.Superseded(root, r.ID); why != "" {
+			issues = append(issues, doctorIssue{"warning", "feature", "will not sync to the feature store: " + name + ": " + why, ""})
+			continue
+		}
+		behind = append(behind, name)
+	}
+	if len(behind) > 0 {
+		issues = append([]doctorIssue{{"warning", "feature", "not synced to the feature store: " + strings.Join(behind, ", "), "bts feature harvest"}}, issues...)
+	}
+	return issues
 }
 
 func checkTasks(recipeDir string) []doctorIssue {

@@ -114,9 +114,16 @@ func unresolvedRecipeReason(marker string, dirErr error, bad []state.UnreadableR
 }
 
 // syncFeatureStore syncs every feature-bound recipe whose snapshot is
-// behind.  Never fatal: the store reports, it does not gate.
+// behind.  Never fatal: the store reports, it does not gate.  A recipe
+// whose ended attempt later attempts superseded is refused by every sync,
+// so its warning gives the refusal's own remedy and no retry (bts #218).
 func syncFeatureStore(root string) {
 	if _, err := feature.SyncPending(root); err != nil {
+		var se *feature.SupersededError
+		if errors.As(err, &se) {
+			fmt.Fprintf(errW(), "[bts] warning: feature store sync: %v\n", err)
+			return
+		}
 		fmt.Fprintf(errW(), "[bts] warning: feature store sync: %v; the next turn end or session start retries it, or run bts feature harvest\n", err)
 	}
 }
@@ -138,10 +145,22 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 		for _, b := range bad {
 			fmt.Fprintf(errW(), "[bts] warning: %s cannot be read (%v), so recipe %s is not seen as active\n", b.Path, b.Err, b.ID)
 		}
+		// A recipe moved past DONE without its gate and left in finalize
+		// is not active, so the DONE marker its readers send it to reached
+		// nothing: it is refused with the way back (#218).
+		if firstCompletionMarker(input.MarkerText()) == engine.MarkerDone {
+			if why := doneOutOfReach(root); why != "" {
+				return blockOutput(why), nil
+			}
+		}
 		// Check for finalized recipe (ready for implementation)
 		finalized, _ := state.GetFinalizedRecipe(root)
 		if finalized != nil {
-			fmt.Fprintf(errW(), "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
+			if back := engine.DoneWayBack(root, finalized); back != "" {
+				fmt.Fprintf(errW(), "[bts] %s was moved past DONE without its gate: run `%s`, then the DONE marker runs its gate.\n", finalized.ID, back)
+			} else {
+				fmt.Fprintf(errW(), "[bts] Spec finalized. Run /bts-implement %s to start implementation.\n", finalized.ID)
+			}
 		}
 		return &HookOutput{}, nil
 	}
@@ -1023,6 +1042,10 @@ func featureDoneHint(root string, recipe *state.RecipeState, prefix string) *Hoo
 	where := "its records are in the feature store"
 	if feature.Behind(root, recipe) {
 		where = "its records did not reach the feature store yet (the next session start retries, or run bts feature harvest)"
+		// No retry takes a superseded attempt's records (bts #218).
+		if why := feature.Superseded(root, recipe.ID); why != "" {
+			where = "its records will not reach the feature store: " + why
+		}
 	}
 	fmt.Fprintf(errW(), "[bts] %s %s is item %s (attempt %d) of feature %s; %s, and the feature's manager decides what is next.\n",
 		prefix, recipe.ID, recipe.FeatureItem, recipe.FeatureAttempt, recipe.Feature, where)

@@ -58,3 +58,26 @@ func markerRefused(root string, recipe *state.RecipeState, marker string) string
 	}
 	return ""
 }
+
+// doneOutOfReach says why a DONE marker ended a turn with no recipe
+// active reached nothing, when a recipe moved past DONE without its gate
+// sits in finalize, or "".  /bts-implement's Prerequisite 2 and doctor
+// send such a recipe to DONE, but the stop hook decides a marker only for
+// an active recipe and finalize is not one, so the marker passed unread
+// and the recipe stayed marked (#218).  Each such recipe is named with the
+// command that puts it back in its spec loop, where DONE reaches it.
+func doneOutOfReach(root string) string {
+	recipes, _ := state.ListRecipes(root)
+	var named []string
+	for _, r := range recipes {
+		if back := engine.DoneWayBack(root, r); back != "" {
+			named = append(named, fmt.Sprintf("%s (%s): run `%s`", r.ID, engine.DoneMovedPast(root, r), back))
+		}
+	}
+	if len(named) == 0 {
+		return ""
+	}
+	return "No recipe is active, so the DONE marker was not checked and nothing was completed.  A recipe moved past DONE without " +
+		"its gate sits in finalize, where no marker reaches it: put it back in its spec loop first, then end a turn with the DONE " +
+		"marker, and its gate runs on the spec.  " + strings.Join(named, "; ") + "."
+}

@@ -38,6 +38,11 @@ type RecipeOutcome struct {
 	// it through the gates, and aggregating them together is how a tool
 	// convinces itself its gates are working.
 	Overrides []string `json:"overrides,omitempty"`
+	// MovedPastDone says how the recipe moved past DONE without its gate
+	// (engine.DoneMovedPast), with or without a grant recorded.  No gate
+	// checked its spec there, so it is no more evidence the gates held
+	// than an overridden one (issue #218).
+	MovedPastDone string `json:"moved_past_done,omitempty"`
 
 	// Implementation side
 	Tasks          int    `json:"tasks"`
@@ -48,7 +53,11 @@ type RecipeOutcome struct {
 	TestRecordedBy string `json:"test_recorded_by,omitempty"`
 	// Deviations counts top-level "- " list lines in deviation.md —
 	// an approximation of deviation entries, labeled as such in output.
-	Deviations   int  `json:"deviations"`
+	Deviations int `json:"deviations"`
+	// SyncSkipped is true when sync_after_test was passed, or is to be
+	// passed, under an override: no sync the gate accepted wrote
+	// deviation.md, so Deviations is not what a sync found (issue #202).
+	SyncSkipped  bool `json:"sync_skipped,omitempty"`
 	HasImplement bool `json:"has_implement"`
 }
 
@@ -86,7 +95,9 @@ func gatherOutcomes(root string) ([]RecipeOutcome, error) {
 					o.Overrides = append(o.Overrides, o2.Gate)
 				}
 			}
+			o.SyncSkipped = slices.Contains(o.Overrides, "sync_after_test")
 		}
+		o.MovedPastDone = engine.DoneMovedPast(root, r)
 
 		if ts, err := state.LoadTaskState(root, r.ID); err == nil && len(ts.Tasks) > 0 {
 			o.HasImplement = true
@@ -154,10 +165,17 @@ func renderOutcomes(outs []RecipeOutcome) string {
 		if len(o.Overrides) > 0 {
 			over = strings.Join(o.Overrides, ",")
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d/%d\t%d\t%d\t%d\t%d\t%s\t%d\t%s\n",
+		if o.MovedPastDone != "" {
+			over = strings.TrimPrefix(over+",DONE:forced", "-,")
+		}
+		dev := fmt.Sprint(o.Deviations)
+		if o.SyncSkipped {
+			dev = "sync skipped"
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%d\t%d/%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\n",
 			o.ID, o.Type, o.Phase, o.VerifyIterations, o.FirstCritical, o.FirstMajor,
 			o.Tasks, o.ImplRetries, o.BlockedTasks,
-			o.TestIterations, test, o.Deviations, over)
+			o.TestIterations, test, dev, over)
 	}
 	w.Flush()
 
@@ -165,16 +183,24 @@ func renderOutcomes(outs []RecipeOutcome) string {
 	// point as one that reached it through the gates. Saying so here is
 	// what keeps the correlation section below from quietly reporting
 	// that the gates work.
-	var overridden int
+	var overridden, forced int
 	for _, o := range outs {
 		if len(o.Overrides) > 0 {
 			overridden++
+		}
+		if o.MovedPastDone != "" {
+			forced++
 		}
 	}
 	if overridden > 0 {
 		fmt.Fprintf(&b, "\n%d recipe(s) finalized past a hard gate under a recorded override — "+
 			"their outcomes are not evidence the gates held. `bts recipe override list <id>` for the reasons.\n",
 			overridden)
+	}
+	if forced > 0 {
+		fmt.Fprintf(&b, "\n%d recipe(s) moved past DONE without its gate (DONE:forced) — no gate checked their spec, "+
+			"so their outcomes are not evidence the gates held either. `bts recipe status <id>` says how.\n",
+			forced)
 	}
 
 	// Grouped means over recipes that actually reached implementation AND
@@ -186,7 +212,7 @@ func renderOutcomes(outs []RecipeOutcome) string {
 	for _, o := range outs {
 		switch {
 		case !o.HasImplement:
-		case len(o.Overrides) > 0:
+		case len(o.Overrides) > 0 || o.MovedPastDone != "":
 			excluded++
 		default:
 			implemented = append(implemented, o)
@@ -195,7 +221,7 @@ func renderOutcomes(outs []RecipeOutcome) string {
 	b.WriteString("\n")
 	if len(implemented) == 0 {
 		if excluded > 0 {
-			fmt.Fprintf(&b, "No un-overridden recipes with implementation data yet (%d excluded for finalizing past a gate).\n", excluded)
+			fmt.Fprintf(&b, "No recipes with implementation data that passed every gate yet (%d excluded for going past a gate).\n", excluded)
 			return b.String()
 		}
 		b.WriteString("No recipes with implementation data yet — correlation section will populate as recipes complete.\n")
@@ -206,7 +232,7 @@ func renderOutcomes(outs []RecipeOutcome) string {
 	highIter := groupMean(implemented, func(o RecipeOutcome) bool { return o.VerifyIterations >= 3 })
 
 	if excluded > 0 {
-		fmt.Fprintf(&b, "Grouped means (implemented recipes; %d overridden recipe(s) excluded):\n", excluded)
+		fmt.Fprintf(&b, "Grouped means (implemented recipes; %d excluded for going past a gate):\n", excluded)
 	} else {
 		b.WriteString("Grouped means (implemented recipes):\n")
 	}

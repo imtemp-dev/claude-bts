@@ -92,6 +92,14 @@ func TestRecipeStatus_PrintsWhatTheImplementSkillReads(t *testing.T) {
 				`{"time":"2026-12-01T00:00:05Z","action":"phase","result":"verify → finalize","via":"cli"}`)
 			return status(t)
 		}, "(moved past without its gate)", "verification_not_passed on draft.md at DONE (moved past without its gate)"},
+		// Issue #218: with no grant at all, the move shows on its own line,
+		// and the spec gate reads it.
+		{"DONE moved past with no grant", func(t *testing.T) string {
+			root, id := overrideRecipe(t, "blueprint", "finalize")
+			appendChangelogLine(t, root, id,
+				`{"time":"2026-12-01T00:00:05Z","action":"phase","result":"verify → finalize","via":"cli"}`)
+			return status(t)
+		}, "`DONE: moved past without its gate`", "DONE:         moved past without its gate (verify → finalize, set on the command line)"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if !strings.Contains(skill, c.quote) {

@@ -25,7 +25,7 @@ bts interrogate prepare {id} --adversaries 3   # a contested or security-sensiti
 bts interrogate prepare {id} --setup "<command>"   # the copies need a setup the settings do not give
 ```
 
-An express build recipe (`Mode: express` in `bts recipe status`) takes one
+An express build recipe (`Mode: express` in `bts recipe status {id}`) takes one
 seat by default, whose angle is the change's scope: each In Scope item and
 the invariants that hold it.  Its spawn, verify and fixes run as below.
 

@@ -90,7 +90,7 @@ func TestDoneGate_HoldsImplementUntilDone(t *testing.T) {
 			if tc.phase == "" {
 				readNote = "It records no phase, so neither the stop hook nor `bts recipe finish` sees it"
 			}
-			if !strings.Contains(out, readNote) || !strings.Contains(out, "/bts-implement still checks that the spec's review passed") {
+			if !strings.Contains(out, readNote) || !strings.Contains(out, "/bts-implement does not take the recipe until DONE's gate passes it") {
 				t.Errorf("the refusal must say how DONE is read (%q) and what --force does not pass:\n%s", readNote, out)
 			}
 			if strings.Contains(out, "<bts>") {

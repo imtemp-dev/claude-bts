@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
+	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
 	"github.com/imtemp-dev/claude-bts/internal/multica"
 	"github.com/imtemp-dev/claude-bts/internal/review"
@@ -45,8 +46,13 @@ var recipeCmd = &cobra.Command{
 }
 
 var recipeStatusCmd = &cobra.Command{
-	Use:   "status",
-	Short: "Show active recipe status",
+	Use:   "status [recipe-id]",
+	Short: "Show a recipe's status: the one named, else the active one",
+	Long: `Show a recipe's status.  With a recipe ID, that recipe's, whatever else is
+active in the checkout: /bts-implement's spec gate reads it for the recipe it
+was given (issue #207).  Without one, the active recipe's, else the finalized
+one's.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		cwd, _ := os.Getwd()
 		root, err := state.FindRoot(cwd)
@@ -54,13 +60,20 @@ var recipeStatusCmd = &cobra.Command{
 			return fmt.Errorf("not a bts project: %w", err)
 		}
 
-		recipe, err := state.GetActiveRecipe(root)
-		if err != nil {
-			return fmt.Errorf("read state: %w", err)
-		}
-
-		if recipe == nil {
-			recipe, _ = state.GetFinalizedRecipe(root)
+		var recipe *state.RecipeState
+		if len(args) == 1 {
+			recipe, err = state.LoadRecipeState(root, args[0])
+			if err != nil {
+				return fmt.Errorf("read recipe %s: %w", args[0], err)
+			}
+		} else {
+			recipe, err = state.GetActiveRecipe(root)
+			if err != nil {
+				return fmt.Errorf("read state: %w", err)
+			}
+			if recipe == nil {
+				recipe, _ = state.GetFinalizedRecipe(root)
+			}
 		}
 
 		if recipe == nil {
@@ -68,9 +81,15 @@ var recipeStatusCmd = &cobra.Command{
 			return nil
 		}
 
+		// A recipe named by id may be one no hook reads as active.
 		label := "Active recipe"
-		if recipe.Phase == "finalize" {
+		switch {
+		case recipe.Phase == "finalize" && engine.DoneMovedPast(root, recipe) != "":
+			label = "Recipe (in finalize, moved past DONE without its gate)"
+		case recipe.Phase == "finalize":
 			label = "Finalized recipe (ready for implementation)"
+		case recipe.Phase == "complete" || recipe.Phase == "cancelled" || recipe.Phase == "":
+			label = "Recipe"
 		}
 		fmt.Printf("%s: %s\n", label, recipe.ID)
 		fmt.Printf("  Type:         %s\n", recipe.Type)
@@ -127,6 +146,9 @@ var recipeStatusCmd = &cobra.Command{
 		// (bts #29, part b).
 		if how := engine.DoneMovedPast(root, recipe); how != "" {
 			fmt.Printf("  DONE:         moved past without its gate (%s)\n", how)
+			if back := engine.DoneWayBack(root, recipe); back != "" {
+				fmt.Printf("                (no marker reaches a recipe in finalize: `%s` puts it back in its spec loop, then the DONE marker runs its gate)\n", back)
+			}
 		}
 		// A retired falsifier is skipped by the gates, so it is shown
 		// beside the overrides (bts #28).
@@ -193,6 +215,10 @@ var recipeLogCmd = &cobra.Command{
 				return fmt.Errorf("load recipe: %w", err)
 			}
 
+			if err := checkNotSuperseded(root, recipe, phase); err != nil {
+				cmd.SilenceUsage = true
+				return err
+			}
 			// Pre-condition checks for phase transition
 			force, _ := cmd.Flags().GetBool("force")
 			skippedDone, _ := skipsDone(root, recipe, phase)
@@ -1355,8 +1381,8 @@ func checkDonePassed(root string, recipe *state.RecipeState, newPhase string, fo
 	}
 	fmt.Fprintf(&b, "To enter an implement phase without DONE, which leaves its gates unchecked, ask the user first, and on their word run "+
 		"this command again with --force.  It moves the phase and nothing else: the changelog records the move from %s as set on the "+
-		"command line, `bts recipe status` shows DONE as moved past without its gate, and /bts-implement still checks that the spec's "+
-		"review passed (its Prerequisite 2).", from)
+		"command line, `bts recipe status` shows DONE as moved past without its gate, and /bts-implement does not take the recipe "+
+		"until DONE's gate passes it (its Prerequisite 2).", from)
 	return fmt.Errorf("%s", b.String())
 }
 
@@ -1402,6 +1428,34 @@ func doneMarker(recipeType string) string {
 		}
 	}
 	return ""
+}
+
+// endedPhases are the phases a feature item's attempt can end in: a
+// cancel, or the end of the recipe's type (complete, or finalize for a
+// spec-only type).
+var endedPhases = map[string]bool{"cancelled": true, "complete": true, "finalize": true}
+
+// checkNotSuperseded refuses a move that takes a recipe out of an ended
+// phase while later attempts of its feature item went on without it
+// (feature.Superseded, bts #218).  The feature store's sync refuses to
+// reopen such an attempt, but only after the move is saved, as a warning;
+// and a done attempt taken from complete to implement and back to
+// complete again with new commits was frozen at complete by the second
+// move, so its work reached the store under neither guard.  --force does
+// not pass it: the refusal is about the item's other attempts, not this
+// recipe's gates.  A move into a phase an attempt ends in, cancelled or
+// complete (an item is never analyze or design, the types that end at
+// finalize), is never refused, since putting the recipe back there is the
+// remedy.  Any other move out is: complete to finalize and back made the
+// same round trip through a phase that is not live.
+func checkNotSuperseded(root string, recipe *state.RecipeState, newPhase string) error {
+	if !endedPhases[recipe.Phase] || newPhase == "cancelled" || newPhase == "complete" {
+		return nil
+	}
+	if why := feature.Superseded(root, recipe.ID); why != "" {
+		return fmt.Errorf("%s stays in %s: %s", recipe.ID, recipe.Phase, why)
+	}
+	return nil
 }
 
 func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase string, force bool) error {
@@ -1827,21 +1881,32 @@ var recipeReconcileCmd = &cobra.Command{
 	Long: `When a session ends without the DONE marker being emitted,
 the stop hook never runs and recipe.json stays in a mid-blueprint phase
 (e.g. phase=audit, level=0, iteration=0) while verify-log.jsonl
-already shows 'converged'. Reconcile inspects verify-log and, when the
-last entry is converged with critical=0, major=0, resolvable=0,
-updates recipe.json to:
+already shows 'converged'. Reconcile reads the verify round DONE's gate
+judges (the spec document's last round) and, when it is converged with
+critical=0, major=0, resolvable=0, or when the user decided to finish
+with its findings open, an override in force covers each gate that round
+fails (the spec round-cap order's grants), and final.md is the text it
+read with those findings under its Known Uncertainties, updates
+recipe.json to:
 
   phase     = finalize
   level     = 3.0
-  iteration = max(recipe.iteration, last_verify_entry.iteration)
+  iteration = max(recipe.iteration, that round's iteration)
+
+Reconcile runs no gate, so the recipe it moves shows as moved past DONE
+without its gate, and /bts-implement does not take it until DONE's gate
+passes: put it back with the command 'bts recipe status <id>' prints,
+then end a turn with the DONE marker.  It reads only the spec loop's
+gates: a build recipe's build_review_clean grant is its DONE's to read.
 
 SAFETY:
   - Only blueprint-lifecycle phases are eligible by default (discovery
     through audit, plus sync-check). Implementation-lifecycle phases
     (implement, test, review, sync, status, complete, finalize,
     cancelled) are NEVER touched — even with --force.
-  - If verify-log.jsonl is missing or its last entry is not converged,
-    reconcile refuses.
+  - If verify-log.jsonl is missing, or its last entry is not converged
+    and no override in force records finishing without it, reconcile
+    refuses.
   - recipe.json.bak is written before any change.
   - --dry-run prints the plan without writing.
   - --force bypasses only the blueprint-phase whitelist. It does not
@@ -1921,24 +1986,46 @@ func reconcileRecipe(root, recipeID string, opts reconcileOpts) (*reconcilePlan,
 			ErrProtectedPhase, recipe.Phase)
 	}
 
-	lastEntry, err := state.LastVerifyEntry(root, recipeID)
-	if err != nil {
+	if _, err := state.LastVerifyEntry(root, recipeID); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrNoVerifyLog, err)
+	}
+	// The round DONE's gate judges (engine.SpecRound): the spec
+	// document's own last round, not the log's last entry, which may be
+	// another document's (as #207 item 4 found in /bts-implement).
+	round, _ := engine.SpecRound(root, recipeID)
+	if round == nil {
+		return nil, fmt.Errorf("%w: no verify round recorded", ErrNoVerifyLog)
+	}
+	doc := round.Doc
+	if doc == "" {
+		doc = "draft.md"
 	}
 
 	// Convergence pre-check mirrors handleSpecDone's gate. If any
 	// count is non-zero or status is not "converged", reconcile
-	// refuses.
-	resolvable := lastEntry.EffectiveResolvable()
-	if lastEntry.Critical > 0 || lastEntry.Major > 0 || resolvable > 0 ||
-		lastEntry.Status != "converged" {
-		return nil, fmt.Errorf("%w: last entry has critical=%d major=%d resolvable=%d status=%s",
-			ErrNotConverged, lastEntry.Critical, lastEntry.Major, resolvable, lastEntry.Status)
+	// refuses, unless the decision to finish with the round's findings
+	// open is recorded: an override in force of each gate the round
+	// fails, as the gate itself would apply them (issue #202), and
+	// final.md is the text the round read with the open findings under
+	// its Known Uncertainties, which DONE asks of that decision too.
+	resolvable := round.EffectiveResolvable()
+	reason := fmt.Sprintf("verify round %d of %s is converged", round.Iteration, doc)
+	if round.Critical > 0 || round.Major > 0 || resolvable > 0 ||
+		round.Status != "converged" {
+		if !findingsOpenUnderOverrides(root, recipe) {
+			return nil, fmt.Errorf("%w: verify round %d of %s has critical=%d major=%d resolvable=%d status=%s",
+				ErrNotConverged, round.Iteration, doc, round.Critical, round.Major, resolvable, round.Status)
+		}
+		if why := engine.CheckFinalIsVerifiedDraft(root, recipeID, round); why != "" {
+			return nil, fmt.Errorf("%w: overrides in force cover verify round %d of %s, but DONE would still hold it: %s",
+				ErrNotConverged, round.Iteration, doc, why)
+		}
+		reason = fmt.Sprintf("verify round %d of %s finishes with its findings open under the overrides in force", round.Iteration, doc)
 	}
 
 	nextIter := recipe.Iteration
-	if lastEntry.Iteration > nextIter {
-		nextIter = lastEntry.Iteration
+	if round.Iteration > nextIter {
+		nextIter = round.Iteration
 	}
 	plan := &reconcilePlan{
 		FromPhase:     recipe.Phase,
@@ -1947,7 +2034,7 @@ func reconcileRecipe(root, recipeID string, opts reconcileOpts) (*reconcilePlan,
 		ToPhase:       "finalize",
 		ToLevel:       3.0,
 		ToIteration:   nextIter,
-		Reason:        fmt.Sprintf("verify-log last entry (iter=%d) is converged", lastEntry.Iteration),
+		Reason:        reason,
 	}
 
 	if opts.dryRun {
@@ -1985,6 +2072,35 @@ func reconcileRecipe(root, recipeID string, opts reconcileOpts) (*reconcilePlan,
 		),
 	})
 	return plan, nil
+}
+
+// findingsOpenUnderOverrides reports whether the decision to finish the
+// spec loop with its findings open is recorded, as DONE's gate reads it:
+// the round DONE judges (engine.SpecRound) fails at least one of the
+// gates about it, and an override in force covers each one it fails
+// (engine.OverrideView.InForce, the stop hook's own rule).  A round that
+// fails none leaves the last entry's state unexplained by any override,
+// and an unreadable verify log or override ledger proves nothing, so
+// both keep reconcile's refusal (issue #202).
+func findingsOpenUnderOverrides(root string, recipe *state.RecipeState) bool {
+	round, fails, warn := engine.SpecRoundGates(root, recipe.ID)
+	if round == nil || warn != nil || len(fails) == 0 {
+		return false
+	}
+	view, err := engine.RecipeOverrides(root, recipe)
+	if err != nil {
+		return false
+	}
+	inForce := map[string]bool{}
+	for _, r := range view.InForce {
+		inForce[r.Gate] = true
+	}
+	for _, f := range fails {
+		if !inForce[f.Gate] {
+			return false
+		}
+	}
+	return true
 }
 
 func backupRecipeJSON(path string) error {

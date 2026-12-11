@@ -31,22 +31,29 @@ Use settings values if present, otherwise use defaults noted in each step.
 
 2. Verify spec quality gate. The bar is the one the stop hook applied at
    `<bts>DONE</bts>`, and it depends on the recipe type (`Type:` in
-   `bts recipe status`):
-   - **blueprint** (and any type other than build): `verify-log.jsonl`
-     exists and its last entry has critical=0, major=0,
-     minor_resolvable=0 (status "converged"; minor_deferred may be > 0).
+   `bts recipe status {id}`):
+   - **blueprint** (and any type other than build): the round the stop
+     hook judged is the spec document's own last round in
+     `verify-log.jsonl`: the last entry whose `doc` is `draft.md`, else
+     the log's last entry.  It has critical=0, major=0 and
+     minor_resolvable=0 (minor_deferred may be > 0) and a status other
+     than "failed": a clean "continue" round, such as a delta round,
+     meets the bar as a "converged" one does, since DONE's other gates
+     judged the evidence behind it.
      The bar is met too when the stop hook passed DONE under overrides
-     recorded to finish with that entry's findings open (at the round
+     recorded to finish with that round's findings open (at the round
      cap the session grants them itself, with the cap as the reason, and
      nobody approves them: `bts-verification-protocol.md` § Convergence):
-     `bts recipe status` lists, under `Passed under:`,
-     `verification_not_passed` on that entry's document (its `doc`) at
+     `bts recipe status {id}` lists, under `Passed under:`,
+     `verification_not_passed` on that round's document (its `doc`) at
      DONE, and also `convergence_budget` on the same document when the
-     entry's status is "failed".  An item that ends "(not recorded
+     round's status is "failed".  An item that ends "(not recorded
      whether applied)" counts: DONE passed before bts recorded which
-     overrides it applied.  One that ends "(moved past without its gate)"
-     does not: the recipe was moved past DONE on the command line or by
-     reconcile, and no gate read its spec.
+     overrides it applied.  A move past DONE made by hand before bts
+     recorded how each phase was set reads the same, and bts cannot tell
+     the two apart, so this check counts it too.  One that ends "(moved
+     past without its gate)" does not: the recipe was moved past DONE on
+     the command line or by reconcile, and no gate read its spec.
    - **build**: the gate is `build_review_clean`: the last full review of
      `final.md` in `verify-log.jsonl` has critical=0 and major=0 and
      `final.md` is unchanged since, or the delta reviews after it found
@@ -55,13 +62,26 @@ Use settings values if present, otherwise use defaults noted in each step.
      they are fixed or carried to `/bts-sync`. Do not ask a build recipe
      for "converged".  The bar is met too when the review stopped (the
      round cap or the convergence budget) and the stop hook passed DONE
-     under its override: `bts recipe status` lists `build_review_clean`
+     under its override: `bts recipe status {id}` lists `build_review_clean`
      on `final.md` at DONE under `Passed under:`.  Its findings stay
      open in the findings ledger.
-   - **build, express** (`Mode: express` in `bts recipe status`): the gate
+   - **build, express** (`Mode: express` in `bts recipe status {id}`): the gate
      is `build_verify_clean`: `bts verify .bts/specs/recipes/{id}/final.md`
      finds no critical or major.  An express recipe has no review of
      `final.md` in `verify-log.jsonl`; do not ask for one.
+   - For every type, a move past DONE that no gate made does not meet the
+     bar, whatever the round says: `bts recipe status {id}` shows it as
+     `DONE: moved past without its gate`, with how the move was made.
+     DONE's gate can still take the recipe and run its gates on the
+     spec, and its pass is then the record.  Tell the user, then:
+     - in an implement phase, end a turn with `<bts>DONE</bts>`;
+     - in `finalize`, no marker reaches the recipe (the stop hook decides
+       one only for an active recipe), so first put it back in its spec
+       loop with the command status prints under that line
+       (`bts recipe log {id} --phase <the phase it left>`), then end a
+       turn with `<bts>DONE</bts>`.
+     A verify loop that stopped itself has its order to DONE, which the
+     gate's block prints.  Do not write tasks.json before DONE passes.
    - If the bar is not met (for any recipe but an express one, a missing
      verify-log means it is not) →
      "Spec not verified. Finish the recipe's review before implementing."
@@ -92,7 +112,7 @@ Use settings values if present, otherwise use defaults noted in each step.
 
 3. Check recipe phase:
    ```bash
-   bts recipe status
+   bts recipe status {id}
    ```
    A step the user decided to finish without (§ When the user decides to
    finish early) counts as done when that output lists the step's gate
@@ -100,7 +120,7 @@ Use settings values if present, otherwise use defaults noted in each step.
    on the code as it is now).  Read the rows
    below as if such a step's record were there, and skip the step
    wherever the steps reach it, on entry or after an earlier step ran.
-   Check `bts recipe status` again on reaching it: a step that changed
+   Check `bts recipe status {id}` again on reaching it: a step that changed
    the code makes the override stale, status no longer lists it, and the
    step runs.
    - `falsifiers_able_to_fail`: Step 5.2; treat every invariant as mutated
@@ -116,6 +136,12 @@ Use settings values if present, otherwise use defaults noted in each step.
    row sent you there.
 
    Then route by phase:
+   - If phase is a spec-loop phase (any phase before "finalize" that is
+     not one of the rows below, such as "verify", "improve" or
+     "falsify") → the recipe has not passed DONE, and the move into
+     implement is refused until it does.  Stop with "Recipe {id} is in
+     phase {phase}, before DONE: finish its spec loop first."  Do not
+     write tasks.json.
    - If phase is "finalize" → fresh start, go to Step 1
    - If phase is "implement" → resume from tasks.json (Step 3)
    - If phase is "test" → smart resume based on the prove stage's records:
@@ -455,7 +481,7 @@ if settings.implement.midrun_review_every > 0 AND
 The counter resets after each mid-run run. When `midrun_review_every=0`
 the entire block is skipped; the terminal Step 5.5 review still runs.
 
-A build recipe (`bts recipe status` shows type `build`) skips this block
+A build recipe (`bts recipe status {id}` shows type `build`) skips this block
 too.  Its skeleton and falsify stages wrote most of the code before the
 tasks, so the tasks close in one pass and no window of them matches a
 stretch of new code.  The skeleton build, the falsifiers red then green,
@@ -507,7 +533,7 @@ for the list of implemented files.
 
 ## Step 5.2: Able to fail (build recipe)
 
-Skip this step unless `bts recipe status` shows type `build`.
+Skip this step unless `bts recipe status {id}` shows type `build`.
 
 A falsifier that has only failed on the skeleton (at "not implemented")
 and passed on the code has never been seen failing for its invariant's
@@ -615,7 +641,8 @@ and major items:
 - If tests fail → fix and let bts-test retry loop handle it
 - Do NOT re-run /review after fixes (review runs once per implementation)
 
-If no actionable items → proceed directly to Step 6.
+If no actionable items, there is nothing to fix: log the review below and
+go on to Step 5.7.
 
 ```bash
 bts recipe log {id} --action review --output review.md --result "N critical, N major (N actionable)"
@@ -671,7 +698,7 @@ kinds of runtime findings even though deviation.md won't list them.
 
 Always run sync (even if deviation.md exists from a previous run — code may have
 changed since then, and sync is idempotent), except a sync the user
-decided to finish without: when `bts recipe status` lists
+decided to finish without: when `bts recipe status {id}` lists
 `sync_after_test` under `Overrides:`, go to Step 7.
 
 After tests pass, update phase and sync:
@@ -693,7 +720,7 @@ Use Skill("bts-status") with arguments: {id}
 ## Completion
 
 When all steps are done:
-- A check below whose gate `bts recipe status` lists under `Overrides:`
+- A check below whose gate `bts recipe status {id}` lists under `Overrides:`
   is for a step the user decided to finish without: skip it, since
   IMPLEMENT DONE passes that gate under the override, and name the step
   in the completion summary (§ When the user decides to finish early).
@@ -707,7 +734,7 @@ When all steps are done:
   highest level it reached (L4 a falsifier or test ran, L5 the app was
   driven) and name what was deferred.  Nothing in the summary claims more
   than its run shows.
-- A build recipe (`bts recipe status` shows type `build`): run
+- A build recipe (`bts recipe status {id}` shows type `build`): run
   `bts falsifier check {id}`. Every invariant's test, `[carried]` ones
   included, must pass on the code as it is now; the stop hook checks it
   (`falsifiers_green`).  Then run
