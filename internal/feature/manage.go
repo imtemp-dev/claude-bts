@@ -37,10 +37,8 @@ func setDeps(f *Feature, it *Item, deps []string) error {
 		return err
 	}
 	it.DependsOn, it.After = local, after
-	if len(after) > 0 {
-		return afterCycle(f, it.ID)
-	}
-	return nil
+	// A local edit can close a loop too, through another item's after.
+	return afterCycle(f, it.ID)
 }
 
 // AddItem appends an item, named i<N>.  Adding after a confirmation makes

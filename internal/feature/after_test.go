@@ -216,3 +216,59 @@ func TestAfter_PlanHashUnchangedWithout(t *testing.T) {
 		t.Error("a plan without after must hash as before")
 	}
 }
+
+// A loop closed by a local edit, through another item's after, is refused
+// too.
+func TestAfter_ALocalEditCannotCloseALoop(t *testing.T) {
+	a, b, fa, fb := twoFeatures(t)
+	if err := EditItem(a, "i1", ItemSpec{DependsOn: &[]string{fb.ID + "/i2"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditItem(b, "i1", ItemSpec{DependsOn: &[]string{fa.ID + "/i1"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := EditItem(b, "i2", ItemSpec{DependsOn: &[]string{"i1"}}); err == nil || !strings.Contains(err.Error(), "cycle") {
+		t.Fatalf("b/i2 → b/i1 → a/i1 → b/i2 must be refused: %v", err)
+	}
+}
+
+// The claim holds the item as next does; a cancelled feature holds it with
+// the reason; a pull request that cannot be read is said, not silent.
+func TestAfter_ClaimCancelAndAFailedRead(t *testing.T) {
+	fm := newFakeMultica(t)
+	newFakeOrca(t)
+	a, b, fa, fb := twoFeatures(t)
+	ref := fa.ID + "/i1"
+	if err := EditItem(b, "i1", ItemSpec{DependsOn: &[]string{ref}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Confirm(b, "go"); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".bts", "specs", "recipes"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := BeginClaim(ClaimRequest{FeatureID: fb.ID, ItemID: "i1", Root: root}); err == nil || !strings.Contains(err.Error(), "waits for "+ref) {
+		t.Fatalf("the claim must hold i1 until %s merged: %v", ref, err)
+	}
+
+	writeAttempt(t, a, "i1", 1, "complete", "done", "gate")
+	url := writePR(t, a, "i1", 1, "feat-a1", "main")
+	fm.ghErr = map[string]error{url: os.ErrDeadlineExceeded}
+	acts, err := DispatchOrca(b, OrcaDispatchOptions{Dir: "/coord"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(actionText(acts), "could not read "+ref+"'s pull request") {
+		t.Errorf("a failed read must be said:\n%s", actionText(acts))
+	}
+
+	if err := Close(a, "cancelled", "dropped"); err != nil {
+		t.Fatal(err)
+	}
+	g, _ := Load(b)
+	if _, s, _ := Next(b, g); !strings.Contains(s.item("i1").After[0].Why, "cancelled") {
+		t.Errorf("a cancelled feature holds its dependents with the reason: %+v", s.item("i1").After)
+	}
+}

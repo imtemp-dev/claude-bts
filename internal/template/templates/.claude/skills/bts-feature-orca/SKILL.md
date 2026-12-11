@@ -60,7 +60,9 @@ bts feature confirm <feature> --answer "$(cat "$f")"
    that builds on another feature's item names it as
    `--depends-on <feature>/<item>` (for example `f-002/i3`): dispatch holds
    it until that item has merged into the base branch, reading its pull
-   request itself, so never dispatch the other feature from this session.  The
+   request itself, so never dispatch the other feature from this session.
+   Nothing wakes you for that merge: when the user says it merged, run this
+   feature's dispatch.  The
    plan's Delivery block in `bts feature status` says what confirming it
    commits to: the draft pull requests, where each starts or what it waits
    for, and the merge order.  Show it to the user as bts prints it, never

@@ -154,7 +154,15 @@ func afterReason(f *Feature, ref string, load func(id string) (*Feature, error))
 	case other.Closed != nil && other.Closed.Kind == "cancelled":
 		return fmt.Sprintf("%s was cancelled before %s merged: edit the dependency away and confirm again", fid, item)
 	}
-	return fmt.Sprintf("%s has not merged into %s", ref, f.BaseBranch)
+	if b := branchOf(other, item); b != nil && b.Merged != nil && b.Merged.Into != "" && b.Merged.Into != f.BaseBranch {
+		return fmt.Sprintf("%s has not merged into %s (it merged into %s)", ref, f.BaseBranch, b.Merged.Into)
+	}
+	if odir, err := Find(fid); err == nil {
+		if pr, _ := itemPR(odir, it); pr == nil {
+			return fmt.Sprintf("%s has not merged into %s (it has no pull request yet)", ref, f.BaseBranch)
+		}
+	}
+	return fmt.Sprintf("%s has not merged into %s (none recorded; this feature's dispatch reads its pull request)", ref, f.BaseBranch)
 }
 
 // featureLoader reads other features once each.
@@ -189,10 +197,16 @@ func afterNamedBy(id, item string) []string {
 		if err != nil || g.ID == id {
 			continue
 		}
-		for _, it := range g.Items {
-			for _, a := range it.After {
+		// The confirmed plan gates until a new confirmation, so a ref it
+		// keeps counts as well as the working plan's.
+		plan := g.Plan()
+		if snap, err := ReadConfirmed(dir, g); err == nil && snap != nil {
+			plan = append(plan, snap.Plan...)
+		}
+		for _, p := range plan {
+			for _, a := range p.After {
 				if a == ref {
-					out = append(out, g.ID+"/"+it.ID)
+					out = appendNew(out, g.ID+"/"+p.ID)
 				}
 			}
 		}
@@ -204,23 +218,31 @@ func afterNamedBy(id, item string) []string {
 // request of each after ref that is not met yet: another feature records
 // its merges only when its own dispatch runs, and a feature closed after a
 // merge, or run by hand, never does.  A pull request that merged into this
-// feature's base branch is returned, for recordAfterMerges.
-func readAfterMerges(dir string) map[string]*MergeRecord {
+// feature's base branch is returned, for recordAfterMerges, and a read that
+// failed or saw it merged elsewhere is a note.
+type afterRead struct {
+	merged map[string]*MergeRecord
+	notes  map[string]string
+}
+
+func readAfterMerges(dir string) afterRead {
+	r := afterRead{merged: map[string]*MergeRecord{}, notes: map[string]string{}}
 	f, err := Load(dir)
 	if err != nil {
-		return nil
+		return r
 	}
 	plan := f.Plan()
 	if snap, err := ReadConfirmed(dir, f); err == nil && snap != nil {
 		plan = append(plan, snap.Plan...)
 	}
 	load := featureLoader()
-	out := map[string]*MergeRecord{}
+	seen := map[string]bool{}
 	for _, p := range plan {
 		for _, ref := range p.After {
-			if _, done := out[ref]; done || afterReason(f, ref, load) == "" {
+			if seen[ref] || afterReason(f, ref, load) == "" {
 				continue
 			}
+			seen[ref] = true
 			fid, item, _ := strings.Cut(ref, "/")
 			other, err := load(fid)
 			if err != nil || other.Item(item) == nil {
@@ -235,19 +257,29 @@ func readAfterMerges(dir string) map[string]*MergeRecord {
 				continue
 			}
 			st, err := prState(pr.URL)
-			if err != nil || st.State != "MERGED" || st.BaseRefName != f.BaseBranch {
-				continue
+			switch {
+			case err != nil:
+				r.notes[ref] = fmt.Sprintf("could not read %s's pull request %s: %v", ref, pr.URL, err)
+			case st.State != "MERGED":
+			case st.BaseRefName != f.BaseBranch:
+				r.notes[ref] = fmt.Sprintf("%s's pull request merged into %s, not %s, so it does not count", ref, st.BaseRefName, f.BaseBranch)
+			default:
+				r.merged[ref] = &MergeRecord{SHA: st.MergeCommit.OID, At: st.MergedAt, Into: st.BaseRefName}
 			}
-			out[ref] = &MergeRecord{SHA: st.MergeCommit.OID, At: st.MergedAt, Into: st.BaseRefName}
 		}
 	}
-	return out
+	return r
 }
 
 // recordAfterMerges keeps what readAfterMerges saw in the feature, so the
-// items that waited for it start in this same dispatch.
-func recordAfterMerges(f *Feature, merged map[string]*MergeRecord) ([]Action, bool) {
+// items that waited for it start in this same dispatch, and notes what it
+// could not read.
+func recordAfterMerges(f *Feature, r afterRead) ([]Action, bool) {
 	var actions []Action
+	for _, ref := range sortedKeys(r.notes) {
+		actions = append(actions, Action{What: r.notes[ref], Note: true})
+	}
+	merged := r.merged
 	for _, ref := range sortedKeys(merged) {
 		if f.AfterMerged[ref] != nil {
 			continue
