@@ -76,8 +76,10 @@ If standalone (no recipe):
     verifies each invariant's owner module is the one actually holding
     state in the implementation.
   - Run `bts graph --import --recipe {id}` to extract the actual import
-    graph from the files listed in tasks.json. Compare against the
-    wireframe component diagram:
+    graph from the files listed in tasks.json (or, with no tasks.json,
+    the wireframe's File Structure); when it says there is nothing to
+    graph, skip this comparison. Compare against the wireframe component
+    diagram:
       - Edges present in code but not in wireframe → flag as
         `unauthorized_coupling` (critical). Module pair indicates
         unplanned dependency.

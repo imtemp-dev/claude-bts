@@ -431,8 +431,11 @@ Optional fields:
 - `timed_out` (boolean): written by `bts test run` when `--timeout` stopped
   the command while it still ran; `status` is then "fail" and `exit_code`
   137.  A wait before the tests (a lock, a device) counts toward the
-  timeout, so a timed-out run says nothing about the tests: rerun it with
-  a larger `--timeout`.
+  timeout unless the run passed `--wait-timeout` and the command touched
+  `$BTS_STARTED_FILE` once its wait was over; a run timed out before that
+  touch says nothing about the tests: rerun it with a larger `--timeout`,
+  or with the touch and `--wait-timeout`.  A run stopped while still
+  waiting writes no test-results.json.
 - `test_files` (array of strings): test file paths
 - `failures` (array of objects): failure details `{"test": "name", "error": "message"}`
 - `notes` (array of strings): observations for sync step
