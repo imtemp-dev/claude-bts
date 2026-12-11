@@ -230,7 +230,7 @@ func (s *codeScanner) scanLine(i int, line string) {
 			s.inBlock = true
 			j += len(s.syn.blockOpen)
 			space = true
-		case s.syn.regex && c == '/' && s.regexMayStart(b.String()):
+		case s.syn.regex && c == '/' && s.regexMayStart(b.String(), line[j:]):
 			end := regexEnd(line, j)
 			if end < 0 {
 				emit("/")
@@ -288,9 +288,14 @@ var regexKeywords = map[string]bool{
 // regexMayStart reports whether a slash after the code emitted so far on
 // the line (or, when there is none, the last line that had code) starts
 // a regex literal rather than a division: the usual test on the token
-// before it.
-func (s *codeScanner) regexMayStart(emitted string) bool {
+// before it.  rest is the line from the slash on.  JSX's markup is not a
+// regex either (bts #86): the slash of a closing tag `</tr>` right after
+// its `<`, and of a self-closing `/>` after an attribute's `}`.
+func (s *codeScanner) regexMayStart(emitted, rest string) bool {
 	tail := strings.TrimRight(emitted, " \t")
+	if strings.HasSuffix(emitted, "<") || strings.HasPrefix(rest, "/>") && strings.HasSuffix(tail, "}") {
+		return false
+	}
 	if strings.TrimSpace(tail) == "" {
 		tail = s.prevTail
 	}

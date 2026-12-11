@@ -45,9 +45,12 @@ func TestCheckTaskStructure_ADelimiterInAStringOpensNoLiteral(t *testing.T) {
 		{"Go block comment mid-line", "fence/fence.go",
 			"package fence\n\nfunc Note() int {\n\treturn 0 /* a " + bt + " */\n}\n\nfunc Other() int {\n\treturn 1\n}\n\nfunc Scoped() int {\n\treturn 2\n}\n",
 			"Scoped", "return 2", "return 3"},
-		{"Go escaped quote, then a raw string", "fence/fence.go",
-			"package fence\n\nfunc Q() string {\n\treturn \"\\\"\" + " + bt + "raw" + bt + "\n}\n\nfunc Other() int {\n\treturn 1\n}\n\nfunc Scoped() int {\n\treturn 2\n}\n",
-			"Scoped", "return 2", "return 3"},
+		{"TSX self-closing tag before a template", "src/view.test.tsx",
+			"export function renderIt() {\n  render(<Panel id={C2} />, { route: " + bt + "/clients/${C2}" + bt + " });\n}\n\nexport function other(): number {\n  return 1;\n}\n\nexport function scoped(): number {\n  return 2;\n}\n",
+			"scoped", "return 2;", "return 3;"},
+		{"TSX closing tag in a nested template", "src/table.tsx",
+			"export const toHtml = (rows: string[]) => " + bt + "<table>${rows.map((r) => " + bt + "<tr>${r}</tr>" + bt + ").join('')}</table>" + bt + ";\n\nexport function other(): number {\n  return 1;\n}\n\nexport function scoped(): number {\n  return 2;\n}\n",
+			"scoped", "return 2;", "return 3;"},
 	}
 	for _, c := range cases {
 		t.Run(c.lang, func(t *testing.T) {
@@ -85,6 +88,21 @@ func TestParseScopeDecls_AMultiLineLiteralStillHoldsItsLines(t *testing.T) {
 	pyEsc := "X = \"\"\"a \\\"\"\" b\ndef not_a_decl():\n\"\"\"\n\n\ndef g():\n    return 2\n"
 	if got := declNames(parseScopeDecls(scopeLangs[".py"], pyEsc)); got != "X,g" {
 		t.Errorf("Python triple-quoted string with an escaped delimiter: %s", got)
+	}
+	// A block comment opened mid-line holds the lines it spans.
+	goBlock := "package p\n\nvar A = 1 /* a note\nfunc NotADecl() {}\n*/\n\nfunc B() {}\n"
+	if got := declNames(parseScopeDecls(scopeLangs[".go"], goBlock)); got != "A,B" {
+		t.Errorf("Go block comment opened mid-line: %s", got)
+	}
+}
+
+// Every language the line reader knows is one the code scanner reads, so
+// none goes without string and comment state.
+func TestScopeLangs_EachHasACodeSyntax(t *testing.T) {
+	for ext := range scopeLangs {
+		if syntaxFor("x"+ext) == nil {
+			t.Errorf("%s has no code syntax", ext)
+		}
 	}
 }
 
