@@ -51,7 +51,7 @@ func init() {
 		c.Flags().String("title", "", "Item title (becomes the recipe topic)")
 		c.Flags().String("type", "", "Recipe type: "+strings.Join(feature.ItemTypes, ", "))
 		c.Flags().Bool("express", false, "Express mode (build only)")
-		c.Flags().StringSlice("depends-on", nil, "Items this one needs done first (comma-separated)")
+		c.Flags().StringSlice("depends-on", nil, "Items this one needs done first (comma-separated); <feature>/<item> names another feature's item, which must merge into the base branch first.  On edit the list replaces both kinds")
 	}
 	for _, c := range []*cobra.Command{featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd} {
 		c.Flags().String("answer", "", "The user's words")
@@ -262,6 +262,13 @@ worker, and each worker that reported before its answer reached it.  With
 				line += "  ← " + strings.Join(it.DependsOn, ",")
 			}
 			fmt.Println(line)
+			for _, a := range it.After {
+				if a.Met {
+					fmt.Printf("        after %s: merged\n", a.Ref)
+				} else {
+					fmt.Printf("        after %s: waits: %s\n", a.Ref, a.Why)
+				}
+			}
 			if l := it.Latest; l != nil {
 				detail := fmt.Sprintf("        a%d %s", l.N, l.RecipeID)
 				if l.Phase != "" {
@@ -699,12 +706,19 @@ var featureNextCmd = &cobra.Command{
 		if len(s.Pending) > 0 {
 			fmt.Fprintf(os.Stderr, "[bts] the %s changed since confirmation %d; only the confirmed plan is offered\n", strings.Join(s.Pending, ", "), s.Confirmation)
 		}
+		// An item held only by another feature's items says what for (bts
+		// #158).
+		waits := feature.AfterWaits(dir, f, s)
 		if len(ready) == 0 {
 			fmt.Printf("Nothing ready (feature %s).\n", s.State)
-			return nil
 		}
 		for _, it := range ready {
 			fmt.Printf("%s  stage %d  %s  %s\n    start it in a worktree: bts recipe create --feature %s --item %s\n", it.ID, it.Stage, it.Type, it.Title, f.ID, it.ID)
+		}
+		for _, it := range s.Items {
+			if why := waits[it.ID]; why != "" {
+				fmt.Printf("%s  waits: %s\n", it.ID, why)
+			}
 		}
 		return nil
 	},

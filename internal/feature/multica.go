@@ -145,6 +145,9 @@ func workerBrief(f *Feature, p PlanItem, stage int, base, baseItem string) strin
 	if len(p.DependsOn) > 0 {
 		fmt.Fprintf(&b, "\nDepends on %s, whose results `bts feature context` serves.\n", strings.Join(p.DependsOn, ", "))
 	}
+	if len(p.After) > 0 {
+		fmt.Fprintf(&b, "\nStarts after %s, another feature's, merged into %s: its code is on the base branch.\n", strings.Join(p.After, ", "), f.BaseBranch)
+	}
 	return b.String()
 }
 
@@ -341,6 +344,7 @@ func Dispatch(dir string) ([]Action, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), multicaBudget)
 	defer cancel()
 	prs := readPRStates(dir)
+	afterMerged := readAfterMerges(dir)
 	var actions []Action
 	_, err := MutateWait(dir, "dispatch", multicaLockWait, func(f *Feature) (string, error) {
 		changed := false
@@ -385,9 +389,14 @@ func Dispatch(dir string) ([]Action, error) {
 		if err != nil {
 			return "", err
 		}
+		// Another feature's merges first, so what waited for them starts
+		// now (bts #158).
+		after, did := recordAfterMerges(f, afterMerged)
+		actions = append(actions, after...)
+		changed = changed || did
 		ready, s, err := Next(dir, f)
 		if err != nil {
-			return "", err
+			return fail(err)
 		}
 		isReady := map[string]bool{}
 		for _, r := range ready {
@@ -397,6 +406,7 @@ func Dispatch(dir string) ([]Action, error) {
 			actions = append(actions, Action{Note: true,
 				What: fmt.Sprintf("max active (%d) applies to dispatch --via orca only: Multica starts every ready item", f.MaxActive)})
 		}
+		actions = append(actions, afterWaitActions(s, snap.Plan)...)
 
 		children, err := multica.Children(ctx, link.Parent)
 		if err != nil {

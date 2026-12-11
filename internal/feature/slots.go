@@ -235,7 +235,7 @@ func readyIn(s *Status, plan []PlanItem) map[string]bool {
 	ready := map[string]bool{}
 	for _, p := range plan {
 		is := s.item(p.ID)
-		if is != nil && (is.State == StatePlanned || is.State == StateClaimable) && len(s.unmetDeps(p.DependsOn)) == 0 {
+		if is != nil && (is.State == StatePlanned || is.State == StateClaimable) && len(s.unmetDeps(p)) == 0 {
 			ready[p.ID] = true
 		}
 	}

@@ -120,6 +120,7 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), orcaBudget)
 	defer cancel()
 	prs := readPRStates(dir)
+	afterMerged := readAfterMerges(dir)
 	var actions []Action
 	_, err := MutateWait(dir, "dispatch", multicaLockWait, func(f *Feature) (string, error) {
 		changed := false
@@ -159,14 +160,20 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			f.Orca.Items = map[string]*OrcaItem{}
 		}
 		link := f.Orca
+		// Another feature's merges first, so what waited for them starts
+		// now (bts #158).
+		after, did := recordAfterMerges(f, afterMerged)
+		actions = append(actions, after...)
+		changed = changed || did
 		ready, s, err := Next(dir, f)
 		if err != nil {
-			return "", err
+			return fail(err)
 		}
 		isReady := map[string]bool{}
 		for _, r := range ready {
 			isReady[r.ID] = true
 		}
+		actions = append(actions, afterWaitActions(s, snap.Plan)...)
 
 		// An item whose worker was started by hand has a pull request but no
 		// worker bts started: it is linked here, so its merge is recorded and
