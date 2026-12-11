@@ -1,36 +1,47 @@
 package cli
 
 import (
-	"os"
+	"strings"
 	"testing"
 
 	"github.com/imtemp-dev/claude-bts/internal/feature"
 )
 
-// bts #135: `bts feature rename <f> --slug` renames a draft through cobra.
-func TestFeatureRenameCommand(t *testing.T) {
+// bts #135: `bts feature create --slug` names the id, and `bts feature
+// rename <f> --slug` renames a draft, through cobra.
+func TestFeatureCreateSlugAndRenameCommands(t *testing.T) {
 	t.Setenv(feature.StoreEnv, t.TempDir())
-	_, f, _, err := feature.Create(feature.CreateOptions{Title: "Global ask", Repo: &feature.Repo{Key: "github.com/org/app"}})
-	if err != nil {
-		t.Fatal(err)
+	t.Chdir(t.TempDir())
+	t.Cleanup(func() {
+		resetFlags(featureCreateCmd)
+		resetFlags(featureRenameCmd)
+		rootCmd.SetArgs(nil)
+	})
+	run := func(cmd string, args ...string) (string, error) {
+		resetFlags(featureCreateCmd)
+		resetFlags(featureRenameCmd)
+		rootCmd.SetArgs(append([]string{"feature", cmd}, args...))
+		var err error
+		out := captureStdout(t, func() { err = rootCmd.Execute() })
+		return strings.TrimSpace(out), err
 	}
-	t.Cleanup(func() { resetFlags(featureRenameCmd); rootCmd.SetArgs(nil) })
-	devnull, _ := os.Open(os.DevNull)
-	defer devnull.Close()
-	stdout := os.Stdout
-	os.Stdout = devnull
-	resetFlags(featureRenameCmd)
-	rootCmd.SetArgs([]string{"feature", "rename", "f-001"})
-	noSlug := rootCmd.Execute()
-	resetFlags(featureRenameCmd)
-	rootCmd.SetArgs([]string{"feature", "rename", f.ID, "--slug", "ask"})
-	err = rootCmd.Execute()
-	os.Stdout = stdout
-	if noSlug == nil {
+
+	out, err := run("create", "--title", "Global ask", "--slug", "ask-all", "--repo", "https://github.com/org/app", "--base", "main")
+	if err != nil || out != "f-001-ask-all" {
+		t.Fatalf("create --slug printed %q, %v; want f-001-ask-all", out, err)
+	}
+	if _, err := run("create", "--title", "x", "--slug", "Not A Slug", "--repo", "https://github.com/org/app", "--base", "main"); err == nil {
+		t.Error("create with a bad --slug must be refused")
+	}
+	if _, err := run("rename", "f-001"); err == nil {
 		t.Error("rename without --slug must be refused")
 	}
-	if err != nil {
-		t.Fatal(err)
+	if _, err := run("rename", "f-001", "--slug", ""); err == nil {
+		t.Error("rename with an empty --slug must be refused")
+	}
+	out, err = run("rename", "f-001-ask-all", "--slug", "ask")
+	if err != nil || out != "f-001-ask" {
+		t.Fatalf("rename printed %q, %v; want f-001-ask", out, err)
 	}
 	dir, err := feature.Find("f-001")
 	if err != nil {

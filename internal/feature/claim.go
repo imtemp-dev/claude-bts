@@ -193,7 +193,8 @@ func BeginClaim(req ClaimRequest) (*Claimed, error) {
 		return nil, fmt.Errorf("this worktree already works recipe %s (phase %s); one item per worktree", active.ID, active.Phase)
 	}
 	// A recipe at finalize is between its spec and its implementation,
-	// unless it is a spec-only type, which ends there.
+	// unless it is a spec-only type (analyze or design, never an item's),
+	// which ends there and leaves the worktree free.
 	if fin, _ := state.GetFinalizedRecipe(req.Root); fin != nil && terminalPhase(fin.Type) != "finalize" {
 		return nil, fmt.Errorf("this worktree already works recipe %s (finalized, not yet implemented); one item per worktree", fin.ID)
 	}

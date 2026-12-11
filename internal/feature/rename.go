@@ -37,7 +37,7 @@ func Rename(dir, slug string) (string, *Feature, error) {
 	if newID == f.ID {
 		return dir, f, nil
 	}
-	if why := renameBlocked(f); why != "" {
+	if why := renameBlocked(dir, f); why != "" {
 		return "", nil, fmt.Errorf("feature %s keeps its id: %s", f.ID, why)
 	}
 	newDir := filepath.Join(filepath.Dir(dir), newID)
@@ -64,22 +64,19 @@ func Rename(dir, slug string) (string, *Feature, error) {
 		p = rel
 	}
 	if err := writeAtomic(entry, []byte(filepath.ToSlash(p)+"\n")); err != nil {
-		_ = os.Rename(newDir, dir)
-		return "", nil, err
+		return "", nil, undone(err, os.Rename(newDir, dir))
 	}
 	old := f.ID
 	f.ID = newID
 	if err := save(newDir, "rename", old+" → "+newID, f); err != nil {
-		_ = writeAtomic(entry, oldEntry)
-		_ = os.Rename(newDir, dir)
-		return "", nil, err
+		return "", nil, undone(err, writeAtomic(entry, oldEntry), os.Rename(newDir, dir))
 	}
 	return newDir, f, nil
 }
 
 // renameBlocked says what outside the store already names the feature by
 // its id, or "".
-func renameBlocked(f *Feature) string {
+func renameBlocked(dir string, f *Feature) string {
 	switch {
 	case len(f.Confirmations) > 0:
 		return "it was confirmed, so its confirmation and any recipe on its items name it"
@@ -90,11 +87,32 @@ func renameBlocked(f *Feature) string {
 	case f.Orca != nil:
 		return "it is linked to an Orca run"
 	}
-	prefix := f.ID + "/"
-	if waiters := afterNaming(f.ID, func(a string) bool { return strings.HasPrefix(a, prefix) }); len(waiters) > 0 {
+	// A review page keeps its page, notes and rounds in the session's
+	// project under the full id (review.Subject.Work), and its URL carries
+	// it; review.json, which the page brief saves first, marks one.  The
+	// name is review's, which imports this package.
+	if fileExists(filepath.Join(dir, "review.json")) {
+		return "it has a review page, whose notes and rounds are kept under its id"
+	}
+	// By number, so a ref an edit saved with an older slug counts too.
+	if waiters := afterNaming(f.ID, func(a string) bool {
+		feat, _, ok := strings.Cut(a, "/")
+		return ok && SameID(feat, f.ID)
+	}); len(waiters) > 0 {
 		return "another feature's item waits for it by id (" + strings.Join(waiters, ", ") + ")"
 	}
 	return ""
+}
+
+// undone returns err, and says so when undoing the steps before it failed
+// too, since the store is then left half renamed.
+func undone(err error, undo ...error) error {
+	for _, u := range undo {
+		if u != nil {
+			return fmt.Errorf("%w; undoing the rename also failed, so the store may need fixing by hand: %v", err, u)
+		}
+	}
+	return err
 }
 
 // writeAtomic replaces path with data through a temporary file beside it,

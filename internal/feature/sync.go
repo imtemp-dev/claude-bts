@@ -17,7 +17,10 @@ import (
 	"github.com/imtemp-dev/claude-bts/pkg/version"
 )
 
-// terminalPhase is the phase in which an item's recipe is done.
+// terminalPhase is the phase in which a recipe of the type is done.  An
+// item is never analyze or design (ItemTypes); those cases are for a
+// recipe in the worktree that no item claimed, such as the finalized one
+// Claim looks at.
 func terminalPhase(recipeType string) string {
 	switch recipeType {
 	case "analyze", "design":

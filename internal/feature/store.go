@@ -173,19 +173,23 @@ var idPrefix = regexp.MustCompile(`^f-\d+`)
 // in.  Its "dir" file names the feature's directory.
 func idsDir(store string) string { return filepath.Join(store, ".ids") }
 
-// ValidSlug says why slug cannot name a feature, or "" when it can: it
-// must be what the store makes of a title, lowercase words joined by
-// dashes (bts #135).
+// MaxSlug is the longest slug a user may give a feature.
+const MaxSlug = 40
+
+var slugRule = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
+
+// ValidSlug says why slug cannot name a feature, or "" when it can:
+// lowercase words of letters and digits joined by single dashes, MaxSlug
+// characters at most (bts #135).
 func ValidSlug(slug string) string {
 	if slug == "" {
 		return "a slug cannot be empty"
 	}
-	if s := state.Slugify(slug); s != slug {
-		hint := ""
-		if s != "" {
-			hint = fmt.Sprintf(", such as %q", s)
-		}
-		return fmt.Sprintf("%q is not a slug: use lowercase words of letters and digits joined by single dashes, with no word past the 20th character%s", slug, hint)
+	if !slugRule.MatchString(slug) {
+		return fmt.Sprintf("%q is not a slug: use lowercase words of letters and digits joined by single dashes", slug)
+	}
+	if len(slug) > MaxSlug {
+		return fmt.Sprintf("%q has %d characters; a slug has %d at most", slug, len(slug), MaxSlug)
 	}
 	return ""
 }
@@ -222,6 +226,8 @@ func allocate(store, key, title, slug string) (id, dir string, err error) {
 		rel := filepath.Join(filepath.FromSlash(key), id)
 		dir = filepath.Join(store, rel)
 		if err := os.MkdirAll(dir, 0755); err != nil {
+			// Nothing has the number yet, so the next create takes it.
+			_ = os.Remove(filepath.Join(ids, num))
 			return "", "", err
 		}
 		// Relative to the store, so the store can be moved.
