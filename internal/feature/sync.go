@@ -3,6 +3,7 @@ package feature
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -132,6 +133,70 @@ func frozen(old *Manifest, r *state.RecipeState) bool {
 	return old != nil && old.Outcome != "" && old.Phase == r.Phase
 }
 
+// Superseded says why a feature-bound recipe taken up again after it was
+// cancelled can no longer report to its attempt: the cancel made the item
+// claimable, and a later attempt has claimed it since.  Its sync would
+// reopen the cancelled attempt beside the later one, two attempts at work
+// on one item (bts #218).  "" when the recipe is not bound to a feature,
+// is still cancelled, its attempt was not cancelled, or no later attempt
+// claimed the item.  A caller that moves a recipe out of cancelled can
+// refuse the move with it, up front.
+func Superseded(root, recipeID string) string {
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil || r == nil || r.Feature == "" || r.FeatureDir == "" {
+		return ""
+	}
+	ad, ok := attemptDir(r)
+	if !ok {
+		return ""
+	}
+	var m Manifest
+	if snap := currentSnapshot(ad); snap == "" || state.ReadJSON(filepath.Join(snap, ManifestFile), &m) != nil {
+		return ""
+	}
+	return supersededText(ad, &m, r)
+}
+
+// supersededText is Superseded for the attempt at ad with its snapshot's
+// manifest old.
+func supersededText(ad string, old *Manifest, r *state.RecipeState) string {
+	if old == nil || old.Outcome != "cancelled" || r.Phase == "cancelled" {
+		return ""
+	}
+	later := laterAttempt(ad, r.FeatureAttempt)
+	if later == 0 {
+		return ""
+	}
+	return fmt.Sprintf("attempt a%d of item %s was cancelled, and a%d has claimed the item since, so this recipe's work no longer reaches the feature: cancel it again (bts recipe cancel %s), or carry its work into a%d's recipe",
+		r.FeatureAttempt, r.FeatureItem, later, r.ID, later)
+}
+
+// laterAttempt is the first attempt of the same item after attempt n,
+// whose directory is ad, that claimed the item, or 0 when none did.
+func laterAttempt(ad string, n int) int {
+	entries, err := os.ReadDir(filepath.Dir(ad))
+	if err != nil {
+		return 0
+	}
+	first := 0
+	for _, e := range entries {
+		var k int
+		if !e.IsDir() || len(e.Name()) < 2 || e.Name()[0] != 'a' {
+			continue
+		}
+		if _, err := fmt.Sscanf(e.Name(), "a%d", &k); err != nil || k <= n || fmt.Sprintf("a%d", k) != e.Name() {
+			continue
+		}
+		if !fileExists(filepath.Join(filepath.Dir(ad), e.Name(), ClaimFile)) {
+			continue
+		}
+		if first == 0 || k < first {
+			first = k
+		}
+	}
+	return first
+}
+
 // staleAge is how old a .staging-* or .prev-* directory must be before a
 // sync removes it as left by a killed sync.
 const staleAge = 10 * time.Minute
@@ -197,6 +262,9 @@ func Sync(root, recipeID string) error {
 	}
 	if frozen(old, r) {
 		return nil
+	}
+	if why := supersededText(ad, old, r); why != "" {
+		return errors.New(why)
 	}
 
 	stage := filepath.Join(ad, fmt.Sprintf(".staging-%d-%d", os.Getpid(), time.Now().UnixNano()))
