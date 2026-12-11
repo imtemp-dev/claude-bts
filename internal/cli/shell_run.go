@@ -35,11 +35,20 @@ type shellRun struct {
 	StartedAfter   time.Duration
 	StoppedWaiting bool
 	WaitSec        int
+	// NotReady is the reason the command wrote to BTS_NOT_READY_FILE: it
+	// held its lane and found the target not fit to run on (another
+	// worktree's build installed, bts #87).  "": none written.
+	NotReady string
 }
 
 // startedFileEnv names the file a command touches once it holds what it
 // waited for (a lock, a device, a lane) and its work begins.
 const startedFileEnv = "BTS_STARTED_FILE"
+
+// notReadyFileEnv names the file a command writes a reason to when, with
+// its lane held, it finds the target not fit to run on: the run is then
+// no verdict either way.
+const notReadyFileEnv = "BTS_NOT_READY_FILE"
 
 // shellOpts are a run's options beyond its timeout.  StartSignal exports
 // BTS_STARTED_FILE and notes when the command touches it.  WaitSec > 0
@@ -53,6 +62,9 @@ type shellOpts struct {
 	// Wrap is the project's run.wrap ("<wrapper> {cmd}", bts #83): the
 	// command runs inside it.  Empty: as given.
 	Wrap string
+	// NotReadySignal exports BTS_NOT_READY_FILE and reads the reason the
+	// command wrote there (bts #87; prove run only).
+	NotReadySignal bool
 }
 
 // projectRunWrap is the project's run.wrap, for the commands that may
@@ -164,7 +176,16 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 	defer cancel()
 
 	env := o.Env
-	var startFile string
+	var startFile, notReadyFile string
+	if o.NotReadySignal {
+		dir, err := os.MkdirTemp("", "bts-ready-")
+		if err != nil {
+			return nil, fmt.Errorf("not-ready signal file: %w", err)
+		}
+		defer func() { _ = os.RemoveAll(dir) }()
+		notReadyFile = filepath.Join(dir, "not-ready")
+		env = append(append([]string{}, env...), notReadyFileEnv+"="+notReadyFile)
+	}
 	if o.StartSignal {
 		dir, err := os.MkdirTemp("", "bts-start-")
 		switch {
@@ -312,5 +333,39 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 		fmt.Fprintln(sink, line)
 	}
 	return &shellRun{ExitCode: exitCode, TimedOut: timedOut, Interrupted: interrupted, Output: buf.Bytes(),
-		Signal: o.StartSignal, Started: started, StartedAfter: startedAfter, StoppedWaiting: expiredWaiting, WaitSec: o.WaitSec}, nil
+		Signal: o.StartSignal, Started: started, StartedAfter: startedAfter, StoppedWaiting: expiredWaiting, WaitSec: o.WaitSec,
+		NotReady: notReadyReason(notReadyFile)}, nil
+}
+
+// notReadyReason is the first line of what the command wrote to its
+// not-ready file, trimmed and cut to 200 characters, or "" when it wrote
+// nothing or the file is empty.
+func notReadyReason(path string) string {
+	if path == "" {
+		return ""
+	}
+	// Only a regular file, and only its start: a FIFO would block, and the
+	// reason is one line.
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	data, _ := io.ReadAll(io.LimitReader(f, 4096))
+	line, _, _ := strings.Cut(strings.TrimSpace(string(data)), "\n")
+	// Control characters (a carriage return, an ANSI escape) would garble
+	// the line bts prints.
+	line = strings.TrimSpace(strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, line))
+	if r := []rune(line); len(r) > 200 {
+		line = string(r[:200]) + "…"
+	}
+	return line
 }

@@ -331,6 +331,11 @@ func runRecordedOpts(root, recipeID, cmdStr string, timeoutSec int, o shellOpts,
 	if err != nil {
 		return nil, nil, fmt.Errorf("run %q: %w", cmdStr, err)
 	}
+	// A run that records nothing (stopped while waiting, not driven) keeps
+	// its log apart, so the log of the run that stands stays readable.
+	if run.StoppedWaiting || notDriven(run) {
+		logName = strings.TrimSuffix(logName, ".log") + ".not-recorded.log"
+	}
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
 	if err := os.MkdirAll(logDir, 0755); err == nil {
 		_ = os.WriteFile(filepath.Join(logDir, logName), run.Output, 0644)
