@@ -110,7 +110,8 @@ func testRunLineFor(tr *state.TestResults, timeoutSec int, run *shellRun) string
 // start: nothing was recorded, so the last recorded run stands.
 func stoppedWaitingLine(what string, run *shellRun, file string) string {
 	return fmt.Sprintf("[bts] %s stopped while waiting: no start signal ($%s) within the %ds --wait-timeout; nothing recorded in %s, the last recorded run stands: "+
-		"raise --wait-timeout, or find what it waits on", what, startedFileEnv, run.WaitSec, file)
+		"have the command touch $%s once it holds what it waits for (a command that never touches it is stopped after --wait-timeout whatever --timeout says), "+
+		"raise --wait-timeout, or find what it waits on", what, startedFileEnv, run.WaitSec, file, startedFileEnv)
 }
 
 type testCounts struct {

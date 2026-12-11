@@ -9,7 +9,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -66,7 +65,7 @@ func waitBudgetWarning(waitSec, timeoutSec int) string {
 		return ""
 	}
 	return fmt.Sprintf("[bts] warning: --wait-timeout %ds, --timeout %ds and the %s stop grace add up to %ds, past the agent harness's %ds limit on a background task: "+
-		"the harness may stop this run first; run it in the foreground or lower the budgets", waitSec, runTimeout(timeoutSec), killGrace, total, harnessCapSec)
+		"the harness may stop this run first, and --wait-timeout does not lift that limit; lower the budgets, or run it outside the agent", waitSec, runTimeout(timeoutSec), killGrace, total, harnessCapSec)
 }
 
 // startNote says how far a run that the timeout stopped had come: whether
@@ -78,8 +77,8 @@ func startNote(run *shellRun) string {
 	case run.Started:
 		return fmt.Sprintf("it signalled its start %ds in", int(run.StartedAfter.Round(time.Second)/time.Second))
 	}
-	return "it had not touched $" + startedFileEnv + ", so it may still have been waiting for a lock, device or lane: " +
-		"have it touch the file once it holds them, and pass --wait-timeout for the wait"
+	return "it had not touched $" + startedFileEnv + ": pass a larger --timeout if the work itself needs one; " +
+		"if it was still waiting for a lock, device or lane, have it touch the file once it holds them and pass --wait-timeout for the wait"
 }
 
 // runShellCommand runs cmdStr via `sh -c` at root, tees its output to sink,
@@ -138,12 +137,16 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 	var startFile string
 	if o.StartSignal {
 		dir, err := os.MkdirTemp("", "bts-start-")
-		if err != nil {
-			return nil, fmt.Errorf("start signal file: %w", err)
+		switch {
+		case err != nil && o.WaitSec > 0:
+			return nil, fmt.Errorf("start signal file for --wait-timeout: %w", err)
+		case err != nil:
+			o.StartSignal = false // only a note without a wait budget: run without it
+		default:
+			defer func() { _ = os.RemoveAll(dir) }()
+			startFile = filepath.Join(dir, "started")
+			env = append(append([]string{}, env...), startedFileEnv+"="+startFile)
 		}
-		defer func() { _ = os.RemoveAll(dir) }()
-		startFile = filepath.Join(dir, "started")
-		env = append(append([]string{}, env...), startedFileEnv+"="+startFile)
 	}
 
 	var buf bytes.Buffer
@@ -197,8 +200,8 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 
 	// The watcher notes the start signal and, with a wait budget, keeps the
 	// clock: WaitSec from launch until the touch, the timeout from it.
+	// The watcher's results are read only after watchDone closes.
 	launch := time.Now()
-	var mu sync.Mutex
 	var started, expired, expiredWaiting bool
 	var startedAfter time.Duration
 	stopWatch, watchDone := make(chan struct{}), make(chan struct{})
@@ -213,7 +216,6 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 				case <-stopWatch:
 					return
 				case now := <-tick.C:
-					mu.Lock()
 					if !started {
 						if _, err := os.Stat(startFile); err == nil {
 							started, startedAfter = true, now.Sub(launch)
@@ -222,11 +224,9 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 					}
 					if o.WaitSec > 0 && now.After(deadline) {
 						expired, expiredWaiting = true, !started
-						mu.Unlock()
 						cancel()
 						return
 					}
-					mu.Unlock()
 				}
 			}
 		}()
@@ -237,8 +237,8 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 	runErr := cmd.Run()
 	close(stopWatch)
 	<-watchDone
-	if o.StartSignal && !started {
-		if _, err := os.Stat(startFile); err == nil { // touched since the last look
+	if o.StartSignal && !started && !expired {
+		if _, err := os.Stat(startFile); err == nil { // touched since the last look, not by a TERM trap
 			started, startedAfter = true, time.Since(launch)
 		}
 	}

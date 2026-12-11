@@ -106,6 +106,31 @@ func TestWaitTimeout_ZeroKeepsTodaysClock(t *testing.T) {
 	}
 }
 
+// A temp dir that cannot be made drops the advisory signal from a run with
+// no wait budget, which runs as before; with a budget it is an error.
+func TestWaitTimeout_NoTempDirOnlyBlocksAWaitBudget(t *testing.T) {
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "missing"))
+	run, err := runShellCommandOpts(context.Background(), t.TempDir(), "echo ran", shellOpts{StartSignal: true}, 5, io.Discard)
+	if err != nil || run.ExitCode != 0 || run.Signal {
+		t.Errorf("a run without a wait budget runs without the signal: %+v %v", run, err)
+	}
+	if _, err := runShellCommandOpts(context.Background(), t.TempDir(), "echo ran", shellOpts{WaitSec: 5}, 5, io.Discard); err == nil || !strings.Contains(err.Error(), "--wait-timeout") {
+		t.Errorf("a wait budget with no start file is refused: %v", err)
+	}
+}
+
+// A TERM trap that touches the file after the wait ran out does not make
+// the run read as started.
+func TestWaitTimeout_ATrapTouchIsNoStart(t *testing.T) {
+	run, _ := waitRun(t, `trap 'touch "$BTS_STARTED_FILE"; exit 0' TERM; sleep 30 & wait`, 30, 1)
+	if !run.StoppedWaiting || run.Started {
+		t.Errorf("stopped while waiting, not started: %+v", run)
+	}
+	if n := startNote(&shellRun{Signal: true}); !strings.Contains(n, "larger --timeout") || !strings.Contains(n, "--wait-timeout") {
+		t.Errorf("a run that never signalled is told both remedies: %q", n)
+	}
+}
+
 // A test run stopped while waiting leaves test-results.json as it was and
 // says so in the changelog.
 func TestTestRun_StoppedWaitingRecordsNothing(t *testing.T) {

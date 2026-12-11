@@ -107,15 +107,15 @@ var proveRunCmd = &cobra.Command{
 		evidence, _ := cmd.Flags().GetStringSlice("evidence")
 		verdict, _ := cmd.Flags().GetString("verdict")
 		timeout, _ := cmd.Flags().GetInt("timeout")
+		wait, _ := cmd.Flags().GetInt("wait-timeout")
+		if wait < 0 {
+			return errors.New("--wait-timeout must be 0 or more seconds")
+		}
 		if resume, _ := cmd.Flags().GetBool("resume"); resume {
 			if line := proveAlready(root, args[0], journey, cmdStr, evidence, verdict); line != "" {
 				fmt.Println(line)
 				return nil
 			}
-		}
-		wait, _ := cmd.Flags().GetInt("wait-timeout")
-		if wait < 0 {
-			return errors.New("--wait-timeout must be 0 or more seconds")
 		}
 		if w := waitBudgetWarning(wait, timeout); w != "" {
 			fmt.Fprintln(os.Stderr, w)
