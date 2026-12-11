@@ -289,9 +289,12 @@ func TestInterrogateRecheck_AStopOnChangedCodeKeepsItOpen(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = os.WriteFile(filepath.Join(root, "src", "relay.py"), []byte(fixedCode), 0644)
-	rc, _ := executeInterrogateRecheck(root, id, 30, io.Discard)
+	rc, err := executeInterrogateRecheck(root, id, 30, io.Discard)
 	if f := rc.Findings[0]; f.Status != state.InterrogateReproduced || f.Recheck != nil {
 		t.Fatalf("a stop on changed code is not recorded and keeps it open: %+v", f)
+	}
+	if err == nil || !strings.Contains(err.Error(), "timed out at verify and has never run to its assertion") {
+		t.Errorf("the error says why no rerun settles it and the way on: %v", err)
 	}
 	hash, _ := engine.CodeHash(root, id)
 	if r := engine.CheckInterrogateClean(rc, hash, id); r == "" {

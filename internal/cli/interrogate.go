@@ -820,6 +820,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	ranPin := map[string]string{} // the pinned test a rerun ran; none for a repro
 	// Timed out at verify and stopped before the assertion now: dropped.
 	stoppedDrops := map[string]string{}
+	var timedOutStopped []string // timed out at verify, stopped now on changed code
 	for _, f := range run.Findings {
 		if f.Status != state.InterrogateReproduced && f.Status != state.InterrogateFixed {
 			continue
@@ -876,6 +877,9 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 			}
 			fmt.Fprintf(sink, "[bts]   %s stopped before its assertion: %s\n", f.ID, why)
 			stopped = append(stopped, stoppedRun{id: f.ID, why: why, tail: lastLines(out, 3)})
+			if neverRan(f) {
+				timedOutStopped = append(timedOutStopped, f.ID)
+			}
 			continue
 		}
 		reruns[f.ID] = cr
@@ -952,9 +956,17 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	}
 	if len(stopped) > 0 {
 		summary += fmt.Sprintf("; %s stopped before the assertion, not recorded", stoppedIDs(stopped))
-		notRun = errors.Join(notRun, &stoppedRunsError{
+		se := &stoppedRunsError{
 			runs: stopped, kept: "its status and its last recheck", again: "bts interrogate verify " + recipeID + " --recheck",
-		})
+		}
+		if len(timedOutStopped) > 0 {
+			// It timed out at verify, so it has no verdict yet, and the code
+			// changed since: no rerun here settles it (bts #229).
+			se.hint = fmt.Sprintf("%s timed out at verify and has never run to its assertion; the code changed since verify, so a stop now is not taken as verify's no-verdict. "+
+				"Make its command reach the assertion on the current code (it may need setup the fix changed), or, if the finding no longer applies, leave it with the user's agreement through `bts interrogate waive %s --finding <id> --reason \"...\"`",
+				strings.Join(timedOutStopped, ", "), recipeID)
+		}
+		notRun = errors.Join(notRun, se)
 	}
 	if len(timedOut) > 0 {
 		ids := strings.Join(timedOut, ", ")
