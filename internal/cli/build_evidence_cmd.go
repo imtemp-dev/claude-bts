@@ -69,7 +69,7 @@ var falsifierRepointCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("\n[bts] %s now runs %q (exit=%d) → build-evidence.json\n", inv, cmdStr, run.ExitCode)
+		fmt.Println("\n" + repointedLine(inv, cmdStr, run, timeout))
 		if ev, err := state.LoadBuildEvidence(root, args[0]); err == nil {
 			f := ev.Falsifiers[inv]
 			switch {
@@ -142,6 +142,10 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if why := engine.NoTestFor(out, run.ExitCode, runExpect); why != "" && !run.TimedOut {
 		return nil, fmt.Errorf("%s: the new command ran no test (%s), exit %d; nothing was changed: %w", inv, why, run.ExitCode, errRanNoTest)
 	}
+	if wantGreen && run.TimedOut {
+		return nil, fmt.Errorf("%s: the new command timed out after %ds (killed while still running), so it did not pass; nothing was changed. "+
+			"Rerun it, with a larger --timeout if it needs one", inv, runTimeout(timeoutSec))
+	}
 	if run.Passed() != wantGreen {
 		want := "fail, as the recorded run does"
 		switch {
@@ -182,7 +186,7 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if err != nil {
 		return nil, fmt.Errorf("save build evidence: %w", err)
 	}
-	result := fmt.Sprintf("%s repointed exit=%d", inv, run.ExitCode)
+	result := fmt.Sprintf("%s repointed %s", inv, changelogExit(run))
 	if unretired != nil {
 		result += "; retirement cleared"
 		fmt.Fprintf(sink, "\n[bts] %s counts again: its new command passes (it was retired: %s)\n", inv, unretired.Reason)
@@ -206,7 +210,7 @@ var checkBuildCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
-		fmt.Printf("\n[bts] skeleton build recorded: exit=%d → build-evidence.json\n", run.ExitCode)
+		fmt.Println("\n" + skeletonBuildLine(run, timeout))
 		if !run.Passed() {
 			os.Exit(1)
 		}
@@ -241,7 +245,7 @@ var falsifierRunCmd = &cobra.Command{
 			fmt.Printf("\n[bts] %s (carried) green on the current code → build-evidence.json\n", inv)
 			return nil
 		}
-		fmt.Printf("\n[bts] %s red on the skeleton (exit=%d) → build-evidence.json\n", inv, run.ExitCode)
+		fmt.Println("\n" + falsifierRedLine(inv, run, timeout))
 		return nil
 	},
 }
@@ -346,12 +350,77 @@ func formatBeforeRecord(root string, timeoutSec int) {
 		return
 	}
 	run, err := runShellCommand(root, cfg.Implement.FormatCmd, timeoutSec, io.Discard)
+	if w := formatWarning(run, err, timeoutSec); w != "" {
+		fmt.Fprintln(os.Stderr, w)
+	}
+}
+
+// formatWarning is the warning formatBeforeRecord prints for a formatter
+// that did not pass, or "" for one that did.
+func formatWarning(run *shellRun, err error, timeoutSec int) string {
 	switch {
 	case err != nil:
-		fmt.Fprintf(os.Stderr, "[bts] warning: implement.format_cmd could not run: %v\n", err)
-	case run.ExitCode != 0 || run.TimedOut:
-		fmt.Fprintf(os.Stderr, "[bts] warning: implement.format_cmd exited %d; the fingerprint may move on the next build\n", run.ExitCode)
+		return fmt.Sprintf("[bts] warning: implement.format_cmd could not run: %v", err)
+	case run.TimedOut:
+		return fmt.Sprintf("[bts] warning: implement.format_cmd timed out after %ds; the fingerprint may move on the next build", runTimeout(timeoutSec))
+	case run.ExitCode != 0:
+		return fmt.Sprintf("[bts] warning: implement.format_cmd exited %d; the fingerprint may move on the next build", run.ExitCode)
 	}
+	return ""
+}
+
+// A run the timeout killed is reported as one, not by its exit 137: it was
+// still running, so it neither passed nor failed on its own (bts #107,
+// #191).  Each recorded run still counts as the run it is: not a pass, and
+// on the skeleton the red gate's red, which the line shows to be a timeout.
+
+// timedOutNote names a run the timeout killed, with the limit it had.
+func timedOutNote(timeoutSec int) string {
+	return fmt.Sprintf("TIMED OUT after %ds (killed while still running; rerun it, with a larger --timeout if it needs one)", runTimeout(timeoutSec))
+}
+
+// redByTimeoutNote names a timed-out run `falsifier check --red` kept as
+// red on the skeleton.
+func redByTimeoutNote(timeoutSec int) string {
+	return fmt.Sprintf("red only by timing out after %ds (the test never finished)", runTimeout(timeoutSec))
+}
+
+// changelogExit is the exit part of a changelog result, which says when the
+// run timed out.
+func changelogExit(run *state.CommandRun) string {
+	if run.TimedOut {
+		return fmt.Sprintf("exit=%d (timed out)", run.ExitCode)
+	}
+	return fmt.Sprintf("exit=%d", run.ExitCode)
+}
+
+// skeletonBuildLine is the line `bts check build` prints for the run it
+// recorded.
+func skeletonBuildLine(run *state.CommandRun, timeoutSec int) string {
+	if run.TimedOut {
+		return fmt.Sprintf("[bts] skeleton build recorded: exit=%d %s → build-evidence.json", run.ExitCode, timedOutNote(timeoutSec))
+	}
+	return fmt.Sprintf("[bts] skeleton build recorded: exit=%d → build-evidence.json", run.ExitCode)
+}
+
+// repointedLine is the line `bts falsifier repoint` prints for the run it
+// kept.  Only a red run can have timed out: a green one passed.
+func repointedLine(inv, cmdStr string, run *state.CommandRun, timeoutSec int) string {
+	if run.TimedOut {
+		return fmt.Sprintf("[bts] %s now runs %q, red only by timing out after %ds (exit=%d; the test never finished) → build-evidence.json",
+			inv, cmdStr, runTimeout(timeoutSec), run.ExitCode)
+	}
+	return fmt.Sprintf("[bts] %s now runs %q (exit=%d) → build-evidence.json", inv, cmdStr, run.ExitCode)
+}
+
+// falsifierRedLine is the line `bts falsifier run` prints for a run it
+// recorded red.
+func falsifierRedLine(inv string, run *state.CommandRun, timeoutSec int) string {
+	if run.TimedOut {
+		return fmt.Sprintf("[bts] %s red on the skeleton only by timing out after %ds (exit=%d; the test never finished) → build-evidence.json",
+			inv, runTimeout(timeoutSec), run.ExitCode)
+	}
+	return fmt.Sprintf("[bts] %s red on the skeleton (exit=%d) → build-evidence.json", inv, run.ExitCode)
 }
 
 // warnIfRunMovedFingerprint warns when a recorded command changed the code
@@ -381,7 +450,7 @@ func executeBuildCheck(root, recipeID, cmdStr string, timeoutSec int, sink io.Wr
 	if err := state.SaveBuildEvidence(root, recipeID, ev); err != nil {
 		return nil, fmt.Errorf("save build evidence: %w", err)
 	}
-	appendEvidenceChangelog(root, recipeID, "skeleton", fmt.Sprintf("build exit=%d", run.ExitCode), run.CodeHash)
+	appendEvidenceChangelog(root, recipeID, "skeleton", "build "+changelogExit(run), run.CodeHash)
 	return run, nil
 }
 
@@ -453,6 +522,9 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 		return nil, fmt.Errorf("%s: the command ran no test (%s), exit %d; nothing was recorded: %w", inv, why, run.ExitCode, errRanNoTest)
 	}
 	switch {
+	case isCarried && run.TimedOut:
+		return nil, fmt.Errorf("%s: the test timed out after %ds (killed while still running), so it did not pass; nothing was recorded. "+
+			"Rerun it, with a larger --timeout if it needs one", inv, runTimeout(timeoutSec))
 	case isCarried && !run.Passed():
 		return nil, fmt.Errorf("%s (exit %d): %w", inv, run.ExitCode, errCarriedFailed)
 	case !isCarried && run.Passed():
@@ -462,7 +534,7 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 	if err != nil {
 		return nil, fmt.Errorf("load build evidence: %w", err)
 	}
-	result := fmt.Sprintf("%s red exit=%d", inv, run.ExitCode)
+	result := fmt.Sprintf("%s red %s", inv, changelogExit(run))
 	// Recording the falsifier anew replaces a retired one (bts #28).
 	prev := ev.Falsifiers[inv]
 	if isCarried {
@@ -653,10 +725,10 @@ func writeFalsifierCheck(w io.Writer, results map[string]*state.CommandRun, carr
 		switch {
 		case falsifierRunAsExpected(r, carried[id], red):
 			if r.TimedOut {
-				mark = fmt.Sprintf("red only by timing out after %ds (the test never finished)", timeoutSec)
+				mark = redByTimeoutNote(timeoutSec)
 			}
 		case r.TimedOut:
-			mark = fmt.Sprintf("TIMED OUT after %ds (killed while still running; rerun it, with a larger --timeout if it needs one)", timeoutSec)
+			mark = timedOutNote(timeoutSec)
 			bad++
 		case r.NoTests != "":
 			mark = "WRONG (ran no test: " + r.NoTests + ")"
