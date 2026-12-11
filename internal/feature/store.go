@@ -136,8 +136,12 @@ func localKey(common string) string {
 
 // Matches reports whether key names this repository: its key, or the local
 // key its git common dir gives.  A feature created before the repository
-// had an origin keeps its local key (its store path), and a checkout of
-// the same repository still matches it once origin was added.
+// had an origin keeps its local key until its next change made from a
+// checkout (adoptCheckoutKey), and keeps its store path for good; a
+// checkout of the same repository matches it meanwhile.  The link is the
+// common dir's path, so a different repository later made at the same
+// path matches too.  It does not match the other way round: a feature
+// with an origin's key, read from a checkout that has no origin.
 func (r *Repo) Matches(key string) bool {
 	if r == nil || key == "" {
 		return false

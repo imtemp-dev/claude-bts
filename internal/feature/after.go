@@ -55,7 +55,11 @@ func splitAfter(f *Feature, deps []string) (local, after []string, err error) {
 		}
 		switch {
 		case !sameRepo(other.Repo.Key, f.Repo.Key):
-			return nil, nil, fmt.Errorf("%s: %s is in %s, not %s", d, other.ID, other.Repo.Key, f.Repo.Key)
+			hint := ""
+			if strings.HasPrefix(other.Repo.Key, "local/") || strings.HasPrefix(f.Repo.Key, "local/") {
+				hint = " (a local/ key is a feature made before its repository had an origin: run this from a checkout of the repository to match it)"
+			}
+			return nil, nil, fmt.Errorf("%s: %s is in %s, not %s%s", d, other.ID, other.Repo.Key, f.Repo.Key, hint)
 		case other.BaseBranch != f.BaseBranch:
 			return nil, nil, fmt.Errorf("%s: %s merges into %s, not %s, so its merge would not reach this feature's base", d, other.ID, other.BaseBranch, f.BaseBranch)
 		case other.Item(item) == nil:

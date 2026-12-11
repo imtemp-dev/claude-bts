@@ -73,6 +73,62 @@ func TestRepoKey_AFeatureFromBeforeTheOriginJoinsIt(t *testing.T) {
 	}
 }
 
+// The change that moves the key sees the new key already, so what it
+// writes elsewhere names the repository; a change that changes nothing
+// else still saves the move.
+func TestRepoKey_TheMovingChangeSeesTheNewKey(t *testing.T) {
+	t.Setenv(StoreEnv, t.TempDir())
+	repo := gitRepo(t, "")
+	t.Chdir(repo)
+	local, _ := RepoAt(repo)
+	dir, _, _, err := Create(CreateOptions{Title: "Old", Repo: local, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "remote", "add", "origin", "https://github.com/org/app").CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	var seen Repo
+	if _, err := Mutate(dir, "test", func(f *Feature) (string, error) {
+		seen = f.Repo
+		return "", ErrNoChange
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if seen.Key != "github.com/org/app" || seen.URL == "" {
+		t.Fatalf("the change must see the origin's key and URL, saw %+v", seen)
+	}
+	if f, _ := Load(dir); f.Repo.Key != "github.com/org/app" {
+		t.Fatalf("the move is saved though the change made no other: %+v", f.Repo)
+	}
+	log, _ := os.ReadFile(filepath.Join(dir, ChangelogFile))
+	if !strings.Contains(string(log), `"detail":"repo key `+local.Key) {
+		t.Errorf("the changelog records the move alone, with no leading separator:\n%s", log)
+	}
+}
+
+// Outside a checkout, a dependency between the two keys is refused, and
+// the refusal says where to run it.
+func TestRepoKey_OutsideACheckoutTheRefusalSaysWhere(t *testing.T) {
+	t.Setenv(StoreEnv, t.TempDir())
+	repo := gitRepo(t, "")
+	local, _ := RepoAt(repo)
+	oldDir, old, _, err := Create(CreateOptions{Title: "Old", Repo: local, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	i1, _ := AddItem(oldDir, ItemSpec{Title: ptr("one"), Type: ptr("build")})
+	newDir, _, _, err := Create(CreateOptions{Title: "New", Repo: &Repo{Key: "github.com/org/app"}, Base: "main"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Chdir(t.TempDir()) // not a git repository
+	_, err = AddItem(newDir, ItemSpec{Title: ptr("two"), Type: ptr("build"), DependsOn: &[]string{old.ID + "/" + i1}})
+	if err == nil || !strings.Contains(err.Error(), "run this from a checkout of the repository") {
+		t.Fatalf("want the refusal to say where to run it, got %v", err)
+	}
+}
+
 // A change made from another repository's checkout leaves the key alone.
 func TestRepoKey_AnotherCheckoutDoesNotMoveIt(t *testing.T) {
 	t.Setenv(StoreEnv, t.TempDir())

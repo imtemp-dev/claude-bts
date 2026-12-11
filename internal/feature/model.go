@@ -208,12 +208,23 @@ func MutateWait(dir, action string, wait time.Duration, fn func(f *Feature) (str
 	if f.Schema > Schema {
 		return nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, Schema)
 	}
+	// Before fn, so what fn writes (a Multica brief naming the
+	// repository) already has the origin's key and URL.
+	from := adoptCheckoutKey(f)
 	detail, err := fn(f)
+	if from != "" && (err == nil || err == ErrNoChange || errors.As(err, new(*savedError))) {
+		moved := "repo key " + from + " → " + f.Repo.Key
+		if strings.TrimSpace(detail) == "" {
+			detail = moved
+		} else {
+			detail = strings.TrimSpace(detail) + "; " + moved
+		}
+		if err == ErrNoChange {
+			err = nil
+		}
+	}
 	if err == ErrNoChange {
 		return f, nil
-	}
-	if from := adoptCheckoutKey(f); from != "" {
-		detail = strings.TrimSpace(detail + "; repo key " + from + " → " + f.Repo.Key)
 	}
 	var saved *savedError
 	if errors.As(err, &saved) {

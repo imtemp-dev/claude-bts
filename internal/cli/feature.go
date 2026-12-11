@@ -93,7 +93,16 @@ func repoForCreate(flag string) (*feature.Repo, error) {
 		if !feature.ValidKey(key) {
 			return nil, fmt.Errorf("--repo %q is neither a remote URL nor a host/owner/name key", flag)
 		}
-		return &feature.Repo{URL: flag, Key: key}, nil
+		r := &feature.Repo{URL: flag, Key: key}
+		// Run from a checkout of that repository, its git common dir lets
+		// the ticket lookup find a feature made before it had an origin
+		// (bts #137).
+		if cwd, err := os.Getwd(); err == nil {
+			if here, err := feature.RepoAt(cwd); err == nil && here.Key == key {
+				r.CommonDir = here.CommonDir
+			}
+		}
+		return r, nil
 	}
 	cwd, _ := os.Getwd()
 	for _, d := range []string{cwdRoot(), cwd} {
