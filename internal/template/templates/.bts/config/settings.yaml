@@ -251,7 +251,11 @@ run:
                                  # $BTS_STARTED_FILE once it holds the lock (a flock wrap from an
                                  # inner shell: flock /tmp/db.lock sh -c 'touch "$BTS_STARTED_FILE";
                                  # exec sh -c "$1"' sh {cmd}), releases the lock when it ends (flock
-                                 # does; a mkdir lock in a trap, which a kill after a timeout skips),
+                                 # does, even killed; a mkdir lock needs trap 'exit 143' TERM beside
+                                 # its EXIT trap, as dash, the sh of Debian and Ubuntu, runs no EXIT
+                                 # trap on a signal it does not trap, and a SIGKILL still leaves it:
+                                 # bts sends SIGTERM on a timeout or an interrupt, and SIGKILL 30s
+                                 # later, 5s after an interrupt, to what still runs),
                                  # exits with the command's exit code, and does not print the
                                  # command (bts looks for the test's id in the output, and
                                  # a mutation printing it reads as killed). A falsifier run that did

@@ -35,10 +35,17 @@ func loggingWrapper(t *testing.T, root, dir, wrap string) string {
 	return log
 }
 
-// writeWrapper writes dir/with-lock.sh: body, then the command.
+// writeWrapper writes dir/with-lock.sh: body, then the command.  It runs
+// under /bin/dash where there is one, macOS included, so a wrapper that
+// works only under bash fails here as it would on the Linux runners, whose
+// sh is dash.
 func writeWrapper(t *testing.T, dir, body string) {
 	t.Helper()
-	script := "#!/bin/sh\n" + body + "exec sh -c \"$1\"\n"
+	shell := "/bin/sh"
+	if _, err := os.Stat("/bin/dash"); err == nil {
+		shell = "/bin/dash"
+	}
+	script := "#!" + shell + "\n" + body + "exec sh -c \"$1\"\n"
 	if err := os.WriteFile(filepath.Join(dir, "with-lock.sh"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -47,10 +54,13 @@ func writeWrapper(t *testing.T, dir, body string) {
 // lockingWrapper writes dir/with-lock.sh as a wrapper that holds a real
 // lock (a directory outside the project, which a mutation's copy shares)
 // while its command runs, and touches the start file once it holds it.
+// It releases the lock when a timeout's SIGTERM stops it too: dash, the
+// sh of the Linux runners, runs no EXIT trap on a signal without a trap of
+// its own, and a lock left behind would hold up the next wrapped run.
 func lockingWrapper(t *testing.T, dir string) {
 	t.Helper()
 	lock := filepath.Join(t.TempDir(), "db.lock")
-	writeWrapper(t, dir, "until mkdir '"+lock+"' 2>/dev/null; do sleep 0.1; done\ntrap 'rmdir \""+lock+"\"' EXIT\n"+
+	writeWrapper(t, dir, "until mkdir '"+lock+"' 2>/dev/null; do sleep 0.1; done\ntrap 'rmdir \""+lock+"\"' EXIT\ntrap 'exit 143' INT TERM\n"+
 		"[ -n \"$BTS_STARTED_FILE\" ] && touch \"$BTS_STARTED_FILE\"\nsh -c \"$1\"\nexit $?\n")
 }
 
