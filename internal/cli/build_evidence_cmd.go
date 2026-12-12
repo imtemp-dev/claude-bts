@@ -340,10 +340,12 @@ func runRecordedOpts(root, recipeID, cmdStr string, timeoutSec int, o shellOpts,
 	if err := os.MkdirAll(logDir, 0755); err == nil {
 		_ = os.WriteFile(filepath.Join(logDir, logName), run.Output, 0644)
 	}
-	hash, herr := engine.CodeHash(root, recipeID)
+	// The hash and the files behind it, from one read (bts #271).
+	hash, files, herr := engine.CodeSnapshot(root, recipeID)
 	if herr != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: code fingerprint: %v (this run records none)\n", herr)
 	}
+	run.CodeFiles = files
 	warnIfRunMovedFingerprint(before, hash)
 	cr := &state.CommandRun{
 		Command:  cmdStr,

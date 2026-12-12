@@ -89,6 +89,116 @@ func pluralIs(n int) string {
 // owner; or the change was recorded as having no user-facing surface.
 // It returns "" when the gate is met.
 func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string {
+	return CheckAppProvenAt("", rec, currentHash, recipeID)
+}
+
+// JourneyFreshness is how a driven journey stands against the code now:
+// Stale (with the changed files when known), or Kept: fresh only because
+// its file list leaves out the files that changed, which the user has not
+// said need no new drive (bts #271).
+type JourneyFreshness struct {
+	Stale   bool
+	Changed []string // the files that changed, when the drive kept them
+	Kept    []string // changed files its list leaves out, not yet kept by the user
+}
+
+// JourneyStale judges a driven journey against the code hash now.  An
+// unchanged hash is fresh.  A journey with no file list, or one whose
+// drive kept no per-file record (one from before, or root ""), is stale
+// on any change, as before.  With a list, it is stale when a listed file
+// changed (a listed file the drive did not record counts as changed);
+// otherwise the changed files outside the list make it Kept, unless the
+// user's recorded word covers each of them in its state now.  A change
+// the stored files do not show (the code's file list itself changed)
+// makes it stale.
+func JourneyStale(root, recipeID string, j *state.Journey, currentHash string) JourneyFreshness {
+	if j == nil || j.Run == nil || currentHash == "" || j.Run.CodeHash == currentHash {
+		return JourneyFreshness{}
+	}
+	if root == "" || len(j.RunFiles) == 0 {
+		return JourneyFreshness{Stale: true}
+	}
+	changed := FilesChangedSince(root, j.RunFiles)
+	// A file the code covers now that the drive did not record: nothing
+	// says the drive saw it, so its list cannot keep the drive past it.
+	var added []string
+	for _, f := range CodeFiles(root, recipeID) {
+		if _, ok := j.RunFiles[f]; !ok {
+			added = append(added, f)
+		}
+	}
+	if len(added) > 0 {
+		return JourneyFreshness{Stale: true, Changed: append(changed, added...)}
+	}
+	if len(j.Files) == 0 || len(changed) == 0 {
+		return JourneyFreshness{Stale: true, Changed: changed}
+	}
+	// The files that guard a prompt-guarded invariant the journey observes
+	// count as listed: only a drive shows the model following them, and no
+	// word stands in for it (trial problem #111).
+	listed := map[string]bool{}
+	for _, f := range append(append([]string{}, j.Files...), promptGuardFiles(root, recipeID, j)...) {
+		listed[f] = true
+	}
+	var listedChanged []string
+	var outside []string
+	for _, f := range changed {
+		if listed[f] {
+			listedChanged = append(listedChanged, f)
+		} else {
+			outside = append(outside, f)
+		}
+	}
+	if len(listedChanged) > 0 {
+		sort.Strings(listedChanged)
+		return JourneyFreshness{Stale: true, Changed: listedChanged}
+	}
+	if j.Kept != nil && keptCovers(root, j.Kept, outside) {
+		return JourneyFreshness{}
+	}
+	return JourneyFreshness{Kept: outside}
+}
+
+// promptGuardFiles are the files the mutations of the prompt-guarded
+// invariants a journey observes edited: its guard is those words.
+func promptGuardFiles(root, recipeID string, j *state.Journey) []string {
+	if len(j.Invariants) == 0 {
+		return nil
+	}
+	ev, err := state.LoadBuildEvidence(root, recipeID)
+	if err != nil || ev == nil {
+		return nil
+	}
+	guarded := map[string]bool{}
+	for _, id := range PromptGuardedInvariants(ev) {
+		guarded[id] = true
+	}
+	var out []string
+	for _, inv := range j.Invariants {
+		if f := ev.Falsifiers[inv]; guarded[inv] && f != nil && f.Mutation != nil {
+			for _, p := range f.Mutation.Files {
+				out = append(out, filepath.ToSlash(filepath.Clean(p)))
+			}
+		}
+	}
+	return out
+}
+
+// keptCovers reports whether the user's word covers each file, in the
+// state it has now.
+func keptCovers(root string, k *state.KeptDrive, files []string) bool {
+	for _, f := range files {
+		h, err := state.FileHashAt(root, f)
+		if err != nil || k.Files[f] != h {
+			return false
+		}
+	}
+	return true
+}
+
+// CheckAppProvenAt is CheckAppProven that reads the project at root to tell
+// which files changed since each drive (bts #271).
+func CheckAppProvenAt(root string, rec *state.ProveRecord, currentHash, recipeID string) string {
 	if rec == nil {
 		return fmt.Sprintf("No drive record. Plan the user journeys this change touches from the project's verify-<app> skill "+
 			"(/bts-prove %s; /bts-verification-skill makes one if the project has none), or record "+
@@ -105,7 +215,7 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 		names = append(names, n)
 	}
 	sort.Strings(names)
-	var undriven, failing, timedOut, moved, stale []string
+	var undriven, failing, timedOut, moved, stale, kept []string
 	for _, n := range names {
 		j := rec.Journeys[n]
 		switch {
@@ -123,8 +233,15 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 			moved = append(moved, n)
 		case !j.Passed():
 			failing = append(failing, n)
-		case currentHash != "" && j.Run.CodeHash != currentHash:
-			stale = append(stale, n)
+		default:
+			switch fr := JourneyStale(root, recipeID, j, currentHash); {
+			case fr.Stale && len(fr.Changed) > 0:
+				stale = append(stale, fmt.Sprintf("%s (%s)", n, strings.Join(fr.Changed, ", ")))
+			case fr.Stale:
+				stale = append(stale, n)
+			case len(fr.Kept) > 0:
+				kept = append(kept, fmt.Sprintf("%s (%s)", n, strings.Join(fr.Kept, ", ")))
+			}
 		}
 	}
 	var parts []string
@@ -143,6 +260,10 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 	}
 	if len(stale) > 0 {
 		parts = append(parts, fmt.Sprintf("the code changed after %s was driven", strings.Join(stale, ", ")))
+	}
+	if len(kept) > 0 {
+		parts = append(parts, fmt.Sprintf("files outside its list changed after %s was driven: drive it again, or, when the user says it need not be, "+
+			"record their words with `bts prove keep %s --journey <name> --answer \"<their words>\"`", strings.Join(kept, "; "), recipeID))
 	}
 	if len(parts) == 0 {
 		return ""
