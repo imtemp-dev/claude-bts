@@ -115,6 +115,18 @@ type Claimed struct {
 	Amends       string // the done attempt's recipe, for a fix-forward
 	restoreFrom  string // its snapshot, restored into the worktree if absent
 	amendsN      int    // the done attempt's number
+	// DepRecipes are, for a fix item, the recipes of its depends_on items'
+	// done attempts, in depends_on order and each item's oldest attempt
+	// first: the done work the fix changes, which
+	// its recipe records as amended (bts #311).
+	DepRecipes []DepRecipe
+}
+
+// DepRecipe is a done attempt's recipe of an item a fix item depends on.
+type DepRecipe struct {
+	Item     string
+	Attempt  int
+	RecipeID string
 }
 
 // BeginClaim checks that the item may start in this worktree and takes the
@@ -210,6 +222,24 @@ func BeginClaim(req ClaimRequest) (*Claimed, error) {
 	} else if req.Type != "" && req.Type != pi.Type {
 		return nil, fmt.Errorf("item %s is a %s item; --type %s is only for a fix-forward on a done item", is.ID, pi.Type, req.Type)
 	}
+	// A fix item changes the done work of the items it depends on (the
+	// route #307 names for a fix across items): its recipe records their
+	// done recipes as amended.  Another feature's item (an "after" ref)
+	// has its own routes; a dependency never done adds nothing.
+	if pi.Type == "fix" {
+		for _, dep := range pi.DependsOn {
+			if strings.Contains(dep, "/") {
+				continue
+			}
+			if ds := s.item(dep); ds != nil {
+				for _, a := range ds.doneAll {
+					if a.Claim != nil && a.Claim.RecipeID != "" {
+						c.DepRecipes = append(c.DepRecipes, DepRecipe{Item: dep, Attempt: a.N, RecipeID: a.Claim.RecipeID})
+					}
+				}
+			}
+		}
+	}
 
 	base := filepath.Join(dir, ItemsDir, pi.ID)
 	if err := os.MkdirAll(base, 0755); err != nil {
@@ -277,4 +307,43 @@ func (c *Claimed) Write(root, recipeID, multicaIssue string) error {
 // Bind sets the recipe's link to this attempt.
 func (c *Claimed) Bind(r *state.RecipeState) {
 	r.Feature, r.FeatureItem, r.FeatureAttempt, r.FeatureDir = c.Feature.ID, c.Item.ID, c.Attempt, c.Dir
+}
+
+// AmendDeps adds to r, after what it already amends, the recipes of the
+// done items this fix item depends on (bts #311).  They need not be in the
+// worktree: doctor matches the ids.  A recipe id that is r's own, or that
+// this worktree holds for something else (ids repeat across worktrees), is
+// left out, with a note.  It returns the notes and the ids it added that
+// this worktree holds, bound to that item, whose changelog may say so.
+func (c *Claimed) AmendDeps(root string, r *state.RecipeState) (notes, present []string) {
+	have := map[string]bool{}
+	for _, id := range r.AmendedRecipes() {
+		have[id] = true
+	}
+	list := r.AmendedRecipes()
+	for _, d := range c.DepRecipes {
+		if have[d.RecipeID] {
+			continue
+		}
+		if d.RecipeID == r.ID {
+			notes = append(notes, fmt.Sprintf("item %s's recipe %s has this recipe's id, so it is not recorded as amended", d.Item, d.RecipeID))
+			continue
+		}
+		if here, err := state.LoadRecipeState(root, d.RecipeID); err == nil {
+			if here.Feature != c.Feature.ID || here.FeatureItem != d.Item || here.FeatureAttempt != d.Attempt {
+				notes = append(notes, fmt.Sprintf("this worktree's %s is another recipe than item %s attempt a%d's, so it is not recorded as amended", d.RecipeID, d.Item, d.Attempt))
+				continue
+			}
+			present = append(present, d.RecipeID)
+		}
+		have[d.RecipeID] = true
+		list = append(list, d.RecipeID)
+	}
+	if len(list) > 0 {
+		r.Amends, r.AmendsAlso = list[0], list[1:]
+		if len(r.AmendsAlso) == 0 {
+			r.AmendsAlso = nil
+		}
+	}
+	return notes, present
 }

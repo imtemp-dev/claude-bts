@@ -141,10 +141,26 @@ func amendmentsOfFull(root, recipeID string) amendments {
 	if err != nil {
 		return a
 	}
-	for _, r := range recipes {
-		if r == nil || !containsString(r.AmendedRecipes(), recipeID) {
-			continue
+	// The fixes that amend it, and those that amend them in turn: a fix
+	// of a fix changes the same recipe's files (bts #311).
+	amending := map[string]bool{recipeID: true}
+	var fixes []*state.RecipeState
+	for grew := true; grew; {
+		grew = false
+		for _, r := range recipes {
+			if r == nil || amending[r.ID] {
+				continue
+			}
+			for _, t := range r.AmendedRecipes() {
+				if amending[t] {
+					amending[r.ID], grew = true, true
+					fixes = append(fixes, r)
+					break
+				}
+			}
 		}
+	}
+	for _, r := range fixes {
 		if r.Phase != "complete" {
 			if r.Phase != "cancelled" {
 				a.inProgress = append(a.inProgress, r.ID)
