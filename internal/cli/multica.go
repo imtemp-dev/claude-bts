@@ -45,15 +45,26 @@ func createFeatureRecipe(root, featureID, itemID, typeFlag, topic string) (strin
 	if tc := multica.FindTaskContext(root); tc != nil {
 		issue = tc.IssueID
 	}
+	var depNotes, depPresent []string
 	id, err := executeRecipeCreateWith(root, c.RecipeType, topic, c.Amends, "", c.Express, func(id string, r *state.RecipeState) error {
 		if err := c.Write(root, id, issue); err != nil {
 			return fmt.Errorf("record the claim: %w", err)
 		}
 		c.Bind(r)
+		depNotes, depPresent = c.AmendDeps(root, r)
 		return nil
 	})
 	if err != nil {
 		return "", err
+	}
+	for _, n := range depNotes {
+		fmt.Fprintf(os.Stderr, "[bts] note: %s\n", n)
+	}
+	for _, target := range depPresent {
+		_ = state.AppendChangelog(root, target, &state.ChangelogEntry{
+			Action: "amended",
+			Result: fmt.Sprintf("amended by %s: %s", id, state.TruncateRunes(topic, 160)),
+		})
 	}
 	ok = true
 	fmt.Fprintf(os.Stderr, "[bts] %s is attempt a%d (%s) of item %s of %s; read its context first: bts feature context %s %s\n",
