@@ -216,8 +216,9 @@ pushed, and commits on origin that bts did not push stop it.  It never marks a p
 
 The title is the item's, after the feature's ticket in brackets when it has one.
 --closes <n> starts the body with "Closes #<n>" (the item's tracking issue), after the
-item's own issue (bts feature item edit --issue), and --body-append adds text at its end;
-all apply when bts opens the pull request.
+item's own issue (bts feature item edit --issue), and --body-append adds text at its end.
+On a pull request already open, --closes and --body-append add to its body what it lacks
+(the same text again changes nothing); the item's own issue is added only when bts opens it.
 
 Uncommitted changes refuse, named, except bts's own files (.bts/, .claude/, .verify/ and what
 a template update writes elsewhere).  --leave-uncommitted goes ahead with files the item's
@@ -241,17 +242,19 @@ never pushed, and pr.json records them.`,
 		verb := "Pushed to"
 		if created {
 			verb = "Opened draft"
+		} else if pr.BodyEdited {
+			fmt.Fprintf(os.Stderr, "[bts] %s was already open: its body now has what --closes and --body-append name\n", pr.URL)
 		} else if len(closes) > 0 || strings.TrimSpace(appendText) != "" {
-			fmt.Fprintf(os.Stderr, "[bts] %s was already open, so its body was left as it is: --closes and --body-append apply when bts opens the pull request\n", pr.URL)
+			fmt.Fprintf(os.Stderr, "[bts] %s was already open, and its body already has what --closes and --body-append name\n", pr.URL)
 		}
 		if !created {
 			if n, err := feature.MissingIssue(root, fid, item, pr); err != nil {
 				fmt.Fprintf(os.Stderr, "[bts] could not read %s's body to check it closes the item's issue #%d: %v\n", pr.URL, n, err)
 			} else if n > 0 {
-				fmt.Fprintf(os.Stderr, "[bts] %s's body does not close the item's issue #%d: bts writes \"Closes #%d\" only when it opens the pull request, so add it by hand\n", pr.URL, n, n)
+				fmt.Fprintf(os.Stderr, "[bts] %s's body does not close the item's issue #%d: add it with bts feature pr --closes %d\n", pr.URL, n, n)
 			}
 		}
-		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.Base)
+		fmt.Fprintf(os.Stderr, "[bts] %s %s (%s → %s)\n", verb, pr.URL, pr.Branch, pr.ShownBase())
 		if len(pr.LeftUncommitted) > 0 {
 			fmt.Fprintf(os.Stderr, "[bts] left uncommitted, not in the pull request: %s\n", strings.Join(pr.LeftUncommitted, ", "))
 		}
@@ -298,7 +301,7 @@ func init() {
 	multicaSetupCmd.Flags().String("branch-prefix", "", "Prefix for item branches, e.g. Your-Name/ (kept from the last setup when not given)")
 	featureCmd.AddCommand(featurePRCmd, featureRestackCmd)
 	featurePRCmd.Flags().IntSlice("closes", nil, "GitHub issue the pull request closes, e.g. the item's tracking issue (repeatable); writes \"Closes #<n>\" at the top of the body")
-	featurePRCmd.Flags().String("body-append", "", "Text added at the end of the pull request body bts writes")
+	featurePRCmd.Flags().String("body-append", "", "Text added at the end of the pull request's body, when it is opened or, already open, when its body does not hold the text yet")
 	featurePRCmd.Flags().Bool("leave-uncommitted", false, "Go ahead with uncommitted files the item's commits did not touch (a lockfile a tool rewrote) left out of the pull request")
 	featurePRCmd.Flags().Bool("follow-up", false, "Open a new draft pull request for an item whose own merged into the feature's base branch, from a new branch off origin/<base> holding only the new commits (the user decides on a further pull request)")
 	featurePublishCmd.Flags().String("manager", "", "Manager agent id (default: the store's, from bts multica setup)")

@@ -108,6 +108,13 @@ func (g *fakeGH) run(_ string, stdin string, args ...string) ([]byte, error) {
 			return nil, fmt.Errorf("GraphQL: Cannot change the base branch of a closed pull request. (updatePullRequest)")
 		}
 		g.edits = append(g.edits, strings.Join(args, " "))
+		// A body edit replaces the body a later view returns.
+		if strings.Contains(strings.Join(args, " "), "--body-file -") {
+			var n int
+			if _, err := fmt.Sscanf(args[2], "https://github.com/org/app/pull/%d", &n); err == nil && n >= 1 && n <= len(g.bodies) {
+				g.bodies[n-1] = stdin
+			}
+		}
 		return nil, nil
 	}
 	return nil, fmt.Errorf("fake gh: unexpected %v", args)
