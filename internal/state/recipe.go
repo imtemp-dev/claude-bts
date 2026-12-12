@@ -34,6 +34,15 @@ type RecipeState struct {
 	// across several (bts #279).  Amends stays the first, as a string, so
 	// a binary from before this reads the recipe and sees one target.
 	AmendsAlso []string `json:"amends_also,omitempty"`
+	// StartSHA and StartDirty are the recipe's start (HEAD when it was
+	// created, and the files already changed then, by content hash), from
+	// which ChangedSinceStart reads what the recipe changed (bts #313).
+	StartSHA   string            `json:"start_sha,omitempty"`
+	StartDirty map[string]string `json:"start_dirty,omitempty"`
+	// ChangedFiles are the files a fix recipe changed, recorded at FIX DONE
+	// at ChangesRecordedAt; an empty list with a time recorded none.
+	ChangedFiles      []FileChange `json:"changed_files,omitempty"`
+	ChangesRecordedAt string       `json:"changes_recorded_at,omitempty"`
 	// OwnerSession is the Claude Code session that works the recipe: the
 	// one that ran `bts recipe create`, or later `bts recipe claim`. Only a
 	// hook knows a session id, so the PostToolUse hook records it. Other

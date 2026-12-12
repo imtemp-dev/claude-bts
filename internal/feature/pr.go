@@ -977,6 +977,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 			if err := recordRebase(pc.ad, rec.Base, prFork, newFork, head); err != nil {
 				return nil, false, err
 			}
+			pc.startFollows(prFork, newFork)
 		}
 		// Last, once the push is recorded: what --closes and --body-append
 		// name goes into the open pull request's body (bts #294).
@@ -1033,6 +1034,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		if err := recordRebase(pc.ad, base, leaseFork, newFork, head); err != nil {
 			return nil, false, err
 		}
+		pc.startFollows(leaseFork, newFork)
 	}
 	if open == nil {
 		open = openPROn(root, cur)
@@ -1226,6 +1228,7 @@ func openFollowUp(pc *prContext, o PROptions, explicitCloses []int, prior *PRRec
 	if err := recordRebase(pc.ad, base, oldFork, fork, head); err != nil {
 		return nil, false, err
 	}
+	pc.startFollows(oldFork, fork)
 	if !created {
 		if err := applyBodyOptions(root, rec, explicitCloses, o, pc.f.Repo.Key); err != nil {
 			return nil, false, err
@@ -1421,6 +1424,15 @@ func recordRebase(ad, base, oldFork, newFork, head string) error {
 	return state.WriteJSON(filepath.Join(ad, RestackFile), list)
 }
 
+// startFollows moves the bound recipe's start along a rebase of its
+// commits from oldFork to newFork, so what it changed is not read to take
+// in what the new base brought (bts #313).  A failure is said, not fatal.
+func (pc *prContext) startFollows(oldFork, newFork string) {
+	if err := state.MoveRecipeStart(pc.root, pc.r.ID, oldFork, newFork); err != nil {
+		fmt.Fprintf(os.Stderr, "[bts] warning: %s's start did not follow the rebase: %v\n", pc.r.ID, err)
+	}
+}
+
 // openPR is an open pull request whose head is a given branch.
 type openPR struct {
 	URL, Base string
@@ -1536,6 +1548,7 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	if err := state.WriteJSON(filepath.Join(pc.ad, RestackFile), list); err != nil {
 		return nil, err
 	}
+	pc.startFollows(fork, newFork)
 	pr.HeadSHA, pr.UpdatedAt, pr.PushedFrom = head, now(), root
 	if err := state.WriteJSON(filepath.Join(pc.ad, PRFile), pr); err != nil {
 		return nil, err
@@ -1723,6 +1736,7 @@ func restackUnopened(pc *prContext, b *ItemBranch, target string) (*RestackRecor
 	if err := state.WriteJSON(filepath.Join(pc.ad, RestackFile), list); err != nil {
 		return nil, err
 	}
+	pc.startFollows(fork, newFork)
 	return &rec, nil
 }
 

@@ -1011,8 +1011,13 @@ func (h *stopHandler) handleFixDone(root string, recipe *state.RecipeState) (*Ho
 		return out, nil
 	}
 
-	// All clear — mark as complete
+	// All clear — mark as complete, with the files the fix changed (bts
+	// #313): what answers an amended recipe's drift, and the fix's own
+	// fingerprint.  With no start to diff from, none are recorded.
 	prevPhase := recipe.Phase
+	if err := state.RecordFixChanges(root, recipe); err != nil {
+		fmt.Fprintf(errW(), "[bts] %s's changed files are not recorded: %v\n", recipe.ID, err)
+	}
 	recipe.Phase = "complete"
 	if err := state.SaveRecipeState(root, recipe); err != nil {
 		return nil, fmt.Errorf("save recipe state: %w", err)

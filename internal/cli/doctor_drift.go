@@ -83,7 +83,8 @@ func checkCompleteDrift(root, recipeID string) []doctorIssue {
 	}
 	// Fix recipes that amend this one (trial problem #90): a completed one
 	// answers for the files it touched; one in progress is named.
-	answered, inProgress := amendmentsOf(root, recipeID)
+	am := amendmentsOfFull(root, recipeID)
+	answered, inProgress := am.answered, am.inProgress
 	fix := "the code moved on after completion; " + amendAdvice(root, recipeID)
 	note := ""
 	if len(inProgress) > 0 {
@@ -111,27 +112,34 @@ func checkCompleteDrift(root, recipeID string) []doctorIssue {
 			})
 		}
 	}
-	if tr, err := state.LoadTestResults(root, recipeID); err == nil && tr.ImplHash != "" && len(answered) == 0 {
-		if current, herr := state.RecipeImplHash(root, recipeID); herr == nil && current != "" && current != tr.ImplHash {
-			issues = append(issues, doctorIssue{
-				level:   "warning",
-				section: "drift",
-				message: fmt.Sprintf("the code under %s changed after it completed%s: its last test run covered %s, the code is now %s",
-					recipeID, note, shortHash(tr.ImplHash), shortHash(current)),
-				fix: fix,
-			})
-		}
+	tr, _ := state.LoadTestResults(root, recipeID)
+	if msg, _ := fingerprintDrift(root, r, tr, am); msg != "" {
+		issues = append(issues, doctorIssue{
+			level:   "warning",
+			section: "drift",
+			message: msg + note,
+			fix:     fix,
+		})
 	}
 	return issues
 }
 
-// amendmentsOf returns the files the completed fix recipes amending
-// recipeID touched, and the ids of those still in progress.
-func amendmentsOf(root, recipeID string) (answered map[string]bool, inProgress []string) {
-	answered = map[string]bool{}
+// amendments is what the fix recipes amending a recipe say about it: the
+// files the completed ones changed, those still in progress, the completed
+// ones whose changed files bts recorded (bts #313), oldest first, and
+// whether any answers only through its tasks.json.
+type amendments struct {
+	answered   map[string]bool
+	inProgress []string
+	recorded   []*state.RecipeState
+	byTasks    bool
+}
+
+func amendmentsOfFull(root, recipeID string) amendments {
+	a := amendments{answered: map[string]bool{}}
 	recipes, err := state.ListRecipes(root)
 	if err != nil {
-		return answered, nil
+		return a
 	}
 	for _, r := range recipes {
 		if r == nil || !containsString(r.AmendedRecipes(), recipeID) {
@@ -139,18 +147,112 @@ func amendmentsOf(root, recipeID string) (answered map[string]bool, inProgress [
 		}
 		if r.Phase != "complete" {
 			if r.Phase != "cancelled" {
-				inProgress = append(inProgress, r.ID)
+				a.inProgress = append(a.inProgress, r.ID)
 			}
+			continue
+		}
+		// What bts recorded at FIX DONE, else the fix's tasks.json.
+		if r.ChangesRecordedAt != "" {
+			for _, c := range r.ChangedFiles {
+				a.answered[c.Path] = true
+			}
+			a.recorded = append(a.recorded, r)
 			continue
 		}
 		if ts, terr := state.LoadTaskState(root, r.ID); terr == nil {
 			for _, t := range ts.Tasks {
-				answered[filepath.ToSlash(filepath.Clean(t.File))] = true
+				if strings.TrimSpace(t.File) != "" {
+					a.answered[filepath.ToSlash(filepath.Clean(t.File))] = true
+					a.byTasks = true
+				}
 			}
 		}
 	}
-	sort.Strings(inProgress)
-	return answered, inProgress
+	sort.Strings(a.inProgress)
+	sort.SliceStable(a.recorded, func(i, j int) bool { return a.recorded[i].ChangesRecordedAt < a.recorded[j].ChangesRecordedAt })
+	return a
+}
+
+// fingerprintDrift reports how recipeID's code moved since the test run
+// that completed it (tr), naming files when it can, or "" when it did not.
+// A fix recipe with recorded changes is judged on those files alone, so a
+// later edit elsewhere is not its drift (bts #313).  A recipe that recorded
+// fixes amend is judged file by file: each file a fix changed counts as it
+// was before the first such fix, unless it moved again after the last one.
+// ok=false: no judgement could be made, and nothing is said.
+func fingerprintDrift(root string, r *state.RecipeState, tr *state.TestResults, a amendments) (msg string, ok bool) {
+	if r.ChangesRecordedAt != "" {
+		// A file a later recorded fix amending this one changed is judged
+		// against that fix's record.
+		var moved []string
+		for _, c := range r.ChangedFiles {
+			want := c.After
+			for _, fx := range a.recorded {
+				for _, fc := range fx.ChangedFiles {
+					if fc.Path == c.Path {
+						want = fc.After
+					}
+				}
+			}
+			if h, ok, err := state.FileState(root, c.Path); err == nil && ok && h != want {
+				moved = append(moved, c.Path)
+			}
+		}
+		if len(moved) == 0 {
+			return "", true
+		}
+		return fmt.Sprintf("files %s changed after it completed: %s", r.ID, strings.Join(moved, ", ")), true
+	}
+	if tr == nil || tr.ImplHash == "" {
+		return "", false
+	}
+	if len(a.answered) == 0 {
+		current, err := state.RecipeImplHash(root, r.ID)
+		if err != nil || current == "" || current == tr.ImplHash {
+			return "", err == nil
+		}
+		return fmt.Sprintf("the code under %s changed after it completed: its last test run covered %s, the code is now %s", r.ID, shortHash(tr.ImplHash), shortHash(current)), true
+	}
+	// Only recorded fixes, and a recipe fingerprinted by its task files:
+	// anything else is left as before (bts #312).
+	ts, err := state.LoadTaskState(root, r.ID)
+	if a.byTasks || err != nil {
+		return "", false
+	}
+	files, err := state.ImplFiles(root, ts.Tasks)
+	if err != nil || len(files) == 0 {
+		return "", false
+	}
+	var moved []string
+	for path := range files {
+		var first, last *state.FileChange
+		for _, fx := range a.recorded {
+			for i := range fx.ChangedFiles {
+				if fx.ChangedFiles[i].Path == path {
+					if first == nil {
+						first = &fx.ChangedFiles[i]
+					}
+					last = &fx.ChangedFiles[i]
+				}
+			}
+		}
+		if first == nil {
+			continue
+		}
+		if files[path] != last.After {
+			moved = append(moved, path)
+			continue
+		}
+		files[path] = first.Before
+	}
+	sort.Strings(moved)
+	if len(moved) > 0 {
+		return fmt.Sprintf("files under %s changed after the fixes amending it completed: %s", r.ID, strings.Join(moved, ", ")), true
+	}
+	if state.ImplHashOf(files) != tr.ImplHash {
+		return fmt.Sprintf("the code under %s changed after it completed, outside what the fixes amending it changed", r.ID), true
+	}
+	return "", true
 }
 
 func shortHash(h string) string {

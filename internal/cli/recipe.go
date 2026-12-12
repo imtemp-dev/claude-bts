@@ -1176,6 +1176,11 @@ func executeRecipeCreateList(root, recipeType, topic string, amendsList []string
 	if express {
 		recipe.Mode = state.ModeExpress
 	}
+	// Where the recipe starts, so what it changed can be told later (bts
+	// #313).  A failure records no start, and the recipe goes on without it.
+	if err := state.StampRecipeStart(root, recipe); err != nil {
+		fmt.Fprintf(os.Stderr, "[bts] warning: recording the recipe's start: %v (what it changes will not be recorded)\n", err)
+	}
 	// Inside a Multica run, the recipe belongs to the run's issue; set before
 	// the first phase change so that change already reaches the issue.
 	if tc := multica.FindTaskContext(root); tc != nil && tc.IssueID != "" {
@@ -1582,6 +1587,13 @@ func checkPhasePreConditions(root string, recipe *state.RecipeState, newPhase st
 			return fmt.Errorf("phase '%s' is protected", newPhase)
 		}
 		fmt.Fprintf(os.Stderr, "⚠ Force-completing recipe (bypassing completion gates)\n")
+		// A fix forced complete records what it changed, as FIX DONE does
+		// (bts #313).
+		if newPhase == "complete" && recipe.Type == "fix" {
+			if err := state.RecordFixChanges(root, recipe); err != nil {
+				fmt.Fprintf(os.Stderr, "[bts] %s's changed files are not recorded: %v\n", recipe.ID, err)
+			}
+		}
 
 	case "research":
 		if recipe.Type == "blueprint" && !stateExists("project-map.md") {
