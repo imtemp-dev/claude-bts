@@ -70,7 +70,13 @@ func LoadWorkState(root string) (*WorkState, error) {
 
 // BuildWorkState aggregates recipe, tasks, changelog, and scope into a snapshot.
 func BuildWorkState(root string) (*WorkState, error) {
-	recipe, err := GetActiveRecipe(root)
+	return BuildWorkStateFor(root, "")
+}
+
+// BuildWorkStateFor is BuildWorkState for the recipe sessionID works
+// (ActiveRecipeFor).
+func BuildWorkStateFor(root, sessionID string) (*WorkState, error) {
+	recipe, err := ActiveRecipeFor(root, sessionID)
 	if err != nil || recipe == nil {
 		// Also check finalized recipes
 		recipe, err = GetFinalizedRecipe(root)

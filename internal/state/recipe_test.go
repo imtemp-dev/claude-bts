@@ -116,6 +116,78 @@ func TestGetActiveRecipe(t *testing.T) {
 	})
 }
 
+// bts #294: a session resolves the recipe it owns, the first in progress;
+// a session that owns none, or no session, resolves as GetActiveRecipe.
+func TestActiveRecipeFor(t *testing.T) {
+	const s, other = "sess-own", "sess-other"
+	root := setupRecipeRoot(t)
+	owned := func(id, phase, owner string) {
+		saveTestRecipe(t, root, id, phase)
+		r, err := LoadRecipeState(root, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.OwnerSession = owner
+		if err := SaveRecipeState(root, r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	owned("r-001-done", "complete", s)  // owned, not in progress
+	owned("r-002-final", "finalize", s) // owned, not in progress
+	owned("r-003-foreign", "draft", other)
+	owned("r-004-own", "implement", s)
+	owned("r-005-own-too", "test", s)
+	_ = os.MkdirAll(RecipeDir(root, "r-006-broken"), 0755)
+	_ = os.WriteFile(filepath.Join(RecipeDir(root, "r-006-broken"), "recipe.json"), []byte("{"), 0644)
+	_ = os.WriteFile(filepath.Join(root, ".bts", "specs", "recipes", "notes.txt"), []byte("x"), 0644)
+	owned("r-007-unowned", "draft", "") // no session owns it: an empty session is not its owner
+
+	for _, c := range []struct{ session, want string }{
+		{s, "r-004-own"},               // the first it owns in progress
+		{"", "r-003-foreign"},          // no session: the first in progress
+		{"sess-none", "r-003-foreign"}, // owns nothing
+		{other, "r-003-foreign"},
+	} {
+		got, err := ActiveRecipeFor(root, c.session)
+		if err != nil || got == nil || got.ID != c.want {
+			t.Errorf("ActiveRecipeFor(%q) = %+v, %v; want %s", c.session, got, err, c.want)
+		}
+	}
+	if got, _ := GetActiveRecipe(root); got == nil || got.ID != "r-003-foreign" {
+		t.Errorf("GetActiveRecipe = %+v; want r-003-foreign", got)
+	}
+	open, err := RecipesInProgress(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, r := range open {
+		ids = append(ids, r.ID)
+	}
+	if strings.Join(ids, ",") != "r-003-foreign,r-004-own,r-005-own-too,r-007-unowned" {
+		t.Errorf("RecipesInProgress = %v", ids)
+	}
+
+	empty := t.TempDir()
+	if got, err := ActiveRecipeFor(empty, s); got != nil || err != nil {
+		t.Errorf("no recipes directory: %+v, %v", got, err)
+	}
+	if open, err := RecipesInProgress(empty); open != nil || err != nil {
+		t.Errorf("no recipes directory: %v, %v", open, err)
+	}
+}
+
+func TestInProgress(t *testing.T) {
+	for phase, want := range map[string]bool{
+		"discovery": true, "verify": true, "implement": true, "status": true,
+		"finalize": false, "complete": false, "cancelled": false, "": false,
+	} {
+		if got := InProgress(phase); got != want {
+			t.Errorf("InProgress(%q) = %v, want %v", phase, got, want)
+		}
+	}
+}
+
 func TestGetFinalizedRecipe(t *testing.T) {
 	root := setupRecipeRoot(t)
 	saveTestRecipe(t, root, "r-1000", "complete")

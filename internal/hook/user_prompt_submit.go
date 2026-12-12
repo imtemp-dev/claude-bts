@@ -32,7 +32,7 @@ func (h *userPromptSubmitHandler) Handle(input *HookInput) (*HookOutput, error) 
 		return &HookOutput{}, nil
 	}
 	var lines []string
-	recipe, err := state.GetActiveRecipe(root)
+	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err == nil && recipe != nil && !isObserver(recipe, input.SessionID) {
 		if ctx := reviewReminder(root, recipe); ctx != "" {
 			lines = append(lines, ctx)

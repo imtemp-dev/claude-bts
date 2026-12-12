@@ -29,8 +29,11 @@ var recipeFinishCmd = &cobra.Command{
 IMPLEMENT DONE in an implement phase, FIX DONE for a fix recipe), now:
 the same checks, the same phase change recorded as via the gate, and the same rule that a
 session which does not own the recipe cannot complete it (the session is read from
-CLAUDE_CODE_SESSION_ID).  It exits 0 when the recipe moved on, and 1 with the gate's reason
-when it did not, changing nothing.  For a session that must go on after completion, such as
+CLAUDE_CODE_SESSION_ID).  It gates the recipe named, which must be in progress.  With more
+than one recipe in progress here, a recipe no session owns, or a run with no session, is
+refused, naming each with its owner and the way to finish it there: nothing says which is
+this session's.  It exits 0 when the recipe moved on, and 1 with the gate's reason when it
+did not, changing nothing.  It is for a session that must go on after completion, such as
 a Multica run; an interactive session keeps ending its turn with the marker.`,
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,

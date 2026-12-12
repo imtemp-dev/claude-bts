@@ -79,7 +79,7 @@ func recordToolUse(input *HookInput, success bool, exitCode *int) {
 
 	// Attach recipe context if available; another session's events stay
 	// out of the recipe's metrics.
-	recipe, _ := state.GetActiveRecipe(root)
+	recipe, _ := state.ActiveRecipeFor(root, input.SessionID)
 	observer := isObserver(recipe, input.SessionID)
 	switch {
 	case observer:

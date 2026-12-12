@@ -715,31 +715,66 @@ func LastVerifyEntry(root, recipeID string) (*VerifyLogEntry, error) {
 	return &last, nil
 }
 
-// GetActiveRecipe finds the currently active recipe, if any.
+// GetActiveRecipe finds the currently active recipe, if any: the first in
+// progress, by directory name.  A hook that knows its session resolves
+// with ActiveRecipeFor instead.
 func GetActiveRecipe(root string) (*RecipeState, error) {
-	recipesDir := filepath.Join(SpecsPath(root), "recipes")
-	entries, err := os.ReadDir(recipesDir)
+	open, err := RecipesInProgress(root)
+	if err != nil || len(open) == 0 {
+		return nil, err
+	}
+	return open[0], nil
+}
+
+// InProgress reports whether a recipe in phase is in progress: past
+// creation and not yet finalized, complete or cancelled.
+func InProgress(phase string) bool {
+	return phase != "finalize" && phase != "complete" && phase != "cancelled" && phase != ""
+}
+
+// RecipesInProgress lists the readable recipes in progress, by directory
+// name.  Recipes are tracked in git, so one merged in from another
+// worktree's branch is listed here too.
+func RecipesInProgress(root string) ([]*RecipeState, error) {
+	entries, err := os.ReadDir(filepath.Join(SpecsPath(root), "recipes"))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
 		return nil, err
 	}
-
+	var open []*RecipeState
 	for _, entry := range entries {
 		if !entry.IsDir() {
 			continue
 		}
-		state, err := LoadRecipeState(root, entry.Name())
-		if err != nil {
-			continue
-		}
-		if state.Phase != "finalize" && state.Phase != "complete" && state.Phase != "cancelled" && state.Phase != "" {
-			return state, nil
+		r, err := LoadRecipeState(root, entry.Name())
+		if err == nil && InProgress(r.Phase) {
+			open = append(open, r)
 		}
 	}
+	return open, nil
+}
 
-	return nil, nil
+// ActiveRecipeFor is the recipe sessionID works: the first in progress
+// that it owns, else GetActiveRecipe's.  A recipe merged in unfinished
+// from another worktree sorts by its name, so the first by name may be
+// another session's while this session works its own (bts #294).  An
+// empty sessionID, or a session that owns none in progress, resolves as
+// GetActiveRecipe does.
+func ActiveRecipeFor(root, sessionID string) (*RecipeState, error) {
+	open, err := RecipesInProgress(root)
+	if err != nil || len(open) == 0 {
+		return nil, err
+	}
+	if sessionID != "" {
+		for _, r := range open {
+			if r.OwnerSession == sessionID {
+				return r, nil
+			}
+		}
+	}
+	return open[0], nil
 }
 
 // UnreadableRecipe is a recipe directory whose recipe.json exists but

@@ -128,14 +128,14 @@ func syncFeatureStore(root string) {
 	}
 }
 
-// decide runs the gates and returns the raw decision, before the block
-// budget is applied.
+// decide runs the gates on the recipe the session works (ActiveRecipeFor)
+// and returns the raw decision, before the block budget is applied.
 func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error) {
 	h.applied = nil
-	recipe, err := state.GetActiveRecipe(root)
+	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err != nil || recipe == nil {
 		// No active recipe as far as bts can read.  A recipe.json that
-		// exists and does not parse is skipped by GetActiveRecipe, so a
+		// exists and does not parse is skipped by RecipesInProgress, so a
 		// completion marker meant for it used to pass as if no recipe
 		// were running (plan N5, AGEN-78): it blocks instead.
 		bad := state.UnreadableRecipes(root)
@@ -164,7 +164,14 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 		}
 		return &HookOutput{}, nil
 	}
+	return h.decideRecipe(root, input, recipe)
+}
 
+// decideRecipe runs the gates on recipe, which the caller resolved: the
+// Stop hook the one its session works, `bts recipe finish` the one it was
+// named (bts #294).
+func (h *stopHandler) decideRecipe(root string, input *HookInput, recipe *state.RecipeState) (*HookOutput, error) {
+	h.applied = nil
 	// Completion markers count only with their <bts> tags and outside code.
 	// Prose that names a marker, or quotes it in backticks or a code block
 	// (a report, an explanation of a block), is not a completion.  They are

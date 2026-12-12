@@ -101,7 +101,7 @@ func (h *sessionStartHandler) handle(input *HookInput, sourceOut *string) (*Hook
 	}
 	defer func() { _ = metrics.Append(root, metricsEvent) }()
 
-	recipe, err := state.GetActiveRecipe(root)
+	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err != nil || recipe == nil {
 		// Check for finalized recipes ready for implementation
 		recipe, err = state.GetFinalizedRecipe(root)
