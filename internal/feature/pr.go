@@ -455,7 +455,7 @@ func prBody(pc *prContext, issueKey string) string {
 	fmt.Fprintf(&b, "Item %s of bts feature %s: %s.\n\n", pc.plan.ID, pc.f.ID, pc.plan.Title)
 	if text := firstParagraph(filepath.Join(rdir, "final.md")); text != "" {
 		b.WriteString(text + "\n\n")
-		if table := sectionTable(filepath.Join(rdir, "final.md"), "invariants"); table != "" {
+		if table := invariantTable(pc.root, pc.r.ID, rdir); table != "" {
 			b.WriteString("Invariants and the tests that hold them:\n\n" + table + "\n\n")
 		}
 	} else if text := firstParagraph(filepath.Join(rdir, "fix-spec.md")); text != "" {
@@ -478,6 +478,19 @@ func prBody(pc *prContext, issueKey string) string {
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+// invariantTable is the invariants' table for the pull request body: for a
+// build recipe, rendered from its falsifier records as `bts falsifier
+// table` renders it, since final.md's copy was written before the
+// mutations named their tests (bts #270); else final.md's own table.
+func invariantTable(root, recipeID, rdir string) string {
+	if ev, err := state.LoadBuildEvidence(root, recipeID); err == nil && ev != nil && len(ev.Falsifiers) > 0 {
+		if table, err := engine.RenderFalsifierTable(ev, filepath.Join(rdir, "domain.md")); err == nil && strings.TrimSpace(table) != "" {
+			return strings.TrimRight(table, "\n")
+		}
+	}
+	return sectionTable(filepath.Join(rdir, "final.md"), "invariants")
 }
 
 // sectionTable is the first table in the section of a Markdown document

@@ -53,7 +53,7 @@ func TestRenderFalsifierTableTestFromMutation(t *testing.T) {
 	_ = os.WriteFile(domain, []byte("## 2. Invariants\n\n| ID | Statement | Owner |\n|---|---|---|\n"+
 		"| INV-001 | one | relay |\n| INV-002 | two | relay |\n| INV-003 | three | relay |\n"), 0644)
 	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
-		"INV-001": {Command: "npx jest test/relay.test.ts -t '^the relay opens one issue per PR$'",
+		"INV-001": {Command: "npx vitest run test/relay.test.ts",
 			Mutation: &state.MutationRun{Expect: "the relay opens one issue per PR"}},
 		"INV-002": {Command: "uv run pytest -q tests/test_relay.py::test_two",
 			Mutation: &state.MutationRun{Expect: "test_two"}},
@@ -71,6 +71,57 @@ func TestRenderFalsifierTableTestFromMutation(t *testing.T) {
 		"| INV-003 |  | `node --test test/relay.test.mjs` |",
 	}
 	for _, w := range want {
+		if !strings.Contains(table, w) {
+			t.Errorf("table lacks %q:\n%s", w, table)
+		}
+	}
+}
+
+// bts #270: final.md's table is written on the skeleton, before any
+// mutation names a test, so a jest, vitest or node --test command must name
+// its test by itself.  mocha's -t is a timeout, not a test name.
+func TestNamePatternOf(t *testing.T) {
+	for cmd, want := range map[string]string{
+		"npx jest test/a.test.ts -t 'a is one'":                     "a is one",
+		"npx vitest run test/a.test.ts -t \"^a is one$\"":           "a is one",
+		"node_modules/.bin/jest -t one":                             "one",
+		"npx jest --testNamePattern='a is one'":                     "a is one",
+		"node --test --test-name-pattern 'a is one' test/a.test.js": "a is one",
+		"node --test --test-name-pattern=one test/a.test.js":        "one",
+		"npx mocha -t 5000 test/a.test.js":                          "",
+		"npx mocha test/jest.test.js -t 5000":                       "",
+		"node --test test/a.test.js":                                "",
+	} {
+		if got := namePatternOf(cmd); got != want {
+			t.Errorf("%s: %q, want %q", cmd, got, want)
+		}
+	}
+}
+
+// The table's Test cell: the test the command names exactly, else the id
+// a run recorded (the mutation's, then the falsifier's own --expect),
+// else the name pattern, which is all a table written on the skeleton has.
+func TestRenderFalsifierTableTestCellOrder(t *testing.T) {
+	dir := t.TempDir()
+	domain := filepath.Join(dir, "domain.md")
+	_ = os.WriteFile(domain, []byte("## 2. Invariants\n\n| ID | Statement | Owner |\n|---|---|---|\n"+
+		"| INV-001 | one | a |\n| INV-002 | two | a |\n| INV-003 [carried] | three | a |\n| INV-004 | four | a |\n"), 0644)
+	ev := &state.BuildEvidence{Falsifiers: map[string]*state.Falsifier{
+		"INV-001": {Command: "npx jest -t 'opens'", Mutation: &state.MutationRun{Expect: "the relay opens one issue"}},
+		"INV-002": {Command: "npx jest -t '^opens$'"},
+		"INV-003": {Command: "node --test test/a.test.js", Expect: "a is one"},
+		"INV-004": {Command: "uv run pytest tests/t.py::test_four", Mutation: &state.MutationRun{Expect: "other"}},
+	}}
+	table, err := RenderFalsifierTable(ev, domain)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range []string{
+		"| INV-001 | `the relay opens one issue` |", // the recorded id over the pattern
+		"| INV-002 | `opens` |",                     // the pattern, before any mutation
+		"| INV-003 [carried] | `a is one` |",        // the falsifier's own --expect
+		"| INV-004 | `tests/t.py::test_four` |",     // the command's exact selection
+	} {
 		if !strings.Contains(table, w) {
 			t.Errorf("table lacks %q:\n%s", w, table)
 		}
