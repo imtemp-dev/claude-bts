@@ -37,9 +37,10 @@ type Settings struct {
 }
 
 // RunSettings: `wrap` runs the project commands that may touch a resource
-// the worktrees share (bts test run, bts prove run, bts check generated)
-// inside a wrapper, such as a lock, as "<wrapper> {cmd}": {cmd} becomes the
-// command, quoted for sh as one word (bts #83).  Empty: they run as given.
+// the worktrees share (bts test run, bts prove run, bts check generated,
+// and a falsifier's command and a mutation's teardown) inside a wrapper,
+// such as a lock, as "<wrapper> {cmd}": {cmd} becomes the command, quoted
+// for sh as one word (bts #83).  Empty: they run as given.
 type RunSettings struct {
 	Wrap string `yaml:"wrap"`
 }

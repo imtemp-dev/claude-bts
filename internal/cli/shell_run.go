@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"syscall"
 	"time"
@@ -68,13 +69,28 @@ type shellOpts struct {
 	// NotReadySignal exports BTS_NOT_READY_FILE and reads the reason the
 	// command wrote there (bts #87; prove run only).
 	NotReadySignal bool
+	// StartRequired: the start signal decides whether the run counts (a
+	// wrapped falsifier run, notStarted), so a start file bts cannot make
+	// is an error, as it is for a wait budget.
+	StartRequired bool
+}
+
+// wrappedFalsifierOpts are the options of a falsifier's run, or a
+// mutation's teardown, inside run.wrap (bts #83): the start file, which
+// decides whether the run counts, and no wait budget, so --timeout covers
+// the wait for the lock.  No wrap: none of it.
+func wrappedFalsifierOpts(wrap string, env []string) shellOpts {
+	return shellOpts{Env: env, Wrap: wrap, StartSignal: wrap != "", StartRequired: wrap != ""}
 }
 
 // projectRunWrap is the project's run.wrap, for the commands that may
-// touch a resource the worktrees share.  No settings file reads as none;
-// one that cannot be read or parsed is an error, unlike for
-// implement.format_cmd: running without the project's lock is the bug
-// run.wrap exists to stop, and nothing would show it.
+// touch a resource the worktrees share: test run, prove run, check
+// generated, and a falsifier's command wherever bts runs it, with a
+// mutation's teardown.  No settings file reads as none; one that cannot
+// be read or parsed is an error, unlike for implement.format_cmd: running
+// without the project's lock is the bug run.wrap exists to stop, and
+// nothing would show it.  A command reads it once, before anything runs,
+// so its runs are wrapped alike.
 func projectRunWrap(root string) (string, error) {
 	cfg, err := engine.LoadSettings(root)
 	if err != nil {
@@ -83,7 +99,9 @@ func projectRunWrap(root string) (string, error) {
 	if _, err := cfg.Run.Wrapped("true"); err != nil {
 		return "", err
 	}
-	return cfg.Run.Wrap, nil
+	// Trimmed, so a wrap of spaces alone is no wrap to its callers too,
+	// which give the start file only to a wrapped run.
+	return strings.TrimSpace(cfg.Run.Wrap), nil
 }
 
 // harnessCapSec is the agent harness's limit on one background task
@@ -116,6 +134,142 @@ func startNote(run *shellRun) string {
 	}
 	return "it had not touched $" + startedFileEnv + ": pass a larger --timeout if the work itself needs one; " +
 		"if it was still waiting for a lock, device or lane, have it touch the file once it holds them and pass --wait-timeout for the wait"
+}
+
+// notStarted says why a falsifier's run inside run.wrap is no result, or
+// "".  A failed or timed-out falsifier run reads as red on the skeleton,
+// so a run the wrapper never let reach its command must not count: one
+// that did not pass, whose wrapper never touched the start file, and whose
+// output shows no test ran (no runner bts reads counted one, and expect,
+// the test's id, is not in it; cmd, the command, is taken out of the output
+// first).  The wrapper did not get its lock (held elsewhere, or given up
+// on), or it does not touch the file.  When cmd runs the wrapper itself
+// (wrapper, from wrapperInCommand), that inner wrapper waits on the lock
+// the outer one holds, or gives up on it: a run of it that timed out, or
+// failed with no test in its output, is no result either, touched or not.
+// An interrupted run records nothing anyway.
+func notStarted(run *shellRun, timeoutSec int, cmd, expect, wrapper string) string {
+	if run == nil || !run.Signal || run.Interrupted || (run.ExitCode == 0 && !run.TimedOut) {
+		return ""
+	}
+	how := fmt.Sprintf("ended with exit %d", run.ExitCode)
+	if run.TimedOut {
+		how = fmt.Sprintf("timed out after %ds", runTimeout(timeoutSec))
+	}
+	// The command itself is no evidence: a wrapper that logs it would put
+	// the test's id in the output of a run that never reached the test.
+	out := withoutCommand(run.Output, cmd)
+	ranTest := engine.RanATest(out, run.ExitCode) || (strings.TrimSpace(expect) != "" && bytes.Contains(out, []byte(strings.TrimSpace(expect))))
+	switch {
+	case !run.Started && !ranTest:
+		return fmt.Sprintf("the run %s inside run.wrap before the wrapper touched $%s, and its output shows no test ran: "+
+			"the wrapper did not get its lock (held elsewhere, or it gave up), or it does not touch the file. "+
+			"Have the wrapper touch $%s once it holds the lock, and run this again once the lock is free", how, startedFileEnv, startedFileEnv)
+	case wrapper != "" && (run.TimedOut || !ranTest):
+		// The wrapper bts ran it in holds the lock, so the wrapper the
+		// command runs again waits for it, or gives up on it.
+		return fmt.Sprintf("the run %s inside run.wrap, and the command runs %s, the wrapper bts ran it in, "+
+			"so it waited for the lock the wrapper held, or gave up on it: drop the wrapper from the command, which bts runs inside it", how, wrapper)
+	}
+	return ""
+}
+
+// withoutCommand is out with cmd taken out, as given and as run.wrap
+// quotes it, so a wrapper that prints its command adds no evidence.
+func withoutCommand(out []byte, cmd string) []byte {
+	if strings.TrimSpace(cmd) == "" {
+		return out
+	}
+	out = bytes.ReplaceAll(out, []byte(cmd), nil)
+	if quoted := strings.ReplaceAll(cmd, "'", `'\''`); quoted != cmd {
+		out = bytes.ReplaceAll(out, []byte(quoted), nil)
+	}
+	return out
+}
+
+// wrapLaunchers are words a wrap may open with that are not the wrapper
+// itself: shells, launchers and the interpreters and runners a wrapper
+// script is run by.  wrapperWord passes over them.
+var wrapLaunchers = map[string]bool{
+	"sh": true, "bash": true, "zsh": true, "dash": true, "env": true, "exec": true, "command": true,
+	"nice": true, "nohup": true, "time": true, "timeout": true, "sudo": true, "xargs": true,
+	"python": true, "python2": true, "python3": true, "node": true, "npx": true, "uv": true, "uvx": true,
+	"run": true, "poetry": true, "pipenv": true, "bundle": true, "ruby": true, "perl": true, "php": true,
+	"go": true, "npm": true, "pnpm": true, "yarn": true, "bun": true, "bunx": true, "deno": true,
+	"just": true, "make": true, "docker": true,
+}
+
+// wrapNumber is a bare number or a duration such as 600, 1.5 or 10m.
+var wrapNumber = regexp.MustCompile(`^[0-9.]+[smhd]?$`)
+
+// wrapperWord is the wrapper run.wrap runs commands in: its first word
+// before {cmd} that is not a launcher or interpreter, a flag, an
+// assignment or a number, quotes trimmed.  "" when there is none.
+func wrapperWord(wrap string) string {
+	return leadWord(strings.Fields(wrap))
+}
+
+// leadWord is the first of words that is not a launcher or interpreter, a
+// flag, an assignment or a number, quotes trimmed: the program they run.
+// "" when there is none, or {cmd} comes first.
+func leadWord(words []string) string {
+	for _, w := range words {
+		w = strings.Trim(w, `'"`)
+		switch {
+		case w == engine.WrapPlaceholder:
+			return ""
+		case w == "" || strings.HasPrefix(w, "-") || strings.Contains(w, "=") ||
+			wrapLaunchers[filepath.Base(w)] || wrapNumber.MatchString(w):
+			continue
+		}
+		return w
+	}
+	return ""
+}
+
+// commandWords are the programs cmd runs: the lead word of each simple
+// command, cut at the shell's separators and at quotes, so the command
+// sh -c '...' runs is read too.  An argument is not one: `pytest -k flock`
+// runs pytest, not flock.
+func commandWords(cmd string) []string {
+	var words []string
+	for _, part := range strings.FieldsFunc(cmd, func(r rune) bool { return strings.ContainsRune("'\"`();&|\n", r) }) {
+		if w := leadWord(strings.Fields(part)); w != "" {
+			words = append(words, w)
+		}
+	}
+	return words
+}
+
+// wrapperInCommand is run.wrap's wrapper when cmd runs it too (a program
+// cmd runs is the same file), or "".  The wrapper holds its lock while the
+// command runs, so a command that takes the lock again waits on itself
+// until its timeout, or gives up: a falsifier or teardown recorded under
+// bts v0.47.0, which did not wrap them, had to take the lock itself.
+func wrapperInCommand(wrap, cmd string) string {
+	w := wrapperWord(wrap)
+	if w == "" {
+		return ""
+	}
+	for _, c := range commandWords(cmd) {
+		if filepath.Base(c) == filepath.Base(w) {
+			return w
+		}
+	}
+	return ""
+}
+
+// warnSelfWrap prints, before a falsifier's command or a mutation's
+// teardown runs inside run.wrap, that the command runs the wrapper too,
+// and returns the wrapper ("" when it does not).
+func warnSelfWrap(sink io.Writer, wrap, cmd string) string {
+	w := wrapperInCommand(wrap, cmd)
+	if w != "" {
+		fmt.Fprintf(sink, "[bts] warning: the command runs %s, the wrapper run.wrap already runs it in: the wrapper holds its lock while the command runs, "+
+			"so a command that takes the lock again waits on itself until its timeout, and such a run is not recorded. Drop the wrapper from the command "+
+			"(a falsifier: `bts falsifier repoint`; a mutation's teardown: --teardown with --rerun, or implement.teardown_cmd)\n", w)
+	}
+	return w
 }
 
 // runShellCommand runs cmdStr via `sh -c` at root, tees its output to sink,
@@ -194,6 +348,8 @@ func runShellCommandOpts(parent context.Context, root, cmdStr string, o shellOpt
 		switch {
 		case err != nil && o.WaitSec > 0:
 			return nil, fmt.Errorf("start signal file for --wait-timeout: %w", err)
+		case err != nil && o.StartRequired:
+			return nil, fmt.Errorf("start signal file, which tells a run inside run.wrap that reached its command: %w", err)
 		case err != nil:
 			o.StartSignal = false // only a note without a wait budget: run without it
 		default:

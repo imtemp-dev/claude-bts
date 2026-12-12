@@ -238,13 +238,37 @@ interrogate:
 # Project commands bts runs itself
 run:
   wrap: ""                       # A wrapper for the commands that may touch a resource the worktrees
-                                 # share (bts test run, bts prove run, bts check generated), such as a
-                                 # lock: "scripts/with-db-lock.sh sh -c {cmd}". bts quotes the command
-                                 # as one sh word, so {cmd} stands alone, never inside quotes; the
-                                 # record keeps the command as given. The wrapper owns the lock (the
-                                 # command must not take it again), touches $BTS_STARTED_FILE once it
-                                 # holds it (for --wait-timeout), releases it in a trap rather than
-                                 # exec'ing the command, and exits with the command's exit code.
-                                 # Empty: they run as given. A settings.yaml bts cannot read stops
-                                 # these commands. Not wrapped: implement.format_cmd, check build,
-                                 # and the falsifier and interrogate commands.
+                                 # share, such as a lock: "scripts/with-db-lock.sh sh -c {cmd}".
+                                 # Wrapped: bts test run, bts prove run, bts check generated, and a
+                                 # falsifier's command wherever bts runs it (falsifier run, check and
+                                 # repoint at the project root, falsifier mutate in its copy), with
+                                 # the mutation's teardown. bts quotes the command as one sh word, so
+                                 # {cmd} stands alone, never inside quotes; the record keeps the
+                                 # command as given. The wrapper owns the lock: a wrapped command must
+                                 # not run the wrapper again, a recorded falsifier or teardown
+                                 # included (bts warns, and does not record such a run that timed
+                                 # out, or failed with no test in its output). It touches
+                                 # $BTS_STARTED_FILE once it holds the lock (a flock wrap from an
+                                 # inner shell: flock /tmp/db.lock sh -c 'touch "$BTS_STARTED_FILE";
+                                 # exec sh -c "$1"' sh {cmd}), releases the lock when it ends (flock
+                                 # does; a mkdir lock in a trap, which a kill after a timeout skips),
+                                 # exits with the command's exit code, and does not print the
+                                 # command (bts looks for the test's id in the output, and
+                                 # a mutation printing it reads as killed). A falsifier run that did
+                                 # not pass and ended before the wrapper touched the file is not
+                                 # recorded, unless its output, less the command, shows its test ran
+                                 # (a runner bts reads counted it, or its id is there). In a mutation's
+                                 # copy, a wrapper named by a path relative to the project is the
+                                 # copy's file, run there, and the copy holds what git lists, with no
+                                 # .git or .bts: the wrapper finds its lock by a path that does not
+                                 # depend on where it runs. Each command takes the lock on its own:
+                                 # another worktree may hold it between a mutation's falsifier and its
+                                 # teardown, and find the resource as the mutation left it. The
+                                 # falsifier commands have no --wait-timeout: their --timeout covers
+                                 # the wait for the lock, a teardown's included (one that times out
+                                 # waiting leaves the resource as the mutation left it). Empty: they
+                                 # run as given. A settings.yaml bts cannot read stops these commands.
+                                 # Not wrapped: implement.format_cmd, check build, a copy's setup, and
+                                 # the interrogate commands. One of these that touches the resource
+                                 # takes the lock itself, except interrogate's control run, which
+                                 # reruns the command bts test run recorded, without the lock.

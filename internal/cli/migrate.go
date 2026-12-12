@@ -1395,7 +1395,7 @@ var settingsInsertions = []settingsInsertion{
 		Parent:  "run",
 		Key:     "wrap",
 		Value:   `""`,
-		Comment: "A wrapper, such as a lock the worktrees share, for bts test run, prove run and check generated: \"<wrapper> {cmd}\".",
+		Comment: "A wrapper, such as a lock the worktrees share, for bts test run, prove run, check generated and the falsifier commands: \"<wrapper> {cmd}\".",
 		Since:   "v0.47.0",
 	},
 }
