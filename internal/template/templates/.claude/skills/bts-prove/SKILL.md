@@ -54,6 +54,20 @@ observes.
 bts prove plan {id} --journey <name> --inv INV-018,INV-019
 ```
 
+When a drive is costly (a device, a long flow) and a journey reaches only
+some of the recipe's code files, name them with `--files` before its
+first drive: an edit to another file then leaves its drive standing,
+though the gate still asks the user about it.  Name the files the
+journey's screens render or call on the path it drives, not the files the
+change touched; leave `--files` off when unsure, and every edit counts.
+The list only widens, and a journey already driven without one takes
+none.  The files that guard a prompt-guarded invariant the journey
+observes (`--inv`) count as listed without being named.
+
+```bash
+bts prove plan {id} --journey <name> --files src/screens/Card.tsx,src/api/cards.ts
+```
+
 ## Step 3: Drive each journey
 
 Write one drive command per journey, following the verify skill's Launch,
@@ -143,5 +157,15 @@ what truly cannot run here; drive the rest.
 
 `bts prove status {id}` shows every journey driven or deferred.  A later
 code change makes a drive stale: rerun its `bts prove run` before
-completion.  The stop hook checks the same at IMPLEMENT DONE
-(`app_proven`).
+completion.  For a journey planned with `--files`, only an edit to one of
+them makes it stale; an edit to another file holds the gate for that
+journey, naming the files, until it is driven again or the user says it
+need not be: ask them, naming the journey, the files and what changed in
+each, and record their own words.  A later edit to those files asks
+again.
+
+```bash
+bts prove keep {id} --journey <name> --answer "<the user's words>"
+```
+
+The stop hook checks the same at IMPLEMENT DONE (`app_proven`).

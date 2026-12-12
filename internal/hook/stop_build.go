@@ -536,7 +536,7 @@ func appProven(root, recipeID string) *HookOutput {
 	if herr != nil {
 		fmt.Fprintf(errW(), "[bts] warning: code fingerprint: %v (freshness not checked)\n", herr)
 	}
-	if reason := engine.CheckAppProven(rec, hash, recipeID); reason != "" {
+	if reason := engine.CheckAppProvenAt(root, rec, hash, recipeID); reason != "" {
 		return blockOutput(reason)
 	}
 	// An invariant guarded by prompt text holds only when the model follows

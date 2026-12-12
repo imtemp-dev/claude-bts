@@ -39,6 +39,9 @@ type shellRun struct {
 	// held its lane and found the target not fit to run on (another
 	// worktree's build installed, bts #87).  "": none written.
 	NotReady string
+	// CodeFiles are the files behind the code hash a recorded run took
+	// after it (runRecordedOpts), by content hash; nil for a tree hash.
+	CodeFiles map[string]string
 }
 
 // startedFileEnv names the file a command touches once it holds what it

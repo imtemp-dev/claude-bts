@@ -39,6 +39,26 @@ type Journey struct {
 	// guard is prompt text holds only when the model follows it, so a
 	// driven journey must name it (trial problem #111).
 	Invariants []string `json:"invariants,omitempty"`
+	// Files are the code files this journey's drive depends on (`bts
+	// prove plan --journey X --files ...`), among those the code hash
+	// covers: an edit to another file does not make its drive stale
+	// (bts #271).  None: any edit does.
+	Files []string `json:"files,omitempty"`
+	// RunFiles are the files behind the last drive's code hash, by content
+	// hash, from the same read.
+	RunFiles map[string]string `json:"run_files,omitempty"`
+	// Kept is the user's word that the last drive still holds although
+	// files outside Files changed since it, with those files' state then;
+	// a later edit to them reopens it.
+	Kept *KeptDrive `json:"kept,omitempty"`
+}
+
+// KeptDrive is the user's answer that a journey's drive need not run again
+// for the changed files outside its list, and their state when they said so.
+type KeptDrive struct {
+	Answer string            `json:"answer"`
+	At     string            `json:"at"`
+	Files  map[string]string `json:"files"`
 }
 
 // Passed reports whether the journey's last drive exited 0, left every
