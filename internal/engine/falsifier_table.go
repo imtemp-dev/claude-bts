@@ -24,6 +24,15 @@ var (
 	pytestNodeRe  = regexp.MustCompile(`[\w./-]+::[\w\[\]./:-]+`)
 	pytestKExprRe = regexp.MustCompile(`(?:^|\s)-k\s+(?:'([^']+)'|"([^"]+)"|(\S+))`)
 	filterExprRe  = regexp.MustCompile(`--filter\s+(?:'([^']+)'|"([^"]+)"|(\S+))`)
+	// jest and vitest --testNamePattern, node --test --test-name-pattern
+	// (bts #270).
+	namePatternRe = regexp.MustCompile(`(?:^|\s)--(?:testNamePattern|test-name-pattern)(?:\s+|=)(?:'([^']+)'|"([^"]+)"|(\S+))`)
+	// jest and vitest -t, read only for those runners: mocha's -t is a
+	// timeout.
+	jestTRe = regexp.MustCompile(`(?:^|\s)-t(?:\s+|=)(?:'([^']+)'|"([^"]+)"|(\S+))`)
+	// The runner as a command word (node_modules/.bin/jest, npx vitest),
+	// not a path that holds the word (test/jest.test.js).
+	jestRunnerRe = regexp.MustCompile(`(?:^|[\s/])(?:jest|vitest)(?:\s|$)`)
 )
 
 // RenderFalsifierTable renders final.md § 2's table from the recipe's
@@ -63,12 +72,20 @@ func RenderFalsifierTable(ev *state.BuildEvidence, domainPath string) (string, e
 			fmt.Fprintf(&b, "| %s | (retired: %s) | `%s` |\n", label, escapePipes(strings.Join(strings.Fields(f.Retired.Reason), " ")), escapePipes(f.Command))
 			continue
 		}
+		// The test the command names exactly (a pytest id, -k, --filter),
+		// else the id a run recorded (the mutation's --expect, bts #42,
+		// #73, then the falsifier's own --expect), else the name pattern a
+		// jest, vitest or node --test command filters by, which is all a
+		// table written before any mutation has (bts #270).
 		test := testSelectedBy(f.Command)
 		if test == "" && f.Mutation != nil {
-			// A jest -t, vitest or node --test command names its test in a
-			// form testSelectedBy does not read; the mutation's --expect is
-			// that test's id (bts #42, #73).
 			test = strings.TrimSpace(f.Mutation.Expect)
+		}
+		if test == "" {
+			test = strings.TrimSpace(f.Expect)
+		}
+		if test == "" {
+			test = namePatternOf(f.Command)
 		}
 		if test != "" {
 			test = "`" + test + "`"
@@ -84,7 +101,24 @@ func testSelectedBy(command string) string {
 	if m := pytestNodeRe.FindString(command); m != "" {
 		return strings.Trim(m, `'"`)
 	}
-	for _, re := range []*regexp.Regexp{pytestKExprRe, filterExprRe} {
+	return firstGroup(command, pytestKExprRe, filterExprRe)
+}
+
+// namePatternOf is the test-name pattern a jest or vitest -t or
+// --testNamePattern, or a node --test --test-name-pattern, filters by,
+// without its ^ and $ anchors, or "".  -t is read for jest and vitest only:
+// mocha's -t is a timeout.
+func namePatternOf(command string) string {
+	res := []*regexp.Regexp{namePatternRe}
+	if jestRunnerRe.MatchString(command) {
+		res = append(res, jestTRe)
+	}
+	return strings.TrimSuffix(strings.TrimPrefix(firstGroup(command, res...), "^"), "$")
+}
+
+// firstGroup is the first non-empty group of the first of res to match.
+func firstGroup(command string, res ...*regexp.Regexp) string {
+	for _, re := range res {
 		if m := re.FindStringSubmatch(command); m != nil {
 			for _, g := range m[1:] {
 				if g != "" {
