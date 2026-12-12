@@ -480,6 +480,13 @@ Only the CLI writes it; never edit it by hand.
   and `--expect "<test id>"`, written as the falsifier's `expect`, holds a
   runner bts does not read to that id appearing in the output.
   `repoint` refuses such a command the same way.
+  Under `run.wrap` (settings.yaml), `run`, `repoint`, `check` and `mutate`
+  run the falsifier, and a mutation's teardown, inside the wrapper.  A run
+  that did not pass, ended before the wrapper touched `$BTS_STARTED_FILE`
+  and shows no test in its output records nothing, and so does a run whose
+  command runs the wrapper again that timed out or failed with no test in
+  its output: `check` and `mutate --rerun` keep the previous run, and the
+  others refuse it (bts #83).
 - `bts falsifier check {id}` reruns every falsifier and writes `green`;
   with `--red` it writes `red` again after the skeleton changed, except
   for a carried invariant, whose rerun is expected to pass and is written

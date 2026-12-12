@@ -131,8 +131,8 @@ func TestRunWrap_DriveAndGenerator(t *testing.T) {
 	}
 }
 
-// What run.wrap does not cover runs as before: the formatter, and lane 1's
-// falsifier and interrogate commands, through runRecorded.
+// What run.wrap does not cover runs as before: the formatter, check build
+// and the interrogate commands, through runRecorded.
 func TestRunWrap_OtherCommandsRunAsGiven(t *testing.T) {
 	root, id := newBuildFixture(t)
 	log := useRunWrap(t, root, "./with-lock.sh {cmd}")

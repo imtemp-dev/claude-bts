@@ -219,6 +219,10 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	if err != nil {
 		return nil, err
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, err
+	}
 	// The patch is stored with the run that records it: a run refused or
 	// left unrecorded keeps the earlier run's patch, which a rerun reapplies.
 	rel := filepath.ToSlash(filepath.Join("mutations", o.Inv+".patch"))
@@ -227,11 +231,15 @@ func executeFalsifierMutate(root, recipeID string, o mutateOptions, sink io.Writ
 	res, err := runMutation(ctx, root, recipeID, mutationSpec{
 		Inv: o.Inv, Command: f.Command, Patch: patch, PatchRel: rel, Files: files,
 		Expect: o.Expect, Setup: o.Setup, Teardown: copyTeardown(root, recipeID, o.Teardown), TimeoutSec: o.TimeoutSec, WarnSchema: true,
+		Wrap: wrap,
 	}, sink)
 	if err != nil {
 		return nil, errors.Join(err, res.teardownErr())
 	}
 	m, out := res.Run, res.Output
+	if res.NoResult != "" {
+		return nil, errors.Join(fmt.Errorf("%s: nothing was recorded, since the falsifier never reached its test in the mutated copy: %s", o.Inv, res.NoResult), res.Teardown)
+	}
 	// A run that selected no test never reached the broken guard: it is
 	// not a falsifier that survived it (bts #28).
 	if why := engine.RanNoTest(out, m.ExitCode); why != "" && !m.TimedOut {
@@ -341,6 +349,10 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 	if err != nil {
 		return nil, fmt.Errorf("load build evidence: %w", err)
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, err
+	}
 	results := map[string]*state.MutationRun{}
 	var order []string
 	// rerunOf is the record each rerun started from.
@@ -439,6 +451,7 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 		res, err := runMutation(ctx, root, recipeID, mutationSpec{
 			Inv: inv, Command: f.Command, Patch: patch, PatchRel: prev.Patch, Files: files,
 			Expect: prev.Expect, Setup: setup, Teardown: teardown, TimeoutSec: timeoutSec, WarnSchema: true,
+			Wrap: wrap,
 		}, sink)
 		if td := res.teardownErr(); td != nil {
 			torn = append(torn, td)
@@ -460,6 +473,11 @@ func executeMutateRerunWith(root, recipeID, setupFlag, teardownFlag string, time
 			continue
 		}
 		m, out := res.Run, res.Output
+		if res.NoResult != "" {
+			fmt.Fprintf(sink, "[bts] %s stopped before its test: %s\n", inv, res.NoResult)
+			stopped = append(stopped, stoppedRun{id: inv, why: res.NoResult, lock: true})
+			continue
+		}
 		// A run that failed without printing the test id it was killed in
 		// stopped before its test: the environment failed, and the
 		// mutation did not survive (bts #94).  It keeps its previous run.
@@ -820,6 +838,17 @@ type mutationSpec struct {
 	// migration (warnSchemaMutation).  Falsifier mutations only, the runs
 	// a teardown is offered for.
 	WarnSchema bool
+	// Wrap is the project's run.wrap, read from the project root before
+	// the copy is made: the falsifier and the teardown each run inside it
+	// in the copy (bts #83), the lock released between them.  Falsifier
+	// mutations only; an interrogate pin's revert runs as given.
+	Wrap string
+}
+
+// runOpts runs a command of the mutation in its copy with env, inside the
+// wrap when there is one, with the start file its wrapper touches.
+func (s mutationSpec) runOpts(env []string) shellOpts {
+	return wrappedFalsifierOpts(s.Wrap, env)
 }
 
 // mutationResult is what runMutation ran.  Run and Output are set when the
@@ -830,6 +859,9 @@ type mutationResult struct {
 	Run      *state.MutationRun
 	Output   []byte
 	Teardown error
+	// NoResult: run.wrap's wrapper never let the falsifier reach its test
+	// (notStarted), so the run says nothing and is not recorded.
+	NoResult string
 }
 
 // teardownErr is r's teardown failure; a nil r ran no teardown.
@@ -900,7 +932,11 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 	// to their default first, so a second interrupt ends bts at once.
 	interrupted := func() error {
 		signal.Reset(os.Interrupt, syscall.SIGTERM)
-		fmt.Fprintf(sink, "\n[bts] %s interrupted: the run was stopped; undoing what it changed (interrupt again to stop at once)\n", s.Inv)
+		wait := ""
+		if s.Wrap != "" && s.Teardown != "" {
+			wait = "; the teardown may first wait for run.wrap's lock"
+		}
+		fmt.Fprintf(sink, "\n[bts] %s interrupted: the run was stopped; undoing what it changed (interrupt again to stop at once%s)\n", s.Inv, wait)
 		tearDown()
 		return fmt.Errorf("%s: %w", s.Inv, errMutationInterrupted)
 	}
@@ -915,7 +951,11 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 			return res, fmt.Errorf("%w; the falsifier was not run", err)
 		}
 	}
-	run, err := runShellCommandIn(ctx, dir, s.Command, env, s.TimeoutSec, sink)
+	wrapper := ""
+	if s.Wrap != "" {
+		wrapper = warnSelfWrap(sink, s.Wrap, s.Command)
+	}
+	run, err := runShellCommandOpts(ctx, dir, s.Command, s.runOpts(env), s.TimeoutSec, sink)
 	if ctx.Err() != nil || (run != nil && run.Interrupted) {
 		return res, interrupted()
 	}
@@ -925,9 +965,16 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 	}
 	tearDown()
 	output.Write(run.Output)
+	res.NoResult = notStarted(run, s.TimeoutSec, s.Command, s.Expect, wrapper)
+	// A run that is no result keeps its log apart, so the log of the run
+	// that stands stays readable.
+	logName := "mutation-" + s.Inv + ".log"
+	if res.NoResult != "" {
+		logName = "mutation-" + s.Inv + ".not-recorded.log"
+	}
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
 	if err := os.MkdirAll(logDir, 0755); err == nil {
-		_ = os.WriteFile(filepath.Join(logDir, "mutation-"+s.Inv+".log"), output.Bytes(), 0644)
+		_ = os.WriteFile(filepath.Join(logDir, logName), output.Bytes(), 0644)
 	}
 	matched := bytes.Contains(output.Bytes(), []byte(s.Expect))
 	missing := ""
@@ -969,12 +1016,24 @@ func runMutationTeardown(dir string, s mutationSpec, unmutated map[string][]byte
 		return fail("the mutation could not be undone in the copy, so it did not run: " + err.Error())
 	}
 	fmt.Fprintf(sink, "[bts] teardown in the copy, the mutation undone: %s\n", s.Teardown)
-	run, err := runShellCommandIn(context.Background(), dir, s.Teardown, env, s.TimeoutSec, sink)
+	wrapper := ""
+	if s.Wrap != "" {
+		wrapper = warnSelfWrap(sink, s.Wrap, s.Teardown)
+	}
+	run, err := runShellCommandOpts(context.Background(), dir, s.Teardown, s.runOpts(env), s.TimeoutSec, sink)
 	switch {
 	case err != nil:
 		return fail("it could not start: " + err.Error())
+	case run.TimedOut && run.Signal && !run.Started:
+		return fail(fmt.Sprintf("it timed out after %ds inside run.wrap before the wrapper touched $%s: it never started, still waiting for the lock",
+			runTimeout(s.TimeoutSec), startedFileEnv))
+	case run.TimedOut && wrapper != "":
+		return fail(fmt.Sprintf("it timed out after %ds, and it runs %s, the wrapper bts ran it in, so it waited for the lock the wrapper held", runTimeout(s.TimeoutSec), wrapper))
 	case run.TimedOut:
 		return fail(fmt.Sprintf("it timed out after %ds", runTimeout(s.TimeoutSec)))
+	case run.ExitCode != 0 && wrapper != "":
+		return fail(fmt.Sprintf("exit=%d, and it runs %s, the wrapper bts ran it in, which may have given up on the lock the wrapper held: %s",
+			run.ExitCode, wrapper, lastLines(run.Output, 3)))
 	case run.ExitCode != 0:
 		return fail(fmt.Sprintf("exit=%d: %s", run.ExitCode, lastLines(run.Output, 3)))
 	}

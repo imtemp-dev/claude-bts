@@ -169,6 +169,14 @@ func RanNoTest(output []byte, exitCode int) string {
 	return r.none[0]
 }
 
+// RanATest reports whether a runner bts reads printed a summary counting a
+// test it executed: evidence that the command reached its tests, whatever
+// else ran around it (a wrapper that never touched its start file, bts
+// #83).  False when no runner bts reads printed one.
+func RanATest(output []byte, exitCode int) bool {
+	return readTestRun(output, exitCode).ran
+}
+
 // NoTestFor is RanNoTest for a command whose test id is known (a
 // falsifier recorded with --expect).  When no runner bts reads printed its
 // summary, a run whose output never names the id is read as one that ran

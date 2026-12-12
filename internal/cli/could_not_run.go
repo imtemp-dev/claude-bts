@@ -12,6 +12,9 @@ type stoppedRun struct {
 	id   string
 	why  string
 	tail string // the end of its output, on one line; "" when why holds it
+	// lock: run.wrap's wrapper never let it reach its command (notStarted),
+	// and why says what to do; the environment advice does not apply.
+	lock bool
 }
 
 // stoppedRunsError names the runs that stopped before their tests, each
@@ -34,12 +37,26 @@ func (e *stoppedRunsError) Error() string {
 			fmt.Fprintf(&b, "\n    output ends: %s", r.tail)
 		}
 	}
+	if allLock(e.runs) {
+		fmt.Fprintf(&b, "\nrun.wrap's wrapper never let them reach their test.  Run `%s` again once its lock is free.", e.again)
+		return b.String()
+	}
 	fmt.Fprintf(&b, "\nSomething before the test failed (a setup step, a shared database or service, a page load, machine load).  "+
 		"Run `%s` again once that settles; if a run stops the same way again, run its command by hand to see where.", e.again)
 	if e.hint != "" {
 		b.WriteString("  " + e.hint)
 	}
 	return b.String()
+}
+
+// allLock: every run stopped inside run.wrap's wrapper, before its command.
+func allLock(runs []stoppedRun) bool {
+	for _, r := range runs {
+		if !r.lock {
+			return false
+		}
+	}
+	return len(runs) > 0
 }
 
 func stoppedIDs(runs []stoppedRun) string {

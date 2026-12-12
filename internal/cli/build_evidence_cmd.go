@@ -136,9 +136,16 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 	if hasExpect {
 		runExpect = expect
 	}
-	run, out, err := runRecordedOutput(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
+	wrap, err := projectRunWrap(root)
 	if err != nil {
 		return nil, err
+	}
+	run, out, noResult, err := runFalsifierRecorded(root, recipeID, cmdStr, runExpect, wrap, timeoutSec, "falsifier-"+inv+".log", sink)
+	if err != nil {
+		return nil, err
+	}
+	if noResult != "" {
+		return nil, fmt.Errorf("%s: nothing was changed, since the new command never reached its test: %s", inv, noResult)
 	}
 	if why := engine.NoTestFor(out, run.ExitCode, runExpect); why != "" && !run.TimedOut {
 		return nil, fmt.Errorf("%s: the new command ran no test (%s), exit %d; nothing was changed: %w", inv, why, run.ExitCode, errRanNoTest)
@@ -318,22 +325,54 @@ func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName st
 	return cr, run.Output, nil
 }
 
+// runFalsifierRecorded is runRecordedOutput for a falsifier's command at
+// the project root, inside the project's run.wrap (bts #83), with the
+// start file the wrapper touches once it holds its lock.  The record keeps
+// the command as given, which the gates compare with the falsifier's.
+// expect is the test's id, when one is known.  noResult is why the run is
+// no result (notStarted), which the caller records nothing for.
+func runFalsifierRecorded(root, recipeID, cmdStr, expect, wrap string, timeoutSec int, logName string, sink io.Writer) (cr *state.CommandRun, out []byte, noResult string, err error) {
+	wrapper := ""
+	if wrap != "" {
+		wrapper = warnSelfWrap(sink, wrap, cmdStr)
+	}
+	judge := func(run *shellRun) string { return notStarted(run, timeoutSec, cmdStr, expect, wrapper) }
+	cr, run, noResult, err := runRecordedJudged(root, recipeID, cmdStr, timeoutSec, wrappedFalsifierOpts(wrap, nil), logName, sink, judge)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	return cr, run.Output, noResult, nil
+}
+
 // runRecordedOpts is runRecordedOutput with a start signal and a wait
 // budget (shellOpts), returning the shell run, which says whether the
 // command signalled its start or was stopped while waiting.
 func runRecordedOpts(root, recipeID, cmdStr string, timeoutSec int, o shellOpts, logName string, sink io.Writer) (*state.CommandRun, *shellRun, error) {
+	cr, run, _, err := runRecordedJudged(root, recipeID, cmdStr, timeoutSec, o, logName, sink, nil)
+	return cr, run, err
+}
+
+// runRecordedJudged is runRecordedOpts with judge, which says why a run is
+// no result ("" when it is one); a nil judge takes every run.  The reason
+// comes back with the run.
+func runRecordedJudged(root, recipeID, cmdStr string, timeoutSec int, o shellOpts, logName string, sink io.Writer, judge func(*shellRun) string) (*state.CommandRun, *shellRun, string, error) {
 	if cmdStr == "" {
-		return nil, nil, errors.New("--cmd is required")
+		return nil, nil, "", errors.New("--cmd is required")
 	}
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := engine.CodeHash(root, recipeID)
 	run, err := runShellCommandOpts(context.Background(), root, cmdStr, o, timeoutSec, sink)
 	if err != nil {
-		return nil, nil, fmt.Errorf("run %q: %w", cmdStr, err)
+		return nil, nil, "", fmt.Errorf("run %q: %w", cmdStr, err)
 	}
-	// A run that records nothing (stopped while waiting, not driven) keeps
-	// its log apart, so the log of the run that stands stays readable.
-	if run.StoppedWaiting || notDriven(run) {
+	noResult := ""
+	if judge != nil {
+		noResult = judge(run)
+	}
+	// A run that records nothing (stopped while waiting, not driven, no
+	// result) keeps its log apart, so the log of the run that stands stays
+	// readable.
+	if run.StoppedWaiting || notDriven(run) || noResult != "" {
 		logName = strings.TrimSuffix(logName, ".log") + ".not-recorded.log"
 	}
 	logDir := filepath.Join(state.LocalPath(root), "recipes", recipeID)
@@ -357,7 +396,7 @@ func runRecordedOpts(root, recipeID, cmdStr string, timeoutSec int, o shellOpts,
 	if before != "" && hash != "" && before != hash {
 		cr.CodeHashAtStart = before
 	}
-	return cr, run, nil
+	return cr, run, noResult, nil
 }
 
 // formatBeforeRecord runs implement.format_cmd, when the project sets one,
@@ -534,9 +573,16 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 		}
 	}
 	expect = strings.TrimSpace(expect)
-	run, out, err := runRecordedOutput(root, recipeID, cmdStr, timeoutSec, "falsifier-"+inv+".log", sink)
+	wrap, err := projectRunWrap(root)
 	if err != nil {
 		return nil, err
+	}
+	run, out, noResult, err := runFalsifierRecorded(root, recipeID, cmdStr, expect, wrap, timeoutSec, "falsifier-"+inv+".log", sink)
+	if err != nil {
+		return nil, err
+	}
+	if noResult != "" {
+		return nil, fmt.Errorf("%s: nothing was recorded, since the command never reached its test: %s", inv, noResult)
 	}
 	if why := engine.NoTestFor(out, run.ExitCode, expect); why != "" && !run.TimedOut {
 		return nil, fmt.Errorf("%s: the command ran no test (%s), exit %d; nothing was recorded: %w", inv, why, run.ExitCode, errRanNoTest)
@@ -591,6 +637,10 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 	if len(ev.Falsifiers) == 0 {
 		return nil, fmt.Errorf("no falsifiers recorded; record each with `bts falsifier run %s --inv <id> --cmd \"<test>\"`", recipeID)
 	}
+	wrap, err := projectRunWrap(root)
+	if err != nil {
+		return nil, err
+	}
 	// A carried invariant's test is expected to pass on the skeleton too,
 	// so under --red its rerun is still its green run (trial problem #41).
 	carried := carriedInvariants(root, recipeID)
@@ -607,9 +657,20 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 			continue
 		}
 		fmt.Fprintf(sink, "\n[bts] %s: %s\n", id, f.Command)
-		run, out, err := runRecordedOutput(root, recipeID, f.Command, timeoutSec, "falsifier-"+id+".log", sink)
+		testID := f.Expect
+		if testID == "" && f.Mutation != nil {
+			testID = f.Mutation.Expect
+		}
+		run, out, noResult, err := runFalsifierRecorded(root, recipeID, f.Command, testID, wrap, timeoutSec, "falsifier-"+id+".log", sink)
 		if err != nil {
 			return nil, err
+		}
+		// A run the wrapper never let reach its test (its lock held
+		// elsewhere) is no verdict, and the previous run stands.
+		if noResult != "" {
+			fmt.Fprintf(sink, "[bts] %s stopped before its test: %s\n", id, noResult)
+			stopped = append(stopped, stoppedRun{id: id, why: noResult, lock: true})
+			continue
 		}
 		// A run that selected no test is recorded as such, neither green
 		// nor red (bts #28).  Unlike a run that stopped before its test, it
