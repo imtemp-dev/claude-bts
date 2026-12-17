@@ -131,7 +131,7 @@ func (h *preToolUseHandler) Handle(input *HookInput) (*HookOutput, error) {
 	// A fix recipe's Step 4 writes its reproduction test in this phase, on
 	// purpose: the test that fails on the current code is how the spec
 	// shows the bug (bts #49).  The product code waits for Step 7.
-	if recipe.Type == "fix" && engine.IsTestPath(projectRel(root, input.CWD, filePath)) {
+	if recipe.Type == "fix" && engine.LoadPathRule(root).IsTest(projectRel(root, input.CWD, filePath)) {
 		return &HookOutput{}, nil
 	}
 

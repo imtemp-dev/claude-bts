@@ -522,7 +522,10 @@ Only the CLI writes it; never edit it by hand.
   never `.git` or `.bts`), runs the falsifier there and writes `mutation`.
   It counts as killed only when the run fails and prints the `--expect`
   text.  The patch is stored under `mutations/`, and when it is recorded
-  it may change only the recipe's code files, and never a test.
+  it may change only the recipe's code files, and never a test.  A file
+  under a test directory such as `tests/` is a test unless a directory
+  in `implement.code_paths` holds it and the rest of its path is not a
+  test's; the interrogate rescope count reads the same rule (bts #324).
   `--not-mutable "<reason>"` writes `not_mutable`; `--rerun` reapplies
   every stored patch to the current code (with `--setup`, in place of each
   run's stored setup), but only the patch its run recorded: one changed

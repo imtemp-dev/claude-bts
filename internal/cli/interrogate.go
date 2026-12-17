@@ -119,8 +119,9 @@ var interrogatePrepareCmd = &cobra.Command{
 				return err
 			}
 			fmt.Printf("[bts] interrogate prepared for %s. Scope (the recipe's code files; tests marked):\n", args[0])
+			rule := engine.LoadPathRule(root)
 			for _, f := range engine.CodeFiles(root, args[0]) {
-				if isTestPath(f) {
+				if rule.IsTest(f) {
 					fmt.Printf("  %s (test)\n", f)
 				} else {
 					fmt.Printf("  %s\n", f)
@@ -558,8 +559,9 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	// The code under test: the recipe's code files without its tests, which
 	// tasks.json lists too. A repro may add a case to a test file.
 	code := map[string]bool{}
+	rule := engine.LoadPathRule(root)
 	for _, f := range engine.CodeFiles(root, recipeID) {
-		if !isTestPath(f) {
+		if !rule.IsTest(f) {
 			code[f] = true
 		}
 	}

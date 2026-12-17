@@ -136,6 +136,7 @@ Any page a Claude session makes on your machine can be served by bts instead of 
 | `implement.require_edit_go` | `false` | Hold the first product-code edit until you say go |
 | `implement.setup_cmd` | — | Command that makes a fresh copy of the project runnable, run in every copy bts makes (adversaries, reruns, mutations) |
 | `implement.teardown_cmd` | — | Command that undoes what a mutation run changed outside its copy, such as a database the worktrees share; run in the copy after each `bts falsifier mutate` run, with the mutation undone |
+| `implement.code_paths` | — | Directories that hold code although they sit under a test directory such as `tests/`; under one, only the rest of the path decides what is a test, for mutation and the interrogate rescope count |
 | `statusline` | `false` | Register bts's status line (recipe, phase, context bar); it overrides your own |
 | `agents.*` | see below | Model for an agent a skill spawns |
 

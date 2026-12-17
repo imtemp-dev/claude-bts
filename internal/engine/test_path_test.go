@@ -22,7 +22,7 @@ func TestIsTestPath_DotNetProjects(t *testing.T) {
 		"src/Testimonials/Quote.cs":                                     false,
 	}
 	for p, want := range tests {
-		if got := IsTestPath(p); got != want {
+		if got := looksLikeTest(p); got != want {
 			t.Errorf("IsTestPath(%q) = %v, want %v", p, got, want)
 		}
 	}
@@ -34,12 +34,12 @@ func TestIsTestPath_KeepsEarlierRules(t *testing.T) {
 		"tests/test_relay.py", "pkg/x/x_test.go", "web/src/__tests__/a.ts",
 		"web/src/a.test.ts", "web/src/a.spec.tsx", "conftest.py", "internal/testdata/a.json",
 	} {
-		if !IsTestPath(p) {
+		if !looksLikeTest(p) {
 			t.Errorf("IsTestPath(%q) = false, want true", p)
 		}
 	}
 	for _, p := range []string{"src/relay.py", "internal/engine/validator.go", "web/src/App.tsx"} {
-		if IsTestPath(p) {
+		if looksLikeTest(p) {
 			t.Errorf("IsTestPath(%q) = true, want false", p)
 		}
 	}

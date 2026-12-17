@@ -174,6 +174,7 @@ var settingsKeysRead = map[string]bool{
 	"implement.format_cmd":                      true,
 	"implement.setup_cmd":                       true, // cli.copySetup
 	"implement.teardown_cmd":                    true, // cli.copyTeardown
+	"implement.code_paths":                      true, // engine.LoadPathRule
 	"fix.debate_rounds":                         true,
 	"debug.debate_rounds":                       true,
 	"debug.perspective_count":                   true,

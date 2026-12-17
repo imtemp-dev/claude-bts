@@ -745,10 +745,12 @@ func checkMutationPatch(root, recipeID string, patch []byte) ([]string, error) {
 	for _, c := range engine.CodeFiles(root, recipeID) {
 		code[c] = true
 	}
+	rule := engine.LoadPathRule(root)
 	touchesCode := false
 	for _, p := range files {
-		if isTestPath(p) {
-			return nil, fmt.Errorf("the patch changes %s, a test: a mutation breaks the code's guard, never the test that watches it", p)
+		if rule.IsTest(p) {
+			return nil, fmt.Errorf("the patch changes %s, a test: a mutation breaks the code's guard, never the test that watches it "+
+				"(code kept under a test directory such as tests/ is named in implement.code_paths)", p)
 		}
 		if code[p] {
 			touchesCode = true
@@ -818,10 +820,6 @@ func patchFiles(patch []byte) ([]string, error) {
 	}
 	return files, nil
 }
-
-// isTestPath reports whether a path looks like a test or test support
-// file. It lives in engine, where the interrogate rescope rule needs it too.
-func isTestPath(p string) bool { return engine.IsTestPath(p) }
 
 // mutationSpec is one mutation run: the patch that breaks INV's guard, the
 // falsifier's command and the text its failing run must print, and the
