@@ -29,6 +29,7 @@ var (
 	vitestSummary = regexp.MustCompile(`(?m)^[ \t]*Tests[ \t]{2,}(.*\(\d+\))[ \t]*$`)
 	jsNoFiles     = regexp.MustCompile(`No tests? (?:files )?found, exiting with code \d+`)
 	ranACount     = regexp.MustCompile(`\b\d+ (?:passed|failed)\b`)
+	failedACount  = regexp.MustCompile(`\b[1-9]\d* failed\b`)
 
 	// pytest ends a run with no test in `no tests ran in 0.21s`, and one
 	// whose every test was deselected in `1 deselected in 0.01s` (exit 5).
@@ -36,6 +37,7 @@ var (
 	pytestNoTestsRan = regexp.MustCompile(`(?m)\bno tests ran in [\d.]+s\b`)
 	pytestDeselected = regexp.MustCompile(`(?m)^[= ]*(?:collected \d+ items? / )?(\d+ deselected)\b.*$`)
 	pytestCounts     = regexp.MustCompile(`(?m)\b\d+ (?:passed|failed|error|errors)\b.* in [\d.]+s\b`)
+	pytestErrors     = regexp.MustCompile(`(?m)\b\d+ errors?\b.* in [\d.]+s\b`)
 
 	// go test prints one line per package: `ok  <pkg> 0.4s`, with
 	// ` [no tests to run]` when -run matched nothing, `?   <pkg> [no test
@@ -43,6 +45,7 @@ var (
 	// failed.  A bare test binary says `testing: warning: no tests to run`.
 	goPackageLine  = regexp.MustCompile(`(?m)^(ok|FAIL|\?)[ \t]+\S+[ \t]*(.*)$`)
 	goTestVerdict  = regexp.MustCompile(`(?m)^[ \t]*--- (?:PASS|FAIL|SKIP):`)
+	goTestFailed   = regexp.MustCompile(`(?m)^[ \t]*--- FAIL:`)
 	goNoTestsToRun = []byte("testing: warning: no tests to run")
 
 	// dotnet test (VSTest) prints one summary per test project; a filter
@@ -59,6 +62,11 @@ var (
 type testRunReading struct {
 	ran  bool
 	none []string
+	// failed is true when some runner shows a test that failed; stopped
+	// holds each runner's words when it shows the run stopped before any
+	// test could fail (a collection error, a build failure).
+	failed  bool
+	stopped []string
 }
 
 func (r *testRunReading) noTest(format string, a ...any) {
@@ -84,6 +92,9 @@ func readTestRun(output []byte, exitCode int) testRunReading {
 			continue
 		}
 		counts := strings.Join(strings.Fields(all[len(all)-1][1]), " ")
+		if failedACount.MatchString(counts) {
+			r.failed = true
+		}
 		if ranACount.MatchString(counts) {
 			r.ran = true
 			continue
@@ -103,6 +114,11 @@ func readTestRun(output []byte, exitCode int) testRunReading {
 	switch {
 	case pytestCounts.MatchString(text):
 		r.ran = true
+		if failedACount.MatchString(pytestCounts.FindString(text)) {
+			r.failed = true
+		} else if m := pytestErrors.FindString(text); m != "" {
+			r.stopped = append(r.stopped, "pytest: "+strings.TrimSpace(strings.Trim(m, "= ")))
+		}
 	case pytestNotFound.MatchString(text) && (exitCode == 4 || pytestNoTestsRan.MatchString(text)):
 		r.noTest("pytest: %s", strings.TrimSpace(pytestNotFound.FindString(text)))
 	case exitCode == 5 && pytestDeselected.MatchString(text):
@@ -123,12 +139,17 @@ func readTestRun(output []byte, exitCode int) testRunReading {
 		case m[1] == "?":
 		case m[1] == "FAIL" && rest == "":
 			// The lone FAIL line `go test -v` prints before the package's.
+		case m[1] == "FAIL" && (strings.Contains(rest, "[build failed]") || strings.Contains(rest, "[setup failed]")):
+			r.stopped = append(r.stopped, "go test: "+strings.Join(strings.Fields(m[0]), " "))
 		default:
 			r.ran = true
 		}
 	}
 	if goTestVerdict.MatchString(text) {
 		r.ran = true
+	}
+	if goTestFailed.MatchString(text) {
+		r.failed = true
 	}
 	if goNone == "" && bytes.Contains(out, goNoTestsToRun) {
 		goNone = string(goNoTestsToRun)
@@ -141,6 +162,9 @@ func readTestRun(output []byte, exitCode int) testRunReading {
 	for _, m := range dotnetSummary.FindAllStringSubmatch(text, -1) {
 		if m[1] != "0" || m[2] != "0" {
 			r.ran = true
+		}
+		if m[1] != "0" {
+			r.failed = true
 		}
 	}
 	if m := dotnetNoMatch.FindString(text); m != "" {
@@ -191,6 +215,31 @@ func NoTestFor(output []byte, exitCode int, expect string) string {
 	}
 	if e := strings.TrimSpace(expect); e != "" && !bytes.Contains(output, []byte(e)) {
 		return fmt.Sprintf("its output never names %q, the test it was recorded with", e)
+	}
+	return ""
+}
+
+// FailedBeforeAssertion reports why a failed run stopped before any test
+// could fail at its assertion, so it is no red run (bts #167): a missing
+// dependency (MissingDependency), or a runner bts reads that counted no
+// failing test, such as pytest's `1 error in 0.12s` for a module that does
+// not import, or go's `FAIL <pkg> [build failed]`.  "" when a test failed,
+// when the run passed, or when no runner bts reads printed its summary.
+func FailedBeforeAssertion(output []byte, exitCode int) string {
+	if exitCode == 0 {
+		return ""
+	}
+	if why := MissingDependency(output, exitCode); why != "" {
+		return why
+	}
+	r := readTestRun(output, exitCode)
+	switch {
+	case r.failed:
+		return ""
+	case len(r.stopped) > 0:
+		return r.stopped[0]
+	case r.ran:
+		return "its runner counted no failing test"
 	}
 	return ""
 }

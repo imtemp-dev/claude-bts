@@ -22,7 +22,8 @@ func SeeCode(root, recipeID string) (*state.CodeSeen, error) {
 // InterrogateDrift is what changed in the recipe's code since the current
 // interrogate round's adversaries took their copies, counting only files
 // that can carry behaviour: tests are left out (the interrogate skill asks
-// for a regression test per fix) and so are documentation files.  When the
+// for a regression test per fix) and so are documentation files and the
+// agent's own tooling (.claude/, .bts/, .verify/).  When the
 // run kept the code it saw (a git repository, bts 0.25 on), a file whose
 // change is comments only, or only what a rebase or merge brought in from
 // upstream, is set aside in CommentOnly or Upstream and does not count
@@ -130,11 +131,14 @@ func InterrogateRescope(root, recipeID string, run *state.InterrogateRun) (Resco
 }
 
 // rescopeCounted keeps the paths that count toward a rescope: code under
-// the project's PathRule, documentation left out.
+// the project's PathRule, documentation left out, and so is the agent's
+// own tooling (state.IsToolingPath: .claude/, .bts/, .verify/), such as a
+// drive's flows under .claude/skills, which no adversary attacks (bts
+// #167: one edited flow started a scoped round).
 func rescopeCounted(rule PathRule, paths []string) []string {
 	var out []string
 	for _, p := range paths {
-		if !rule.IsTest(p) && !isDocPath(p) {
+		if !rule.IsTest(p) && !isDocPath(p) && !state.IsToolingPath(p) {
 			out = append(out, p)
 		}
 	}

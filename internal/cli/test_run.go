@@ -186,7 +186,8 @@ func executeTestRunWait(root, recipeID, cmdStr, framework string, timeoutSec, wa
 	}
 
 	iterations := 1
-	if prev, err := state.LoadTestResults(root, recipeID); err == nil && prev.Iterations > 0 {
+	prev, perr := state.LoadTestResults(root, recipeID)
+	if perr == nil && prev.Iterations > 0 {
 		iterations = prev.Iterations + 1
 	}
 
@@ -214,6 +215,13 @@ func executeTestRunWait(root, recipeID, cmdStr, framework string, timeoutSec, wa
 		Command:    cmdStr,
 		RecordedBy: "bts",
 		ImplHash:   implHash,
+	}
+	// The suite's annotations carry over to the next run (bts #167): the
+	// test files, the scenarios they cover and the notes for sync describe
+	// the tests, not one run of them.  The failures were the previous
+	// run's, so they do not.
+	if perr == nil {
+		tr.TestFiles, tr.ScenarioCoverage, tr.Notes = prev.TestFiles, prev.ScenarioCoverage, prev.Notes
 	}
 	if err := state.SaveTestResults(root, recipeID, tr); err != nil {
 		return nil, nil, fmt.Errorf("save test results: %w", err)

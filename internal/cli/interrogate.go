@@ -216,7 +216,6 @@ var interrogatePinCmd = &cobra.Command{
 		o.RevertFile, _ = cmd.Flags().GetString("revert")
 		o.Expect, _ = cmd.Flags().GetString("expect")
 		o.Setup, _ = cmd.Flags().GetString("setup")
-		o.Setup = copySetup(root, args[0], o.Setup)
 		o.TimeoutSec, _ = cmd.Flags().GetInt("timeout")
 		f, err := executeInterrogatePin(root, args[0], o, os.Stdout)
 		if err != nil {
@@ -252,6 +251,7 @@ func executeInterrogatePin(root, recipeID string, o pinOptions, sink io.Writer) 
 	if run == nil {
 		return nil, fmt.Errorf("no interrogate run for %s", recipeID)
 	}
+	o.Setup = interrogateSetup(root, recipeID, o.Setup, run)
 	var f *state.InterrogateFinding
 	for _, cand := range run.Findings {
 		if cand.ID == o.Finding {
@@ -492,6 +492,24 @@ func executeInterrogateRescopeWith(root, recipeID string, n int, setupFlag strin
 	return run, nil
 }
 
+// interrogateSetup is the setup an interrogate command's copies run: the
+// --setup flag, else the setup the run's adversaries' copies ran (given to
+// prepare, or to a rescope, bts #167), else copySetup's default.  Before,
+// verify, recheck and pin read only the flag and the default, so a setup
+// given to prepare alone left the rerun copies without the project's
+// dependencies, and real findings were dropped.
+func interrogateSetup(root, recipeID, flag string, run *state.InterrogateRun) string {
+	if s := strings.TrimSpace(flag); s != "" {
+		return s
+	}
+	if run != nil {
+		if s := strings.TrimSpace(run.Setup); s != "" {
+			return s
+		}
+	}
+	return copySetup(root, recipeID, "")
+}
+
 // seatAdversaries records what the code is now (CodeSeen) and gives each
 // angle a seat in run.CurrentRound() with its own copy of the project,
 // which first runs copySetup(setupFlag).  With no setup it names the
@@ -505,7 +523,8 @@ func seatAdversaries(root, recipeID string, run *state.InterrogateRun, angles []
 		return fmt.Errorf("record the code the adversaries see: %w", err)
 	}
 	run.Seen = seen
-	setup := copySetup(root, recipeID, setupFlag)
+	setup := interrogateSetup(root, recipeID, setupFlag, run)
+	run.Setup = setup
 	if setup == "" {
 		warnNoSetup(root, sink)
 	}
@@ -587,7 +606,7 @@ func executeInterrogateVerifyWith(root, recipeID, setupFlag string, timeoutSec i
 	}
 	before := len(run.Findings)
 	n := before
-	setup := copySetup(root, recipeID, setupFlag)
+	setup := interrogateSetup(root, recipeID, setupFlag, run)
 	if setup != "" {
 		fmt.Fprintf(sink, "[bts] each rerun's copy runs setup first: %s\n", setup)
 	}
@@ -833,7 +852,7 @@ func executeInterrogateRecheckWith(root, recipeID, setupFlag string, timeoutSec 
 	if run == nil || run.VerifiedAt == "" {
 		return nil, fmt.Errorf("no verified interrogate run to recheck; run `bts interrogate verify %s` first", recipeID)
 	}
-	setup := copySetup(root, recipeID, setupFlag)
+	setup := interrogateSetup(root, recipeID, setupFlag, run)
 	if setup != "" {
 		fmt.Fprintf(sink, "[bts] each rerun's copy runs setup first: %s\n", setup)
 	}
