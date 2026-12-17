@@ -126,7 +126,10 @@ differences:
   run it again.  The page shows whether a session is waiting; a round sent
   while none waits is kept until one checks, and the page tells the user
   so, before and after they send.  `bts review status {id}` lists such a
-  round as not taken.
+  round as not taken, the prompt names it, and the stop hook holds the
+  turn until it is imported; while the review waits on the user (an open
+  decision, open work, discovery or scoping), the stop hook also holds a
+  turn that ends with no wait running.
 - **Round** steps 1 and 2 are one command: `bts review import {id}` reads
   the page's data and marks the rounds it takes picked.  No ArtifactData.
 - **Round** steps 3 and 4: `bts review dispose ... --reply "<one or two

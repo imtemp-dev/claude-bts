@@ -251,6 +251,15 @@ func (h *stopHandler) handleBlindStop(root string, recipe *state.RecipeState) (*
 		return &HookOutput{}, nil
 	}
 
+	// A review on a local page, in any phase: a round the user sent that
+	// no session took, or no session waiting for the one they will send
+	// (bts #208).  An open decision lets the turn end below, which is the
+	// handoff, but on a local page the answer reaches only a waiting
+	// session.
+	if why := reviewStopBlock(root, recipe); why != "" {
+		return blockOutput(why), nil
+	}
+
 	if !state.Rule3Applies(recipe.Phase) {
 		return allow()
 	}

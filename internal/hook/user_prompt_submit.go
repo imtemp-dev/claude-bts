@@ -15,8 +15,10 @@ import (
 // session 30 to 130 seconds after the user sends a round, and only while
 // comment auto-replies are armed (pilot, docs/research/review-pages-design.md);
 // a user who comes back to the terminal first should not have to say that
-// they sent notes.  bts cannot read the page itself, so the hook reminds
-// and the session reads.
+// they sent notes.  bts cannot read a claude.ai page itself, so the hook
+// reminds and the session reads.  A local page's data is on this machine,
+// so a round the user sent there that no session took is named outright,
+// in any phase (bts #208).
 type userPromptSubmitHandler struct{}
 
 func NewUserPromptSubmitHandler() Handler { return &userPromptSubmitHandler{} }
@@ -77,6 +79,10 @@ func featureReviewReminders(root string) []string {
 		if err != nil || s.URL == "" {
 			continue
 		}
+		if line := pendingRoundsLine(sub); line != "" {
+			out = append(out, fmt.Sprintf("[bts] Feature %s: %s", f.ID, line))
+			continue
+		}
 		open, err := review.OpenWork(sub, "")
 		if err != nil || (!feature.NeedsConfirmation(fdir, f) && len(open) == 0) {
 			continue
@@ -100,6 +106,12 @@ func reviewReminder(root string, recipe *state.RecipeState) string {
 	s, err := review.Load(sub)
 	if err != nil || s.URL == "" {
 		return ""
+	}
+	// A round the user sent from a local page and no session took is
+	// named in any phase (bts #208): the user may have confirmed and be
+	// waiting for the work to move.
+	if line := pendingRoundsLine(sub); line != "" {
+		return fmt.Sprintf("[bts] Recipe %s: %s", recipe.ID, line)
 	}
 	open, err := review.OpenWork(sub, "")
 	if err != nil {
