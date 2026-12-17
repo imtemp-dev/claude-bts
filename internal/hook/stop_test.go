@@ -376,10 +376,6 @@ func setupImplementRoot(t *testing.T) (root, recipeID string) {
 	t.Helper()
 	root = t.TempDir()
 	recipeID = "r-001-impl"
-	recipeDir := filepath.Join(root, ".bts", "specs", "recipes", recipeID)
-	if err := os.MkdirAll(recipeDir, 0755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
 	if err := os.MkdirAll(filepath.Join(root, ".bts", "local"), 0755); err != nil {
 		t.Fatalf("mkdir local: %v", err)
 	}
@@ -387,7 +383,18 @@ func setupImplementRoot(t *testing.T) (root, recipeID string) {
 	_ = os.MkdirAll(configDir, 0755)
 	_ = os.WriteFile(filepath.Join(configDir, ".template-version"), []byte("test"), 0644)
 	t.Setenv("HOME", t.TempDir())
+	addImplementRecipe(t, root, recipeID)
+	return root, recipeID
+}
 
+// addImplementRecipe adds to root a blueprint recipe in phase implement
+// whose IMPLEMENT DONE gate passes.
+func addImplementRecipe(t *testing.T, root, recipeID string) {
+	t.Helper()
+	recipeDir := filepath.Join(root, ".bts", "specs", "recipes", recipeID)
+	if err := os.MkdirAll(recipeDir, 0755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
 	recipe := &state.RecipeState{ID: recipeID, Type: "blueprint", Phase: "implement"}
 	if err := state.SaveRecipeState(root, recipe); err != nil {
 		t.Fatalf("save recipe: %v", err)
@@ -413,7 +420,6 @@ func setupImplementRoot(t *testing.T) (root, recipeID string) {
 	_ = state.SaveInterrogateRun(root, recipeID, &state.InterrogateRun{PreparedAt: "t", VerifiedAt: "t"})
 	// prove.json — no user-facing surface, so nothing to drive (prove stage P2).
 	_ = state.SaveProveRecord(root, recipeID, &state.ProveRecord{NoSurface: "test fixture"})
-	return root, recipeID
 }
 
 // recordImplHash stamps the fixture's test result with the hash of its

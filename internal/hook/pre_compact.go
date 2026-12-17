@@ -26,7 +26,7 @@ func (h *preCompactHandler) Handle(input *HookInput) (*HookOutput, error) {
 	marker := &state.CompactMarker{SessionID: input.SessionID}
 
 	// Save recipe state if active recipe exists
-	recipe, _ := state.GetActiveRecipe(root)
+	recipe, _ := state.ActiveRecipeFor(root, input.SessionID)
 	if isObserver(recipe, input.SessionID) {
 		return &HookOutput{}, nil
 	}
@@ -39,7 +39,7 @@ func (h *preCompactHandler) Handle(input *HookInput) (*HookOutput, error) {
 	}
 
 	// Build and save work state snapshot (covers active + finalized recipes)
-	ws, _ := state.BuildWorkState(root)
+	ws, _ := state.BuildWorkStateFor(root, input.SessionID)
 	if ws != nil {
 		if err := state.SaveWorkState(root, ws); err != nil {
 			fmt.Fprintf(errW(), "warning: save work state: %v\n", err)

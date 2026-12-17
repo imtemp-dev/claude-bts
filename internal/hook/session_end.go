@@ -24,7 +24,7 @@ func (h *sessionEndHandler) Handle(input *HookInput) (*HookOutput, error) {
 	}
 
 	// Save recipe state
-	recipe, err := state.GetActiveRecipe(root)
+	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err != nil || recipe == nil || isObserver(recipe, input.SessionID) {
 		return &HookOutput{}, nil
 	}
@@ -33,7 +33,7 @@ func (h *sessionEndHandler) Handle(input *HookInput) (*HookOutput, error) {
 	}
 
 	// Build and save work state for cross-session resume
-	ws, err := state.BuildWorkState(root)
+	ws, err := state.BuildWorkStateFor(root, input.SessionID)
 	if err == nil && ws != nil {
 		if err := state.SaveWorkState(root, ws); err != nil {
 			fmt.Fprintf(errW(), "warning: save work state: %v\n", err)

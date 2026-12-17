@@ -43,7 +43,7 @@ func (h *preToolUseHandler) Handle(input *HookInput) (*HookOutput, error) {
 	// Another session in the project gets nothing from the recipe: no
 	// breadcrumbs in its recovery trail, no budget, no phase warnings.
 	// Only a write to one of the recipe's own files is called out.
-	if recipe, _ := state.GetActiveRecipe(root); isObserver(recipe, input.SessionID) {
+	if recipe, _ := state.ActiveRecipeFor(root, input.SessionID); isObserver(recipe, input.SessionID) {
 		if note := observerEditNotice(root, recipe, input); note != "" {
 			return &HookOutput{
 				HookSpecificOutput: &HookSpecificOutput{
@@ -77,7 +77,7 @@ func (h *preToolUseHandler) Handle(input *HookInput) (*HookOutput, error) {
 		return &HookOutput{}, nil
 	}
 
-	recipe, err := state.GetActiveRecipe(root)
+	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err != nil || recipe == nil {
 		return &HookOutput{}, nil
 	}
