@@ -210,10 +210,14 @@ func TestRunWrap_TheWrappedCommandIsNotInTheOutput(t *testing.T) {
 // when the wrapper touches the start file.
 func TestRunWrap_AFalsifierHasNoWaitBudget(t *testing.T) {
 	root, id := newBuildFixture(t)
-	writeWrapper(t, root, "sleep 0.6; touch \"$BTS_STARTED_FILE\"\n")
+	writeWrapper(t, root, "sleep 0.5; touch \"$BTS_STARTED_FILE\"\n")
 	writeSettings(t, root, "run:\n  wrap: './with-lock.sh {cmd}'\n")
-	// 1.2s in all: past the 1s timeout, but within 1s of the touch.
-	run, err := executeFalsifierRed(root, id, "INV-001", "sleep 0.6; exit 0", 1, io.Discard)
+	// 3.2s in all: past the 3s timeout, but within 3s of the touch.  The
+	// touch comes 2.5s before the timeout, which a loaded machine's slow
+	// process starts cannot use up; the run ends 0.2s after the timeout,
+	// later still when it starts slowly; and a timeout started again at
+	// the touch would let it finish, 0.3s early.
+	run, err := executeFalsifierRed(root, id, "INV-001", "sleep 2.7; exit 0", 3, io.Discard)
 	if errors.Is(err, errFalsifierPassed) {
 		t.Fatal("the timeout started again at the touch: the command ran to its end")
 	}
