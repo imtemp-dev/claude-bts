@@ -143,10 +143,14 @@ differences:
   --reply "..."`, or `--status declined` with bts's reason, then `done`.
 - **A feature's page** takes `--feature {f}` on `open`, `wait`, `import` and
   the rest, as in § Feature.
-- **Moving a review from claude.ai**: `bts review open` takes the versions
-  and rounds from bts's records.  Notes the user never sent stay on the
-  claude.ai page, unless you first export them with ArtifactData into
-  `.bts/local/recipes/{id}/review/data/notes/`.
+- **Moving a review from claude.ai**: first export the claude.ai page's
+  rounds, notes and proposals and import them (Round step 2), so bts holds
+  what the user did there.  `bts review open` then takes the versions,
+  rounds and proposals from bts's records.  Notes the user never sent stay
+  on the claude.ai page, unless you first export them with ArtifactData
+  into `.bts/local/recipes/{id}/review/data/notes/`.  Move to a local
+  page, never to a new claude.ai artifact (an account switch): a new
+  artifact numbers its rounds from 1 again, and bts refuses its rounds.
 - **Sharing** with someone outside the owner's tailnet: `bts review export
   {id}` writes the page as one read-only HTML file, without the notes.
   Sending it is a separate step the user asks for.
@@ -164,11 +168,12 @@ never post another there.
 1. ArtifactData `query` on `rounds` where `status` is `submitted`.  For
    each, first `update` it to `{"status": "picked", "picked": <now>}` (pin
    `if_version`): the page shows the user you have it.
-2. ArtifactData `list` of `notes` and of `rounds`, each with
-   `out_dir: .bts/local/recipes/{id}/review/export`, then
+2. ArtifactData `list` of `notes`, of `rounds` and of `proposals`, each
+   with `out_dir: .bts/local/recipes/{id}/review/export`, then
    `bts review import {id} --dir .bts/local/recipes/{id}/review/export`.
    It prints each round's notes, or an apply round's accepted and rejected
-   proposals.
+   proposals.  The proposals are how bts learns that the user rejected
+   every one: the page sends no round for that.
 3. **Review round**, per note:
    - A question: answer it.  `bts review dispose {id} --round N --note <id> --as answered --why "<one line>"`.
    - The page's own wording or drawing is unclear: fix the page, `--as page`.
@@ -269,7 +274,7 @@ and everything above applies with these differences:
   printed them (never reworded or recomputed), and draw each stacked
   item's arrow as a stack on the item it stacks on.
 - `bts review attach --feature {f} --url <link>`.
-- Export rounds and notes to `.bts/local/features/{f}/review/export`.  A
+- Export rounds, notes and proposals to `.bts/local/features/{f}/review/export`.  A
   proposal targets `intent.md`, `contracts.md` or `plan`.  On Update plan, a
   `plan` proposal is applied by changing the items with
   `bts feature item add`, `edit` or `remove` (never feature.json by hand),
