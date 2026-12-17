@@ -99,7 +99,9 @@ A copy holds what git lists, so an ignored virtualenv or `node_modules` is
 not in it.  Every copy (the adversaries' too) first runs the project's
 setup: `implement.setup_cmd` in `.bts/config/settings.yaml`, else the
 feature's setup, or `--setup "<command>"` on prepare (with or without
-`--rescope`), verify and `--recheck`, the same command each time.
+`--rescope`), verify and `--recheck`.  The run records the setup its
+adversaries' copies ran, and verify, `--recheck` and pin run it when
+given no `--setup`, so a setup given to prepare once reaches them.
 When reruns stop on a missing dependency and the recipe's own tests fail
 in such a copy too, verify records nothing and says so: give the copies a
 setup and verify again.  A recheck keeps those findings' status.

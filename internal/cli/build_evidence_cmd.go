@@ -154,6 +154,11 @@ func executeFalsifierRepoint(root, recipeID, inv, cmdStr, expect string, timeout
 		return nil, fmt.Errorf("%s: the new command timed out after %ds (killed while still running), so it did not pass; nothing was changed. "+
 			"Rerun it, with a larger --timeout if it needs one", inv, runTimeout(timeoutSec))
 	}
+	if !wantGreen && !run.TimedOut {
+		if why := engine.FailedBeforeAssertion(out, run.ExitCode); why != "" {
+			return nil, fmt.Errorf("%s: the new command (exit %d): %s; nothing was changed: %w", inv, run.ExitCode, why, errRedForTheWrongReason)
+		}
+	}
 	if run.Passed() != wantGreen {
 		want := "fail, as the recorded run does"
 		switch {
@@ -541,6 +546,14 @@ func executeFalsifierRed(root, recipeID, inv, cmdStr string, timeoutSec int, sin
 	return executeFalsifierRecord(root, recipeID, inv, cmdStr, "", timeoutSec, sink)
 }
 
+// errRedForTheWrongReason is returned, and nothing recorded, when an
+// introduced invariant's test failed before any test could fail at its
+// assertion: a module that does not import, a build that does not compile,
+// a missing dependency (bts #167).  That failure says nothing about the
+// invariant, and the gate would read it as red.
+var errRedForTheWrongReason = errors.New("the run failed before its test could fail at the invariant's assertion, so it is not red for the " +
+	"invariant's reason; make the skeleton import and build, so the test fails at its own assertion, then record it again")
+
 // errRanNoTest is returned, and nothing recorded, when a falsifier's
 // command executed no test (bts #28): its exit code says nothing about the
 // invariant, whichever way it went.
@@ -595,6 +608,10 @@ func executeFalsifierRecord(root, recipeID, inv, cmdStr, expect string, timeoutS
 		return nil, fmt.Errorf("%s (exit %d): %w", inv, run.ExitCode, errCarriedFailed)
 	case !isCarried && run.Passed():
 		return nil, fmt.Errorf("%s: %w", inv, errFalsifierPassed)
+	case !isCarried && !run.TimedOut:
+		if why := engine.FailedBeforeAssertion(out, run.ExitCode); why != "" {
+			return nil, fmt.Errorf("%s (exit %d): %s; nothing was recorded: %w", inv, run.ExitCode, why, errRedForTheWrongReason)
+		}
 	}
 	ev, err := state.LoadBuildEvidence(root, recipeID)
 	if err != nil {
@@ -690,7 +707,14 @@ func executeFalsifierCheck(root, recipeID string, red bool, timeoutSec int, sink
 		if f.Mutation != nil {
 			expect = f.Mutation.Expect
 		}
-		if why := engine.CouldNotRun(out, run.ExitCode, run.TimedOut, expect); why != "" {
+		why := engine.CouldNotRun(out, run.ExitCode, run.TimedOut, expect)
+		// On the skeleton a red run counts only when a test failed at its
+		// assertion: one that stopped at an import or a build is no red
+		// run, and the previous one stands (bts #167).
+		if why == "" && red && !carried[id] && !run.TimedOut {
+			why = engine.FailedBeforeAssertion(out, run.ExitCode)
+		}
+		if why != "" {
 			fmt.Fprintf(sink, "[bts] %s stopped before its test: %s\n", id, why)
 			stopped = append(stopped, stoppedRun{id: id, why: why, tail: lastLines(out, 3)})
 			continue

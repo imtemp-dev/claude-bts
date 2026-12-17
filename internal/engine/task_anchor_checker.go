@@ -337,6 +337,17 @@ type taskScopeMinimal struct {
 	PostImageSha string   `json:"post_image_sha"`
 }
 
+// specProjectRoot is the project root of a file in a recipe's directory,
+// <root>/.bts/specs/recipes/<id>/<file>, or "" when the path is not laid
+// out so.
+func specProjectRoot(recipeFile string) string {
+	dotBts := filepath.Dir(filepath.Dir(filepath.Dir(filepath.Dir(recipeFile))))
+	if filepath.Base(dotBts) != ".bts" {
+		return ""
+	}
+	return filepath.Dir(dotBts)
+}
+
 // CheckModifyScope enforces the Phase 14 rule: Action=="modify" tasks
 // must declare a ModifyScope that matches the `scope=` suffix of their
 // anchor comment in final.md, AND when a post-image has been captured,
@@ -345,7 +356,7 @@ type taskScopeMinimal struct {
 // Findings:
 //   - modify_scope_required — Action=="modify" but ModifyScope empty
 //     AND the anchor has no scope= suffix, on a file that declares
-//     symbols (isNonCodeFile).  MAJOR
+//     symbols (isNonCodeFile) and is not a test.  MAJOR
 //   - scope_mismatch — ModifyScope disagrees with the anchor's scope=
 //     (e.g. spec says {a,b}, tasks.json says {a,c}).  MAJOR
 //   - scope_symbol_missing — a declared symbol cannot be found in the
@@ -358,7 +369,8 @@ type taskScopeMinimal struct {
 //
 // projectRoot is the working directory where task files resolve to
 // (used for scope_symbol_missing). Empty projectRoot disables that
-// specific check.
+// specific check.  A test file under the project's PathRule needs no scope
+// (bts #167).
 func CheckModifyScope(finalPath, tasksPath, projectRoot string) []Issue {
 	finalData, err := os.ReadFile(finalPath)
 	if err != nil {
@@ -383,6 +395,13 @@ func CheckModifyScope(finalPath, tasksPath, projectRoot string) []Issue {
 		}
 	}
 
+	// The project's rule tells a test file from code; without a root
+	// (static validation) the recipe's own path gives it.
+	rule := LoadPathRule(projectRoot)
+	if projectRoot == "" {
+		rule = LoadPathRule(specProjectRoot(tasksPath))
+	}
+
 	var issues []Issue
 	for _, t := range tasks {
 		if t.Action != "modify" {
@@ -400,7 +419,10 @@ func CheckModifyScope(finalPath, tasksPath, projectRoot string) []Issue {
 		// A file that declares no symbols (a dotfile, a config or data
 		// file, documentation) has none to name, so it needs no scope
 		// (bts #71).
-		if len(t.ModifyScope) == 0 && !anchorHasScope && !isNonCodeFile(t.File) {
+		// Nor does a test file: its tests are in scope without being
+		// named (modify_scope_diff.go, bts #25), and naming each test a
+		// task adds asked for a scope that said nothing (bts #167).
+		if len(t.ModifyScope) == 0 && !anchorHasScope && !isNonCodeFile(t.File) && !rule.IsTest(t.File) {
 			issues = append(issues, Issue{
 				Category: "modify_scope",
 				Claim:    "modify_scope_required: " + t.ID,

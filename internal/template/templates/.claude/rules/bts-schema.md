@@ -336,7 +336,8 @@ Task object required fields:
   recipes anchored before the table became the source, a
   `<!-- task-anchor: path action -->` comment in final.md. `bts verify`
   enforces the 1:1 mapping against the union of the two.
-- `modify_scope` (array of strings): REQUIRED when action=="modify" —
+- `modify_scope` (array of strings): REQUIRED when action=="modify" on a
+  file that is not a test (a test file's tests are in scope without it) —
   authorized symbol list; the anchor carries the same list after `scope=`.
   Private module-level helpers and constants that only these symbols use
   may change too; `bts check task` reports any other changed public
@@ -400,8 +401,9 @@ the command and derives `status` from the ACTUAL exit code
 (`recorded_by: "bts"`). `status`, `exit_code`, `timed_out`, `iterations`,
 `recorded_by`, `impl_hash` MUST NOT be hand-edited; supplement only the
 descriptive fields (counts, test_files, scenario_coverage, failures,
-notes) after the final run. `bts doctor` flags hand-recorded files
-(missing `recorded_by`).
+notes) after the final run.  The next `bts test run` keeps test_files,
+scenario_coverage and notes, and drops failures, which were the previous
+run's.  `bts doctor` flags hand-recorded files (missing `recorded_by`).
 
 `impl_hash` fingerprints the files tasks.json names, as they were when
 the command ran. The implement and fix stop gates refuse a pass whose
@@ -472,7 +474,10 @@ Only the CLI writes it; never edit it by hand.
 
 - `bts check build {id} --cmd "<typecheck>"` writes `skeleton`.
 - `bts falsifier run {id} --inv INV-NNN --cmd "<test>"` writes a falsifier
-  and its `red` run, and refuses a test that passes on the skeleton.  For
+  and its `red` run, and refuses a test that passes on the skeleton, or
+  that fails before any test fails at its assertion (a missing
+  dependency, pytest counting only errors, go's `[build failed]`); `check
+  --red` and `repoint` hold such a run to the same rule (bts #167).  For
   an invariant domain.md § 2 tags `[carried]` (INV-003 above) it is the
   reverse: it writes the `green` run and refuses a test that fails.
   Either way it refuses a command that ran no test (bts #28): jest,

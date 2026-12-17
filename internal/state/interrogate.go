@@ -48,6 +48,11 @@ type InterrogateRun struct {
 	// fingerprint over the whole tree, which keeps the fingerprint rule,
 	// and none on a run written before the field existed.
 	CodeFiles map[string]map[string]string `json:"code_files,omitempty"`
+	// Setup is the command the current round's adversary copies ran first
+	// (prepare's or a rescope's --setup, else the project's default).
+	// verify, recheck and pin run it in their copies when no --setup is
+	// given (bts #167).  Empty when none ran.
+	Setup string `json:"setup,omitempty"`
 }
 
 // KeepCodeFiles records files as what fingerprint hash covered, and drops

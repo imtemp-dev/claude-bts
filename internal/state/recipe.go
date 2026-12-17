@@ -177,6 +177,12 @@ type TestResults struct {
 	Failed     int      `json:"failed"`
 	Skipped    int      `json:"skipped"`
 	TestFiles  []string `json:"test_files,omitempty"`
+	// ScenarioCoverage, Failures and Notes are the descriptive fields the
+	// agent adds after a run (bts-schema.md).  They are kept as written:
+	// before they were fields here, any save dropped them (bts #167).
+	ScenarioCoverage json.RawMessage `json:"scenario_coverage,omitempty"`
+	Failures         json.RawMessage `json:"failures,omitempty"`
+	Notes            json.RawMessage `json:"notes,omitempty"`
 	// Machine-truth fields written by `bts test run`. RecordedBy=="bts"
 	// means Status was derived from the actual exit code by the CLI, not
 	// transcribed by the orchestrator. Legacy hand-written files lack
