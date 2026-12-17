@@ -1371,6 +1371,13 @@ var settingsInsertions = []settingsInsertion{
 		Since:   "v0.41.0",
 	},
 	{
+		Parent:  "implement",
+		Key:     "code_paths",
+		Value:   "[]",
+		Comment: "Directories that hold code although they sit under a test directory such as tests/; under one, only the rest of the path decides what is a test, for mutation and the interrogate rescope count.",
+		Since:   "v0.48.0",
+	},
+	{
 		Parent:  "interrogate",
 		Key:     "max_rescope_rounds",
 		Value:   "4",

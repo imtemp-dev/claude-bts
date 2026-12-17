@@ -180,6 +180,13 @@ type ImplementSettings struct {
 	// --teardown flag wins over it; with neither, a recipe bound to a
 	// feature takes the feature's teardown.  Empty: nothing runs.
 	TeardownCmd string `yaml:"teardown_cmd"`
+	// CodePaths names directories, relative to the project root, that hold
+	// code although a test-named directory such as tests/ holds them: a
+	// test-only simulator kept under tests/ so that it never ships.  Under
+	// one, a file is a test only by the rest of its path (PathRule), so a
+	// mutation may break it and its changes count toward an interrogate
+	// rescope (bts #324).  Empty: the path alone decides.
+	CodePaths []string `yaml:"code_paths"`
 }
 
 // RetryLadderSettings mirrors engine.LadderConfig with yaml tags.

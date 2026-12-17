@@ -127,6 +127,11 @@ implement:
                                  # from the copy's migrations): run in the copy after each bts falsifier
                                  # mutate run, with the mutation undone. --teardown wins; a feature's
                                  # teardown applies when this is empty.
+  code_paths: []                 # Directories that hold code although they sit under a test directory
+                                 # such as tests/ (e.g. agent_server/tests/phone/sim, a test-only
+                                 # simulator kept out of the image). Under one, only the rest of the
+                                 # path decides what is a test, so bts falsifier mutate may break its
+                                 # code and its changes count toward an interrogate rescope.
   retry_ladder:
     syntactic_max: 3             # In-place retries (tier 1) before moving to strategy switch
     semantic_max: 2              # Strategy switches (tier 2) before spec escalation

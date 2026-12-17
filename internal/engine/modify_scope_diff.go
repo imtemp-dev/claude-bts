@@ -377,7 +377,7 @@ func checkScopeChanges(projectRoot, recipeDir string, task *state.Task, post str
 	// In a test file the tests are in scope (bts #25): a jest test is an
 	// anonymous callback and a pytest or go test function is one nobody
 	// names in scope=, and adding tests is what a task on a test file does.
-	testFile := IsTestPath(task.File)
+	testFile := LoadPathRule(projectRoot).IsTest(task.File)
 	inScope := func(d scopeDecl) bool {
 		return scopeCovers(lang, d, scope) || testFile && isTestDecl(task.File, d)
 	}

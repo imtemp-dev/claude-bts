@@ -40,7 +40,8 @@ func InterrogateDrift(root, recipeID string, run *state.InterrogateRun) (state.C
 	if err != nil {
 		return state.CodeChange{}, false, err
 	}
-	raw := state.CodeChange{Added: rescopeCounted(c.Added), Changed: rescopeCounted(c.Changed)}
+	rule := LoadPathRule(root)
+	raw := state.CodeChange{Added: rescopeCounted(rule, c.Added), Changed: rescopeCounted(rule, c.Changed)}
 	return refineDrift(root, run.Seen, raw), true, nil
 }
 
@@ -128,11 +129,12 @@ func InterrogateRescope(root, recipeID string, run *state.InterrogateRun) (Resco
 	return CheckInterrogateRescope(change, run, s, recipeID), true, nil
 }
 
-// rescopeCounted keeps the paths that count toward a rescope.
-func rescopeCounted(paths []string) []string {
+// rescopeCounted keeps the paths that count toward a rescope: code under
+// the project's PathRule, documentation left out.
+func rescopeCounted(rule PathRule, paths []string) []string {
 	var out []string
 	for _, p := range paths {
-		if !IsTestPath(p) && !isDocPath(p) {
+		if !rule.IsTest(p) && !isDocPath(p) {
 			out = append(out, p)
 		}
 	}
@@ -148,7 +150,68 @@ func isDocPath(p string) bool {
 	return false
 }
 
-// IsTestPath reports whether a path looks like a test or test support file.
+// PathRule tells a test from code for every check that asks: the
+// interrogate rescope count, `bts falsifier mutate` and `bts interrogate
+// pin`, interrogate's scope and repro checks, the import and modify-scope
+// checks, and the spec-phase hook.  One rule, so they cannot disagree.
+//
+// By default a path is a test when it looks like one (looksLikeTest): a
+// test-named directory such as tests/ anywhere in it, or a test file name.
+// implement.code_paths names directories that hold code although they sit
+// under such a directory, such as a test-only simulator kept in tests/ so
+// that it never ships (bts #324).  Under the longest code path that holds
+// it, a path is judged by the rest of its path only: tests/sim/conductor.py
+// is code, while tests/sim/test_conductor.py and tests/sim/tests/a.py are
+// still tests.  A code path that names a file is judged by its file name.
+// The zero PathRule is the default.
+type PathRule struct {
+	codePaths []string
+}
+
+// NewPathRule makes the rule for the code paths given, relative to the
+// project root.
+func NewPathRule(codePaths []string) PathRule {
+	var r PathRule
+	for _, c := range codePaths {
+		c = strings.Trim(filepath.ToSlash(filepath.Clean(strings.TrimSpace(c))), "/")
+		if c != "" && c != "." {
+			r.codePaths = append(r.codePaths, c)
+		}
+	}
+	return r
+}
+
+// LoadPathRule reads implement.code_paths from the project's settings.
+// Without a root or a readable settings file it is the default rule.
+func LoadPathRule(root string) PathRule {
+	if root == "" {
+		return PathRule{}
+	}
+	s, err := LoadSettings(root)
+	if err != nil {
+		return PathRule{}
+	}
+	return NewPathRule(s.Implement.CodePaths)
+}
+
+// IsTest reports whether a project-relative path is a test or test
+// support file under the rule.
+func (r PathRule) IsTest(p string) bool {
+	p = filepath.ToSlash(filepath.Clean(p))
+	rest, under := p, ""
+	for _, c := range r.codePaths {
+		switch {
+		case p == c && len(c) > len(under):
+			rest, under = filepath.Base(p), c
+		case strings.HasPrefix(p, c+"/") && len(c) > len(under):
+			rest, under = strings.TrimPrefix(p, c+"/"), c
+		}
+	}
+	return looksLikeTest(rest)
+}
+
+// looksLikeTest reports whether a path looks like a test or test support
+// file.  Every check reads it through a PathRule.
 //
 // A directory counts when one of its dot-separated parts is a test word in
 // any case, or a PascalCase name ending in Tests: .NET test projects are
@@ -157,7 +220,7 @@ func isDocPath(p string) bool {
 // too; `*Test.cs` does not, since `ABTest.cs` is ordinary code.  Without
 // these, .NET unit tests read as production code to interrogate and
 // mutation (trial problem #79, AGEN-53).
-func IsTestPath(p string) bool {
+func looksLikeTest(p string) bool {
 	base := filepath.Base(p)
 	for _, seg := range strings.Split(filepath.ToSlash(filepath.Dir(p)), "/") {
 		for _, part := range strings.Split(seg, ".") {

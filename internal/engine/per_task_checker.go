@@ -95,7 +95,7 @@ func CheckTaskStructure(projectRoot, recipeDir string, task *state.Task) []state
 // When recipeDir or wireframe.md is missing, returns nil. This is a
 // best-effort check; absent upstream artifacts fall back silently.
 func checkImportDelta(task *state.Task, projectRoot, filePath, recipeDir string) *state.StructureFinding {
-	if recipeDir == "" || IsTestPath(task.File) {
+	if recipeDir == "" || LoadPathRule(projectRoot).IsTest(task.File) {
 		return nil
 	}
 	wireframePath := filepath.Join(recipeDir, "wireframe.md")
