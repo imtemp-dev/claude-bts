@@ -43,7 +43,7 @@
   const API = typeof CFG.api === 'string' ? CFG.api : '';
   const STATUS = { draft: 'Draft', submitted: 'Sent', applied: 'Applied', declined: 'Declined', answered: 'Answered', proposed: 'Change proposed', page: 'Page fixed' };
   const reduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-  const S = { noting: false, comments: null, dict: null, dictOff: false, perms: null, db: null, local: false, dbReady: false, can: 'unknown', waiting: false, reloadPending: false,
+  const S = { noting: false, comments: null, dict: null, dictOff: false, perms: null, db: null, local: false, dbReady: false, can: 'unknown', waiting: false, attention: null, stalled: new Set(), reloadPending: false,
     notes: new Map(), rounds: new Map(), proposals: new Map(), roundSeen: new Map(), ed: null, anchor: null, busy: false, hot: null, lang: CFG.lang || '', wrote: new Set() };
 
   /* ---------- UI scaffold ---------- */
@@ -176,7 +176,7 @@
     return m + 1;
   }
   function chosen(key) { const d = sorted().filter(([, n]) => n.kind === 'decision' && n.decision === key); return d.length ? d[d.length - 1][1].value : null; }
-  function isWorking(n) { const r = n.round != null ? S.rounds.get('r-' + n.round) : null; return n.status === 'submitted' && !!r && r.status === 'picked'; }
+  function isWorking(n) { const r = n.round != null ? S.rounds.get('r-' + n.round) : null; return n.status === 'submitted' && !!r && r.status === 'picked' && !S.stalled.has(r.round); }
   /* bts:unattended begin */
   // A round sent from a local page while no session waited sits there until
   // one checks, and the user may believe the work is moving (bts #208).  It
@@ -185,11 +185,25 @@
   // `bts review wait` clears it the moment it sees a round, before the
   // session takes it, so every healthy round would read as unattended.
   function unattended(r, can) { return !!r && r.status === 'submitted' && !!r.unattended && can === 'no_session'; }
-  // sentUnattended says whether a round sent now goes unseen: no session
-  // waits, and none is working on a round it took.  A session answering a
-  // round runs `bts review wait` again once it is done, so a round sent
-  // meanwhile is not lost.
-  function sentUnattended(can, rounds) { return can === 'no_session' && !rounds.some((r) => !!r && r.status === 'picked'); }
+  // sentUnattended says whether a round sent now goes unseen.  The server
+  // says what happens to it (attention: waiting, working or none, from
+  // `review.Attend`), and knows whether the session that took a round is
+  // still in a turn, so a round left picked by a session that stopped no
+  // longer reads as one being answered.  A server from before it sends no
+  // attention: then no session waits, and none is working on a round it
+  // took.
+  function sentUnattended(can, rounds, attention) {
+    if (typeof attention === 'string') return can === 'no_session' && attention === 'none';
+    return can === 'no_session' && !rounds.some((r) => !!r && r.status === 'picked');
+  }
+  // takenLabel is what a taken round says: one the session that took it
+  // stopped answering (stalled, from the server) says so, and how to retake
+  // it.
+  function takenLabel(r, stalled) {
+    const since = r.picked ? ', picked up ' + ago(r.picked) + ' ago' : '';
+    if (stalled && stalled.has(r.round)) return 'taken' + since + ', but the session that took it has stopped: ask a session to check the page (bts review import)';
+    return 'Claude is working on it' + since;
+  }
   // stranded says whether a note reads as sent on a local page though its
   // round was never written: the send stopped between the two writes, and
   // the round document is what a session reads, so nothing was sent.  Such
@@ -197,7 +211,7 @@
   function stranded(n, rounds, local) { return local && !!n && n.status === 'submitted' && n.round != null && !rounds.has('r-' + n.round); }
   const UNSEEN = 'No Claude session has seen it yet: ask the session to check the page (bts review import).';
   /* bts:unattended end */
-  const unseenNow = () => LOCAL && sentUnattended(S.can, [...S.rounds.values()]);
+  const unseenNow = () => LOCAL && sentUnattended(S.can, [...S.rounds.values()], S.attention);
   function ago(t) { const s = Math.max(0, Math.round((Date.now() - Date.parse(t)) / 1000)); return s < 90 ? s + ' s' : Math.round(s / 60) + ' min'; }
   function scrollTo(e) { if (e) e.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' }); }
 
@@ -242,7 +256,12 @@
     ? { available: 'A Claude session is waiting', no_session: 'No session is waiting: rounds are kept until one checks', off: 'The review server is not answering', none: 'The review server is not answering', unknown: 'Connecting to the review server…' }
     : { available: 'Claude is listening', no_session: 'No Claude session is watching', writers_only: 'Only editors can send to Claude',
       off: 'Sending to Claude is off in this view', none: 'Comments are unavailable in this view', unknown: 'Checking whether Claude is listening…' };
-  function setConn(v) { S.can = v; conn.dataset.can = v; conn.textContent = CONN[v] || CONN.off; render(); }
+  function setConn(v) {
+    S.can = v; conn.dataset.can = v;
+    // A session answering a round it took takes the next one when it is done.
+    conn.textContent = LOCAL && v === 'available' && S.attention === 'working' ? 'A Claude session is working: it takes a new round when it finishes' : (CONN[v] || CONN.off);
+    render();
+  }
   async function refreshCan() { const c = S.comments; if (!c) { setConn('none'); return; } try { setConn(await c.canSendToClaude()); } catch (e) { setConn('off'); } }
   function explain(code) {
     if (LOCAL) return code === 'forbidden'
@@ -429,7 +448,7 @@
   function roundLabel(r) {
     if (!r) return 'sent';
     if (r.status === 'processed') return r.kind === 'apply' ? 'plan updated' : 'Claude answered';
-    if (r.status === 'picked') return 'Claude is working on it' + (r.picked ? ', picked up ' + ago(r.picked) + ' ago' : '');
+    if (r.status === 'picked') return takenLabel(r, S.stalled);
     if (unattended(r, S.can)) return 'sent ' + (r.submitted ? ago(r.submitted) + ' ago' : '') + '; no Claude session has seen it';
     return 'sent ' + (r.submitted ? ago(r.submitted) + ' ago' : '') + ', waiting for the session';
   }
@@ -686,6 +705,10 @@
     const snap = (docs) => ({ docs: Object.keys(docs || {}).map((id) => ({ id, exists: true, data: () => docs[id] })) });
     function deliver(st) {
       last = st; S.waiting = !!st.waiting;
+      // The server's verdict on a round sent now, and the rounds whose
+      // session stopped (bts #208); absent from an older server.
+      S.attention = typeof st.attention === 'string' ? st.attention : null;
+      S.stalled = new Set(Array.isArray(st.stalled) ? st.stalled : []);
       Object.keys(subs).forEach((c) => subs[c].forEach(([ok]) => { try { ok(snap(st[c])); } catch (e) {} }));
       refreshCan();
     }

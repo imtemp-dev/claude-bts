@@ -262,29 +262,32 @@ func PageStamp(sub Subject) string {
 	return fmt.Sprintf("%d-%d", fi.Size(), fi.ModTime().UnixNano())
 }
 
+// waitFresh is how recently a `bts review wait` must have touched the page
+// to count as waiting.  The wait touches it every two seconds, so a wait
+// killed before it could clear the file reads as gone within this, where
+// a minute let a round sent meanwhile read as attended (bts #208).
+const waitFresh = 10 * time.Second
+
 // TouchWaiting records that a session is waiting for this subject's next
-// round (`bts review wait`).
+// round (`bts review wait`), with the waiting process's pid for a reader.
 func TouchWaiting(sub Subject) error {
 	dir := DataPath(sub)
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, waitingFile)
-	now := time.Now()
-	if err := os.Chtimes(path, now, now); err == nil {
-		return nil
-	}
-	return os.WriteFile(path, []byte(now.UTC().Format(time.RFC3339)+"\n"), 0644)
+	body := fmt.Sprintf("%d %s\n", os.Getpid(), time.Now().UTC().Format(time.RFC3339))
+	return os.WriteFile(filepath.Join(dir, waitingFile), []byte(body), 0644)
 }
 
 // ClearWaiting says no session is waiting any more.
 func ClearWaiting(sub Subject) { _ = os.Remove(filepath.Join(DataPath(sub), waitingFile)) }
 
 // SessionWaiting says whether a `bts review wait` touched the subject
-// within the last minute.
+// within waitFresh.  Attend is what most readers want: it also knows
+// whether a session is answering a round it took.
 func SessionWaiting(sub Subject) bool {
 	fi, err := os.Stat(filepath.Join(DataPath(sub), waitingFile))
-	return err == nil && time.Since(fi.ModTime()) < time.Minute
+	return err == nil && time.Since(fi.ModTime()) < waitFresh
 }
 
 // SubmittedRounds lists the page's rounds the user sent that no session

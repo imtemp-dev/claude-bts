@@ -29,8 +29,9 @@ import (
 // it was built with, so a later kit change is visible on an old page.
 // Kit 2 adds feature pages (config "feature" in place of "recipe").  Kit 3
 // adds the local transport (config "transport": "local"), for a page the
-// user's page server (`bts pages serve`) serves.
-const KitVersion = "3"
+// user's page server (`bts pages serve`) serves.  Kit 4 shows the local
+// server's verdict on a round sent now (attention, stalled; bts #208).
+const KitVersion = "4"
 
 // Schema is the version of review.json and the round records.
 const Schema = 1

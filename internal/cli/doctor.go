@@ -13,6 +13,7 @@ import (
 	"github.com/imtemp-dev/claude-bts/internal/comment"
 	"github.com/imtemp-dev/claude-bts/internal/engine"
 	"github.com/imtemp-dev/claude-bts/internal/feature"
+	"github.com/imtemp-dev/claude-bts/internal/review"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 	"github.com/imtemp-dev/claude-bts/internal/template"
 	"github.com/imtemp-dev/claude-bts/pkg/version"
@@ -183,6 +184,7 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		issues = append(issues, checkLedgerAgreesWithVerifyLog(root, recipe.ID)...)
 		issues = append(issues, checkDebateTreeDivergence(root, recipe.ID)...)
 		issues = append(issues, checkOpenDecisions(root, recipe.ID)...)
+		issues = append(issues, checkReviewRounds(root, recipe.ID)...)
 		issues = append(issues, checkGateEvidence(root, recipe.ID)...)
 
 		errs, warns := tallyIssues(issues)
@@ -480,6 +482,34 @@ func checkOpenDecisions(root, recipeID string) []doctorIssue {
 		issues = append(issues, doctorIssue{"error", "decision",
 			fmt.Sprintf("blocked on your decision %q: %s", d.Key, truncate(oneLine(d.Question), 60)),
 			fmt.Sprintf("bts recipe decision resolve %s %s --answer \"...\"", recipeID, d.Key)})
+	}
+	return issues
+}
+
+// checkReviewRounds reports the rounds the user sent from the recipe's
+// local review page that nothing will take, as an open decision is
+// reported: one sent and not taken while no session waits or works, or one
+// taken by a session no longer in a turn (review.Attend, bts #208).
+func checkReviewRounds(root, recipeID string) []doctorIssue {
+	sub := review.RecipeSubject(root, recipeID)
+	if s, err := review.Load(sub); err != nil || s.Surface != review.SurfaceLocal {
+		return nil
+	}
+	a, err := review.Attend(sub)
+	if err != nil {
+		return nil
+	}
+	fix := fmt.Sprintf("bts review import %s", recipeID)
+	var issues []doctorIssue
+	if a.Next() == review.NextNone {
+		for _, p := range a.Pending {
+			issues = append(issues, doctorIssue{"error", "review",
+				fmt.Sprintf("round %d (%s) sent from the review page %s, and no session will take it", p.Round, p.Kind, sentAgo(p.Submitted)), fix})
+		}
+	}
+	for _, n := range a.Stalled {
+		issues = append(issues, doctorIssue{"error", "review",
+			fmt.Sprintf("round %d was taken from the review page, but the session that took it is not in a turn", n), fix})
 	}
 	return issues
 }

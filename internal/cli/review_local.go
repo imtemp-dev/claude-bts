@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -233,10 +235,18 @@ is waiting.`,
 		}
 		timeout, _ := cmd.Flags().GetDuration("timeout")
 		deadline := time.Now().Add(timeout)
-		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		// A closed pane sends SIGHUP; a wait killed outright stops touching
+		// .waiting, which reads as gone within seconds (bts #208).
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 		defer cancel()
 		defer review.ClearWaiting(sub)
+		owner := claudeSessionPID()
 		for {
+			// A wait whose Claude Code session is gone has no one to wake:
+			// left running, it would tell the page a session waits.
+			if owner > 0 && !pidAlive(owner) {
+				return nil
+			}
 			_ = review.TouchWaiting(sub)
 			rounds, err := review.SubmittedRounds(sub)
 			if err != nil {
@@ -262,6 +272,23 @@ is waiting.`,
 			}
 		}
 	},
+}
+
+// claudeSessionPID is the Claude Code process this command runs under
+// (CLAUDE_PID, which Claude Code exports to its Bash calls), or 0.
+func claudeSessionPID() int {
+	pid, err := strconv.Atoi(strings.TrimSpace(os.Getenv("CLAUDE_PID")))
+	if err != nil || pid <= 0 {
+		return 0
+	}
+	return pid
+}
+
+// pidAlive says whether process pid runs: signal 0 reaches it, or reaches
+// one this process may not signal.
+func pidAlive(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 var reviewReplyCmd = &cobra.Command{

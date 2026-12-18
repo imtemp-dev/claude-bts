@@ -22,21 +22,32 @@ func pendingRoundsLine(sub review.Subject) string {
 	if err != nil || s.Surface != review.SurfaceLocal {
 		return ""
 	}
-	pending, err := review.PendingRounds(sub)
-	if err != nil || len(pending) == 0 {
+	// One reading with the page and `bts review status` (review.Attend).
+	// A round taken by a session that is not in a turn is as unanswered
+	// as one never taken; at a stop, that includes this session's own,
+	// since its marker reads idle from the stop on.
+	a, err := review.Attend(sub)
+	if err != nil || len(a.Pending)+len(a.Stalled) == 0 {
 		return ""
 	}
 	var parts []string
-	for _, p := range pending {
+	for _, p := range a.Pending {
 		at := p.Submitted
 		if at == "" {
 			at = "an unknown time"
 		}
 		parts = append(parts, fmt.Sprintf("round %d (%s, sent %s)", p.Round, p.Kind, at))
 	}
-	return fmt.Sprintf("The user sent %s from the review page, and no session has taken it: run `bts review import %s` "+
+	what := "no session has taken it"
+	if len(a.Stalled) > 0 {
+		for _, n := range a.Stalled {
+			parts = append(parts, fmt.Sprintf("round %d (taken, not answered)", n))
+		}
+		what = "no session in a turn is answering it"
+	}
+	return fmt.Sprintf("The user sent %s from the review page, and %s: run `bts review import %s` "+
 		"and follow /bts-review-page (§ Round, § Update plan or § Confirm, by the round's kind) before ending the turn.",
-		strings.Join(parts, ", "), sub.Arg())
+		strings.Join(parts, ", "), what, sub.Arg())
 }
 
 // reviewStopBlock is the stop hook's block for a recipe whose review runs

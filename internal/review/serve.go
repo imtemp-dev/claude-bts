@@ -213,7 +213,14 @@ func pageState(sub Subject) (map[string]interface{}, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string]interface{}{"waiting": SessionWaiting(sub), "page": PageStamp(sub)}
+	// attention is what happens to a round sent now (Attend), which the kit
+	// shows; waiting stays for pages built with an older kit.
+	a, _ := Attend(sub)
+	stalled := a.Stalled
+	if stalled == nil {
+		stalled = []int{}
+	}
+	out := map[string]interface{}{"waiting": a.Next() != NextNone, "attention": a.Next(), "stalled": stalled, "page": PageStamp(sub)}
 	for c, docs := range data {
 		out[c] = docs
 	}
@@ -249,7 +256,13 @@ func events(w http.ResponseWriter, r *http.Request, sub Subject, o SubjectOption
 		fl.Flush()
 		return true
 	}
-	lastData, lastPage, lastWait := "", PageStamp(sub), SessionWaiting(sub)
+	// The verdict changes with time and with files outside the page data
+	// (the wait's touch, a session's turn marker), so it is compared itself.
+	verdict := func() string {
+		a, _ := Attend(sub)
+		return fmt.Sprint(a.Next(), a.Stalled)
+	}
+	lastData, lastPage, lastWait := "", PageStamp(sub), verdict()
 	push := func() bool {
 		st, err := pageState(sub)
 		if err != nil {
@@ -289,7 +302,7 @@ func events(w http.ResponseWriter, r *http.Request, sub Subject, o SubjectOption
 					return
 				}
 			}
-			wait := SessionWaiting(sub)
+			wait := verdict()
 			if DataStamp(sub) != lastData || wait != lastWait {
 				lastWait = wait
 				if !push() {

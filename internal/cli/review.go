@@ -559,13 +559,17 @@ func writeReviewStatus(w io.Writer, sub review.Subject) error {
 	// checks; the user may believe the work is moving (bts #208).
 	switch {
 	case s.Surface == review.SurfaceLocal:
-		pending, err := review.PendingRounds(sub)
+		a, err := review.Attend(sub)
 		if err != nil {
 			return err
 		}
-		for _, p := range pending {
+		for _, p := range a.Pending {
 			fmt.Fprintf(w, "  round %d %s, sent from the page %s, not taken: `bts review import %s` takes it\n", p.Round, p.Kind, sentAgo(p.Submitted), sub.Arg())
 		}
+		for _, n := range a.Stalled {
+			fmt.Fprintf(w, "  round %d taken, but the session that took it is not in a turn: `bts review import %s` takes it again\n", n, sub.Arg())
+		}
+		fmt.Fprintf(w, "  a round sent now: %s\n", attendNext(a))
 	case s.URL != "":
 		fmt.Fprintln(w, "  rounds sent from the page are not visible to bts: read the page's rounds whose status is submitted (ArtifactData query)")
 	}
@@ -577,6 +581,17 @@ func writeReviewStatus(w io.Writer, sub review.Subject) error {
 		fmt.Fprintf(w, "  open: %s\n", o)
 	}
 	return nil
+}
+
+// attendNext says what happens to a round the user sends now.
+func attendNext(a review.Attendance) string {
+	switch a.Next() {
+	case review.NextWaiting:
+		return "a `bts review wait` takes it at once"
+	case review.NextWorking:
+		return "the session answering a round it took takes it when it finishes"
+	}
+	return "nothing takes it until a session runs `bts review wait` or `bts review import`; the page tells the user"
 }
 
 // sentAgo says how long ago a page round was sent, with the time it
