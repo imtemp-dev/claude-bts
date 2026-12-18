@@ -8,8 +8,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/imtemp-dev/claude-bts/internal/engine"
+	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
@@ -91,6 +93,14 @@ func checkCompleteDrift(root, recipeID string) []doctorIssue {
 		note = fmt.Sprintf(" (being amended by %s)", strings.Join(inProgress, ", "))
 		fix = "finish the amending fix recipe; its records then answer for the files it touches"
 	}
+	// Other items of its feature (bts #149).
+	if len(am.siblingsRunning) > 0 {
+		note += fmt.Sprintf(" (being changed by %s, of the same feature)", strings.Join(am.siblingsRunning, ", "))
+		fix = "if the change is that item's, finish it: the files it changed are recorded at its completion and then answer for these; " + amendAdvice(root, recipeID)
+	}
+	if len(am.unrecorded) > 0 {
+		note += fmt.Sprintf(" (%s, of the same feature, changes its files but completed with no record of what it changed, so bts cannot tell whether this is that change)", strings.Join(am.unrecorded, ", "))
+	}
 
 	var issues []doctorIssue
 	if data, err := os.ReadFile(filepath.Join(state.RecipeDir(root, recipeID), "wireframe.md")); err == nil {
@@ -113,12 +123,22 @@ func checkCompleteDrift(root, recipeID string) []doctorIssue {
 		}
 	}
 	tr, _ := state.LoadTestResults(root, recipeID)
-	if msg, _ := fingerprintDrift(root, r, tr, am); msg != "" {
+	msg, judged := fingerprintDrift(root, r, tr, am)
+	if msg != "" {
 		issues = append(issues, doctorIssue{
 			level:   "warning",
 			section: "drift",
 			message: msg + note,
 			fix:     fix,
+		})
+	}
+	// Changed later by another item, as its record says: history, not a
+	// fix to make.
+	if msg == "" && judged && len(am.siblings) > 0 && len(issues) == 0 {
+		issues = append(issues, doctorIssue{
+			level:   "info",
+			section: "drift",
+			message: fmt.Sprintf("files of %s changed later by %s, as its record says", recipeID, strings.Join(am.siblings, "; ")),
 		})
 	}
 	return issues
@@ -133,6 +153,12 @@ type amendments struct {
 	inProgress []string
 	recorded   []*state.RecipeState
 	byTasks    bool
+	// Other items of the recipe's feature (bts #149): those whose record
+	// answers for its files ("r-011 (item i2): a, b"), those in progress
+	// that change them, and those complete that change them with no record.
+	siblings        []string
+	siblingsRunning []string
+	unrecorded      []string
 }
 
 func amendmentsOfFull(root, recipeID string) amendments {
@@ -184,9 +210,115 @@ func amendmentsOfFull(root, recipeID string) amendments {
 			}
 		}
 	}
+	featureSiblings(root, recipeID, recipes, amending, &a)
 	sort.Strings(a.inProgress)
 	sort.SliceStable(a.recorded, func(i, j int) bool { return a.recorded[i].ChangesRecordedAt < a.recorded[j].ChangesRecordedAt })
 	return a
+}
+
+// featureSiblings adds what the other items of recipeID's feature say about
+// its files (bts #149).  A later item changes an earlier one's files on
+// purpose, and no fix amends it: an open feature refuses --amends on its
+// items.  A sibling that completed after this recipe, with the files it
+// changed recorded at its completion, answers for those of them that are
+// this recipe's, judged by the same per-file chain as a recorded fix.  One
+// that recorded nothing is named and answers for nothing: listing a file
+// says nothing about what is in it now.  One in progress is named.
+func featureSiblings(root, recipeID string, recipes []*state.RecipeState, amending map[string]bool, a *amendments) {
+	var target *state.RecipeState
+	for _, r := range recipes {
+		if r != nil && r.ID == recipeID {
+			target = r
+		}
+	}
+	if target == nil || target.Feature == "" {
+		return
+	}
+	doneAt, ok := completedAt(root, target)
+	if !ok {
+		return // no order to judge by: a sibling done before it is not its drift
+	}
+	own := ownFiles(root, recipeID)
+	for _, s := range recipes {
+		if s == nil || s.ID == recipeID || amending[s.ID] || s.Feature == "" || !feature.SameID(s.Feature, target.Feature) {
+			continue
+		}
+		label := s.ID
+		if s.FeatureItem != "" {
+			label += " (item " + s.FeatureItem + ")"
+		}
+		switch s.Phase {
+		case "cancelled":
+		case "complete":
+			if s.ChangesRecordedAt == "" {
+				for _, f := range engine.CodeFiles(root, s.ID) {
+					if own[f] {
+						a.unrecorded = append(a.unrecorded, label)
+						break
+					}
+				}
+				continue
+			}
+			at, err := time.Parse(time.RFC3339Nano, s.ChangesRecordedAt)
+			if err != nil || at.Before(doneAt) {
+				continue
+			}
+			var mine []string
+			for _, c := range s.ChangedFiles {
+				if own[c.Path] {
+					mine = append(mine, c.Path)
+				}
+			}
+			if len(mine) == 0 {
+				continue
+			}
+			for _, p := range mine {
+				a.answered[p] = true
+			}
+			a.recorded = append(a.recorded, s)
+			a.siblings = append(a.siblings, label+": "+strings.Join(mine, ", "))
+		default:
+			for _, f := range engine.CodeFiles(root, s.ID) {
+				if own[f] {
+					a.siblingsRunning = append(a.siblingsRunning, label)
+					break
+				}
+			}
+		}
+	}
+}
+
+// ownFiles is a recipe's own files: its code files and every file its
+// wireframe plans.
+func ownFiles(root, recipeID string) map[string]bool {
+	own := map[string]bool{}
+	for _, f := range engine.CodeFiles(root, recipeID) {
+		own[f] = true
+	}
+	if data, err := os.ReadFile(filepath.Join(state.RecipeDir(root, recipeID), "wireframe.md")); err == nil {
+		for _, k := range engine.ParseWireframeFileTable(string(data)) {
+			if f := filepath.ToSlash(filepath.Clean(strings.TrimSpace(k.Path))); f != "" && f != "." {
+				own[f] = true
+			}
+		}
+	}
+	return own
+}
+
+// completedAt is when r completed: its recorded changes' time, else its
+// last phase change to complete.
+func completedAt(root string, r *state.RecipeState) (time.Time, bool) {
+	if t, err := time.Parse(time.RFC3339Nano, r.ChangesRecordedAt); err == nil {
+		return t, true
+	}
+	entries, _ := state.ReadChangelog(root, r.ID)
+	for i := len(entries) - 1; i >= 0; i-- {
+		if e := entries[i]; e.Action == "phase" && strings.HasSuffix(e.Result, "→ complete") {
+			t, err := time.Parse(time.RFC3339Nano, e.Timestamp)
+			return t, err == nil
+		}
+	}
+	return time.Time{}, false
 }
 
 // fingerprintDrift reports how recipeID's code moved since the test run
@@ -197,7 +329,9 @@ func amendmentsOfFull(root, recipeID string) amendments {
 // was before the first such fix, unless it moved again after the last one.
 // ok=false: no judgement could be made, and nothing is said.
 func fingerprintDrift(root string, r *state.RecipeState, tr *state.TestResults, a amendments) (msg string, ok bool) {
-	if r.ChangesRecordedAt != "" {
+	// A build recipe records its changes too (bts #149), but its
+	// fingerprint stays its task files and the test run that covered them.
+	if r.ChangesRecordedAt != "" && r.Type == "fix" {
 		// A file a later recorded fix amending this one changed is judged
 		// against that fix's record.
 		var moved []string
