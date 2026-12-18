@@ -843,8 +843,9 @@ type mutationSpec struct {
 	Wrap string
 }
 
-// runOpts runs a command of the mutation in its copy with env, inside the
-// wrap when there is one, with the start file its wrapper touches.
+// runOpts runs the mutation's falsifier in its copy with env, inside the
+// wrap when there is one, with the start file its wrapper touches, which
+// it requires.  The teardown takes wrappedTeardownOpts.
 func (s mutationSpec) runOpts(env []string) shellOpts {
 	return wrappedFalsifierOpts(s.Wrap, env)
 }
@@ -949,10 +950,6 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 			return res, fmt.Errorf("%w; the falsifier was not run", err)
 		}
 	}
-	wrapper := ""
-	if s.Wrap != "" {
-		wrapper = warnSelfWrap(sink, s.Wrap, s.Command)
-	}
 	run, err := runShellCommandOpts(ctx, dir, s.Command, s.runOpts(env), s.TimeoutSec, sink)
 	if ctx.Err() != nil || (run != nil && run.Interrupted) {
 		return res, interrupted()
@@ -963,7 +960,7 @@ func runMutation(ctx context.Context, root, recipeID string, s mutationSpec, sin
 	}
 	tearDown()
 	output.Write(run.Output)
-	res.NoResult = notStarted(run, s.TimeoutSec, s.Command, s.Expect, wrapper)
+	res.NoResult = notStarted(run, s.TimeoutSec, s.Command, s.Expect)
 	// A run that is no result keeps its log apart, so the log of the run
 	// that stands stays readable.
 	logName := "mutation-" + s.Inv + ".log"
@@ -1014,11 +1011,13 @@ func runMutationTeardown(dir string, s mutationSpec, unmutated map[string][]byte
 		return fail("the mutation could not be undone in the copy, so it did not run: " + err.Error())
 	}
 	fmt.Fprintf(sink, "[bts] teardown in the copy, the mutation undone: %s\n", s.Teardown)
+	// The start file only picks the failure's words here, so the teardown
+	// runs without one bts cannot make (bts #336).
+	run, err := runShellCommandOpts(context.Background(), dir, s.Teardown, wrappedTeardownOpts(s.Wrap, env), s.TimeoutSec, sink)
 	wrapper := ""
-	if s.Wrap != "" {
-		wrapper = warnSelfWrap(sink, s.Wrap, s.Teardown)
+	if run != nil {
+		wrapper = run.Wrapper
 	}
-	run, err := runShellCommandOpts(context.Background(), dir, s.Teardown, s.runOpts(env), s.TimeoutSec, sink)
 	switch {
 	case err != nil:
 		return fail("it could not start: " + err.Error())

@@ -193,12 +193,51 @@ func RanNoTest(output []byte, exitCode int) string {
 	return r.none[0]
 }
 
+// The exact line shapes RanATest counts, each a whole line after colour
+// codes and carriage returns are taken out (bts #333).  pytest always
+// prints a duration with two decimals.
+var (
+	strictPytest   = regexp.MustCompile(`^(?:=+ )?(\d+ [a-z]+(?: [a-z]+)?(?:, \d+ [a-z]+(?: [a-z]+)?)*) in \d+\.\d\ds(?: \(\d+:\d\d:\d\d\))?(?: =+)?$`)
+	strictPytestN  = regexp.MustCompile(`(?:^|, )[1-9]\d* (?:passed|failed|errors?)(?:,|$)`)
+	strictGoPkg    = regexp.MustCompile(`^(?:ok  |FAIL)\t\S+\t(?:\d+\.\d+s|\(cached\))(?:\t.*)?$`)
+	strictGoTest   = regexp.MustCompile(`^\s*--- (?:PASS|FAIL): \S+ \(\d+\.\d\ds\)$`)
+	strictJest     = regexp.MustCompile(`^Tests:\s+((?:\d+ (?:failed|skipped|todo|passed), )+)\d+ total$`)
+	strictVitest   = regexp.MustCompile(`^\s*Tests\s{2,}(\d+ [a-z]+(?: \| \d+ [a-z]+)*) \(\d+\)$`)
+	strictJSRan    = regexp.MustCompile(`\b[1-9]\d* (?:passed|failed)\b`)
+	strictDotnet   = regexp.MustCompile(`^\s*(?:Passed|Failed)!\s+-\s+Failed:\s+(\d+),\s+Passed:\s+(\d+),\s+Skipped:\s+\d+,\s+Total:\s+\d+`)
+	carriageReturn = regexp.MustCompile(`\r`)
+)
+
 // RanATest reports whether a runner bts reads printed a summary counting a
-// test it executed: evidence that the command reached its tests, whatever
-// else ran around it (a wrapper that never touched its start file, bts
-// #83).  False when no runner bts reads printed one.
+// test it executed, in the runner's exact line shape: evidence that the
+// command reached its tests, whatever else ran around it (a wrapper that
+// never touched its start file, bts #83).  It is stricter than the reading
+// RanNoTest and FailedBeforeAssertion use, which catch a runner's words
+// wherever they stand: here a wrapper's own line that only reads like a
+// count (`FAIL lock held by pid 4242`, `1 error, gave up in 30s`) must not
+// pass for a test run (bts #333).  A line printed in a runner's exact
+// shape still counts.  False when no runner printed one.
 func RanATest(output []byte, exitCode int) bool {
-	return readTestRun(output, exitCode).ran
+	text := carriageReturn.ReplaceAllString(string(ansiEscape.ReplaceAll(output, nil)), "")
+	for _, line := range strings.Split(text, "\n") {
+		switch {
+		case strictGoPkg.MatchString(line), strictGoTest.MatchString(line):
+			return true
+		}
+		if m := strictPytest.FindStringSubmatch(line); m != nil && strictPytestN.MatchString(m[1]) {
+			return true
+		}
+		if m := strictJest.FindStringSubmatch(line); m != nil && strictJSRan.MatchString(m[1]) {
+			return true
+		}
+		if m := strictVitest.FindStringSubmatch(line); m != nil && strictJSRan.MatchString(m[1]) {
+			return true
+		}
+		if m := strictDotnet.FindStringSubmatch(line); m != nil && (m[1] != "0" || m[2] != "0") {
+			return true
+		}
+	}
+	return false
 }
 
 // NoTestFor is RanNoTest for a command whose test id is known (a

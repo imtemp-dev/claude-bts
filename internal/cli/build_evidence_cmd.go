@@ -337,11 +337,7 @@ func runRecordedOutput(root, recipeID, cmdStr string, timeoutSec int, logName st
 // expect is the test's id, when one is known.  noResult is why the run is
 // no result (notStarted), which the caller records nothing for.
 func runFalsifierRecorded(root, recipeID, cmdStr, expect, wrap string, timeoutSec int, logName string, sink io.Writer) (cr *state.CommandRun, out []byte, noResult string, err error) {
-	wrapper := ""
-	if wrap != "" {
-		wrapper = warnSelfWrap(sink, wrap, cmdStr)
-	}
-	judge := func(run *shellRun) string { return notStarted(run, timeoutSec, cmdStr, expect, wrapper) }
+	judge := func(run *shellRun) string { return notStarted(run, timeoutSec, cmdStr, expect) }
 	cr, run, noResult, err := runRecordedJudged(root, recipeID, cmdStr, timeoutSec, wrappedFalsifierOpts(wrap, nil), logName, sink, judge)
 	if err != nil {
 		return nil, nil, "", err

@@ -109,6 +109,12 @@ func testRunLineFor(tr *state.TestResults, timeoutSec int, run *shellRun) string
 // stoppedWaitingLine is the line for a run stopped before it signalled its
 // start: nothing was recorded, so the last recorded run stands.
 func stoppedWaitingLine(what string, run *shellRun, file string) string {
+	if run.Wrapper != "" {
+		// It never touched the file because its own wrapper waited on the
+		// lock (bts #335).
+		return fmt.Sprintf("[bts] %s stopped while waiting: no start signal ($%s) within the %ds --wait-timeout; nothing recorded in %s, the last recorded run stands: %s",
+			what, startedFileEnv, run.WaitSec, file, selfWrapNote(run))
+	}
 	return fmt.Sprintf("[bts] %s stopped while waiting: no start signal ($%s) within the %ds --wait-timeout; nothing recorded in %s, the last recorded run stands: "+
 		"have the command touch $%s once it holds what it waits for (a command that never touches it is stopped after --wait-timeout whatever --timeout says), "+
 		"raise --wait-timeout, or find what it waits on", what, startedFileEnv, run.WaitSec, file, startedFileEnv)
@@ -146,7 +152,7 @@ func executeTestRunWait(root, recipeID, cmdStr, framework string, timeoutSec, wa
 
 	formatBeforeRecord(root, timeoutSec)
 	before, _ := state.RecipeImplHash(root, recipeID)
-	run, err := runShellCommandOpts(context.Background(), root, cmdStr, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap}, timeoutSec, sink)
+	run, err := runShellCommandOpts(context.Background(), root, cmdStr, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap, SelfWrapFix: testRunSelfWrapFix}, timeoutSec, sink)
 	if err != nil {
 		return nil, nil, fmt.Errorf("run test command: %w", err)
 	}

@@ -624,7 +624,7 @@ func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []stri
 		return nil, nil, err
 	}
 	started := time.Now()
-	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap, NotReadySignal: true}, "prove-"+journey+".log", sink)
+	run, sr, err := runRecordedOpts(root, recipeID, cmdStr, timeoutSec, shellOpts{StartSignal: true, WaitSec: waitSec, Wrap: wrap, NotReadySignal: true, SelfWrapFix: proveRunSelfWrapFix}, "prove-"+journey+".log", sink)
 	if err != nil {
 		return nil, nil, err
 	}

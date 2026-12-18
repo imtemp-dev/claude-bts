@@ -491,7 +491,13 @@ Only the CLI writes it; never edit it by hand.
   and shows no test in its output records nothing, and so does a run whose
   command runs the wrapper again that timed out or failed with no test in
   its output: `check` and `mutate --rerun` keep the previous run, and the
-  others refuse it (bts #83).
+  others refuse it (bts #83).  A test shows only as a runner's summary in
+  its exact line shape, or as the test's id once the command, however a
+  wrapper quoted it, is taken out (bts #333).  bts warns before any
+  wrapped command (these, `test run`, `prove run`, `check generated`)
+  that names the wrapper itself; one reached through a script or make
+  target is not seen, so drop the wrapper from recorded commands and the
+  scripts they call (bts #334, #335).
 - `bts falsifier check {id}` reruns every falsifier and writes `green`;
   with `--red` it writes `red` again after the skeleton changed, except
   for a carried invariant, whose rerun is expected to pass and is written
