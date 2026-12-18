@@ -26,8 +26,8 @@ func Rename(dir, slug string) (string, *Feature, error) {
 	if err != nil {
 		return "", nil, err
 	}
-	if f.Schema > Schema {
-		return "", nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, Schema)
+	if f.Schema > FeatureSchema {
+		return "", nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, FeatureSchema)
 	}
 	num := idPrefix.FindString(f.ID)
 	if num == "" {

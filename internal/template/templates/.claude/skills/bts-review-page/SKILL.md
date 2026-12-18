@@ -273,9 +273,14 @@ and everything above applies with these differences:
   missing a field".
 - The brief's Delivery shape is what confirming the plan commits to: one
   draft pull request per item, where each starts or what it waits for,
-  the merge order and the restack after each merge.  Show its lines as bts
-  printed them (never reworded or recomputed), and draw each stacked
-  item's arrow as a stack on the item it stacks on.
+  the merge order and the restack after each merge; or, for a feature set
+  to `single-pr` (`bts feature delivery`), one draft pull request for the
+  whole feature with its items worked in turn on one branch.  Show its
+  lines as bts printed them (never reworded or recomputed), and draw each
+  stacked item's arrow as a stack on the item it stacks on.  When the user
+  asks for one pull request, it is that setting, not a page note against
+  the per-item lines: run `bts feature delivery <f> single-pr --answer
+  "<their words>"` and publish the page again.
 - `bts review attach --feature {f} --url <link>`.
 - Export rounds, notes and proposals to `.bts/local/features/{f}/review/export`.  A
   proposal targets `intent.md`, `contracts.md` or `plan`.  On Update plan, a

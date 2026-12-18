@@ -173,7 +173,7 @@ func TestDelivery(t *testing.T) {
 			if d.Restack != c.restack {
 				t.Errorf("restack = %v, want %v", d.Restack, c.restack)
 			}
-			if multi := d.PRs > 1; multi != strings.Contains(all, "One pull request for the whole feature is not offered") {
+			if multi := d.PRs > 1; multi != strings.Contains(all, "For one pull request for the whole feature instead: `bts feature delivery") {
 				t.Errorf("the one-PR line goes with more than one pull request:\n%s", all)
 			}
 		})

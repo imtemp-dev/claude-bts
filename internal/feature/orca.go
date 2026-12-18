@@ -126,6 +126,9 @@ const orcaBudget = 10 * time.Minute
 // its draft pull request.  Running it again changes nothing already in
 // step.  A feature dispatched to Multica is refused.
 func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
+	if f, err := Load(dir); err == nil && f.SinglePR() {
+		return nil, singlePRNotYet(f, "dispatch it through Orca")
+	}
 	if o.Agent == "" {
 		o.Agent = "claude"
 	}

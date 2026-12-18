@@ -19,6 +19,9 @@ const DeliveryFile = "delivery.txt"
 // confirmation, before anything has merged; the per-item draft lines of
 // `bts feature status` show what dispatch then did.
 type DeliveryShape struct {
+	// Mode is the feature's delivery: DeliveryPerItem when empty,
+	// DeliverySinglePR for one pull request for the whole feature.
+	Mode     string `json:"mode,omitempty"`
 	PRs      int    `json:"prs"`
 	Base     string `json:"base"`
 	MaxStack int    `json:"max_stack"`
@@ -106,6 +109,9 @@ func Delivery(f *Feature) *DeliveryShape {
 			decided[it.ID] = it.Decision.Kind
 		}
 	}
+	if f.SinglePR() {
+		return singleDelivery(f, plan, decided)
+	}
 	limit := f.StackLimit()
 	d := &DeliveryShape{Base: f.BaseBranch, MaxStack: limit}
 	// chain[id] is the unmerged stack an item's branch tops when it starts,
@@ -191,6 +197,62 @@ func Delivery(f *Feature) *DeliveryShape {
 		}
 	}
 	d.render(len(decided) > 0)
+	if d.PRs > 1 {
+		// The other mode, which the user may choose (bts #322).
+		d.Lines = append(d.Lines, fmt.Sprintf("  For one pull request for the whole feature instead: `bts feature delivery %s %s`.", f.ID, DeliverySinglePR))
+	}
+	return d
+}
+
+// singleDelivery is the shape of a feature that delivers as one pull
+// request (bts #322): the items not skipped or deferred are worked one
+// after another on one branch from the base branch, in plan order, and one
+// draft pull request carries them all.  Nothing stacks, restacks or merges
+// item by item.  plan is in stage order.
+func singleDelivery(f *Feature, plan []PlanItem, decided map[string]string) *DeliveryShape {
+	d := &DeliveryShape{Mode: DeliverySinglePR, Base: f.BaseBranch, MaxStack: f.StackLimit()}
+	width := 0
+	for _, p := range plan {
+		width = max(width, len(p.ID))
+	}
+	var worked []string
+	for _, p := range plan {
+		di := DeliveryItem{ID: p.ID, After: p.After}
+		var what string
+		switch k := decided[p.ID]; k {
+		case "skip":
+			di.Decision, what = k, "skipped: not in the pull request"
+		case "defer":
+			di.Decision, what = k, "deferred to later, outside this feature: not in the pull request"
+		default:
+			di.On = f.BaseBranch
+			what = "first, on the feature's branch from " + f.BaseBranch
+			if len(worked) > 0 {
+				what = "after " + worked[len(worked)-1] + ", on the same branch"
+			}
+			if len(di.After) > 0 {
+				what = fmt.Sprintf("waits for %s, another feature's, to merge into %s; then %s", andList(di.After), f.BaseBranch, what)
+			}
+			worked = append(worked, p.ID)
+		}
+		di.Line = fmt.Sprintf("  %-*s  %s", width, p.ID, what)
+		d.Items = append(d.Items, di)
+	}
+	switch {
+	case len(worked) == 0:
+		d.Lines = append(d.Lines, "Delivery: no pull request; every item is skipped or deferred.")
+	default:
+		d.PRs = 1
+		d.MergeOrder = [][]string{worked}
+		d.Lines = append(d.Lines, fmt.Sprintf("Delivery: 1 draft pull request for the whole feature, on one branch from %s with %s worked in turn, opened once the last of them completes; ready and merge stay yours.",
+			f.BaseBranch, plural(len(worked), "item")))
+	}
+	for _, it := range d.Items {
+		d.Lines = append(d.Lines, it.Line)
+	}
+	if len(worked) > 0 {
+		d.Lines = append(d.Lines, "  Dispatch and `bts feature pr` do not run a one-pull-request feature yet (bts #322): work the items by hand on one branch, in this order, and open the pull request with gh.")
+	}
 	return d
 }
 
@@ -261,7 +323,6 @@ func (d *DeliveryShape) render(decisions bool) {
 			line += "; each merge restacks the item stacked on it onto " + d.Base
 		}
 		d.Lines = append(d.Lines, line+".")
-		d.Lines = append(d.Lines, "  One pull request for the whole feature is not offered: plan the work as one item for that.")
 	}
 }
 

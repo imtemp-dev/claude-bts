@@ -56,7 +56,7 @@ func TestReadConfirmed_NewerSchemaSaysUpgrade(t *testing.T) {
 	if _, err := ReadConfirmed(dir, f); err == nil || !strings.Contains(err.Error(), "was changed after the user confirmed it") {
 		t.Fatalf("this build's schema: a changed confirmation: %v", err)
 	}
-	f.Schema = Schema + 1
+	f.Schema = FeatureSchema + 1
 	if _, err := ReadConfirmed(dir, f); err == nil || !strings.Contains(err.Error(), "upgrade bts") || strings.Contains(err.Error(), "changed after") {
 		t.Fatalf("a newer schema says to upgrade: %v", err)
 	}

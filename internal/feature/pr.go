@@ -852,6 +852,9 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 	if err != nil {
 		return nil, false, err
 	}
+	if pc.f.SinglePR() {
+		return nil, false, singlePRNotYet(pc.f, "open its one pull request")
+	}
 	if pc.r.Phase != terminalPhase(pc.r.Type) {
 		return nil, false, fmt.Errorf("%s is in phase %s: the pull request opens once the recipe completes", pc.r.ID, pc.r.Phase)
 	}
@@ -1489,6 +1492,9 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 	pc, err := loadPRContext(root, featureID, item)
 	if err != nil {
 		return nil, err
+	}
+	if pc.f.SinglePR() {
+		return nil, singlePRNotYet(pc.f, "restack its items")
 	}
 	it := pc.f.Item(item)
 	if it == nil {

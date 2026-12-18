@@ -24,6 +24,13 @@ import (
 // commits did, and drops them on a save).
 const Schema = 4
 
+// FeatureSchema is the newest feature.json this build knows.  5 added its
+// delivery (one pull request for the whole feature, bts #322): an older
+// build would drop it on a save and dispatch the items one pull request
+// each.  Only a feature.json that holds a delivery is written with 5
+// (schemaFor); claims, manifests and pull request records stay at Schema.
+const FeatureSchema = 5
+
 // File names inside a feature directory.
 const (
 	FeatureFile   = "feature.json"
@@ -66,6 +73,47 @@ type Feature struct {
 	// feature's dispatch saw merged into its base branch when that feature
 	// had not recorded the merge itself (bts #158).
 	AfterMerged map[string]*MergeRecord `json:"after_merged,omitempty"`
+	// Delivery is how the feature delivers its items: absent, one pull
+	// request per item; DeliverySinglePR, one for the whole feature (bts
+	// #322).  A setting, like the base branch and the stack depth, not part
+	// of the confirmed plan; set with `bts feature delivery`.
+	Delivery *DeliveryChoice `json:"delivery,omitempty"`
+}
+
+// DeliveryChoice is the delivery mode the user chose, with their words
+// once the plan was confirmed.
+type DeliveryChoice struct {
+	Mode   string `json:"mode"`
+	Answer string `json:"answer,omitempty"`
+	At     string `json:"at"`
+}
+
+// The delivery modes.
+const (
+	DeliveryPerItem  = "per-item"
+	DeliverySinglePR = "single-pr"
+)
+
+// SinglePR says whether the feature delivers as one pull request.
+func (f *Feature) SinglePR() bool {
+	return f != nil && f.Delivery != nil && f.Delivery.Mode == DeliverySinglePR
+}
+
+// DeliveryMode is the feature's delivery mode, DeliveryPerItem when unset.
+func (f *Feature) DeliveryMode() string {
+	if f.SinglePR() {
+		return DeliverySinglePR
+	}
+	return DeliveryPerItem
+}
+
+// singlePRNotYet refuses what this build cannot yet do for a feature that
+// delivers as one pull request.
+func singlePRNotYet(f *Feature, what string) error {
+	return fmt.Errorf("feature %s delivers as one pull request (bts feature delivery), and this bts cannot %s yet (bts #322): "+
+		"run its items by hand in one worktree and branch, in plan order, and open the pull request with gh; "+
+		"or deliver one pull request per item with `bts feature delivery %s %s --answer \"<the user's words>\"`",
+		f.ID, what, f.ID, DeliveryPerItem)
 }
 
 // Item is one planned piece of the feature, worked as one recipe.
@@ -221,8 +269,8 @@ func MutateWait(dir, action string, wait time.Duration, fn func(f *Feature) (str
 	if err != nil {
 		return nil, err
 	}
-	if f.Schema > Schema {
-		return nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, Schema)
+	if f.Schema > FeatureSchema {
+		return nil, fmt.Errorf("%s was written by a newer bts (schema %d, this build knows %d); upgrade bts before changing it", FeatureFile, f.Schema, FeatureSchema)
 	}
 	// Before fn, so what fn writes (a Multica brief naming the
 	// repository) already has the origin's key and URL.
@@ -296,9 +344,20 @@ func sameRepo(a, b string) bool {
 	return err == nil && r.Matches(a) && r.Matches(b)
 }
 
+// schemaFor is the schema feature.json is written with: FeatureSchema when
+// it holds what only that schema knows (a delivery), else Schema, so an
+// older build still changes a feature that delivers one pull request per
+// item.
+func schemaFor(f *Feature) int {
+	if f.Delivery != nil {
+		return FeatureSchema
+	}
+	return Schema
+}
+
 // save writes feature.json with its rev bumped and logs the change.
 func save(dir, action, detail string, f *Feature) error {
-	f.Schema = Schema
+	f.Schema = schemaFor(f)
 	f.Rev++
 	if err := state.WriteJSON(filepath.Join(dir, FeatureFile), f); err != nil {
 		return err
@@ -317,6 +376,8 @@ type CreateOptions struct {
 	Repo   *Repo
 	Base   string
 	Setup  string
+	// Delivery is DeliveryPerItem (or "") or DeliverySinglePR (bts #322).
+	Delivery string
 }
 
 // SetSetup records the command that makes a fresh checkout of the
@@ -379,6 +440,51 @@ func SetMaxStack(dir string, n int) error {
 	return err
 }
 
+// SetDelivery sets how the feature delivers its items: DeliveryPerItem or
+// DeliverySinglePR.  It is a setting, not part of the plan, so it needs no
+// new confirmation; once the plan is confirmed it needs the user's words
+// (answer), since the confirmation was shown the delivery shape.  It
+// changes only while the feature is open and nothing has been delivered or
+// dispatched: no attempt has a pull request and no Orca or Multica item is
+// recorded.
+func SetDelivery(dir, mode, answer string) error {
+	mode = strings.TrimSpace(mode)
+	if mode != DeliveryPerItem && mode != DeliverySinglePR {
+		return fmt.Errorf("the delivery is %s or %s, not %q", DeliveryPerItem, DeliverySinglePR, mode)
+	}
+	answer = strings.TrimSpace(answer)
+	_, err := Mutate(dir, "delivery", func(f *Feature) (string, error) {
+		if f.Closed != nil {
+			return "", fmt.Errorf("feature %s is %s; its delivery no longer changes", f.ID, f.Closed.Kind)
+		}
+		if f.DeliveryMode() == mode {
+			return "", ErrNoChange
+		}
+		if len(f.Confirmations) > 0 && answer == "" {
+			return "", fmt.Errorf("feature %s's plan is confirmed with its delivery shape: pass --answer with the user's words for the change", f.ID)
+		}
+		if f.Orca != nil && len(f.Orca.Items) > 0 || f.Multica != nil && len(f.Multica.Items) > 0 {
+			return "", fmt.Errorf("feature %s's items are already dispatched; its delivery no longer changes", f.ID)
+		}
+		for i := range f.Items {
+			if pr, _ := itemPR(dir, &f.Items[i]); pr != nil {
+				return "", fmt.Errorf("item %s of %s already has a pull request (%s); its delivery no longer changes", f.Items[i].ID, f.ID, pr.URL)
+			}
+		}
+		if mode == DeliveryPerItem {
+			f.Delivery = nil
+		} else {
+			f.Delivery = &DeliveryChoice{Mode: mode, Answer: answer, At: now()}
+		}
+		detail := "delivery: " + mode
+		if answer != "" {
+			detail += " (" + answer + ")"
+		}
+		return detail, nil
+	})
+	return err
+}
+
 // SetupFor is the setup command of the feature a recipe is bound to, or
 // "".  A Multica worktree's settings are written fresh by bts init, so the
 // feature is where an item's worktree learns how to make the project
@@ -434,12 +540,22 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 			return "", nil, false, fmt.Errorf("--slug: %s", why)
 		}
 	}
+	o.Delivery = strings.TrimSpace(o.Delivery)
+	if o.Delivery != "" && o.Delivery != DeliveryPerItem && o.Delivery != DeliverySinglePR {
+		return "", nil, false, fmt.Errorf("--delivery is %s or %s, not %q", DeliveryPerItem, DeliverySinglePR, o.Delivery)
+	}
 	if t := strings.TrimSpace(o.Ticket); t != "" {
 		dirs, _ := All()
 		for _, d := range dirs {
 			// The key a feature was made under, which may be the local
 			// one from before the repository had an origin (bts #137).
 			if g, err := Load(d); err == nil && g.Ticket == t && o.Repo.Matches(g.Repo.Key) && g.Closed == nil {
+				// The existing feature is returned as it is: a --delivery
+				// it does not have is refused, not dropped.
+				if o.Delivery != "" && o.Delivery != g.DeliveryMode() {
+					return "", nil, false, fmt.Errorf("feature %s already exists for ticket %s and delivers %s; change it with `bts feature delivery %s %s`",
+						g.ID, t, g.DeliveryMode(), g.ID, o.Delivery)
+				}
 				return d, g, true, nil
 			}
 		}
@@ -463,6 +579,10 @@ func Create(o CreateOptions) (dir string, f *Feature, existed bool, err error) {
 		CreatedAt:  now(),
 		Items:      []Item{},
 	}
+	if o.Delivery == DeliverySinglePR {
+		f.Delivery = &DeliveryChoice{Mode: DeliverySinglePR, At: f.CreatedAt}
+	}
+	f.Schema = schemaFor(f)
 	if err := state.WriteJSON(filepath.Join(dir, FeatureFile), f); err != nil {
 		return "", nil, false, err
 	}
@@ -673,8 +793,8 @@ func ReadConfirmed(dir string, f *Feature) (*Snapshot, error) {
 		// A newer bts may hash plan fields this build does not know, so
 		// its plan reads as changed here (bts #265).  An intent or a
 		// contracts file that changed is changed whatever wrote it.
-		if f.Schema > Schema && len(bad) == 1 && bad[0] == PlanFile {
-			return nil, fmt.Errorf("confirmation %d of %s was written by a newer bts (schema %d, this build knows %d), whose plan this build cannot check; upgrade bts", c.N, f.ID, f.Schema, Schema)
+		if f.Schema > FeatureSchema && len(bad) == 1 && bad[0] == PlanFile {
+			return nil, fmt.Errorf("confirmation %d of %s was written by a newer bts (schema %d, this build knows %d), whose plan this build cannot check; upgrade bts", c.N, f.ID, f.Schema, FeatureSchema)
 		}
 		return nil, fmt.Errorf("confirmation %d was changed after the user confirmed it (%s in %s); restore it, or change the working copies and confirm again", c.N, strings.Join(bad, ", "), cdir)
 	}

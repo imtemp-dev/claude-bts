@@ -37,6 +37,8 @@ func init() {
 	featureCreateCmd.Flags().String("repo", "", "The repository's remote URL, when not run inside it")
 	featureCreateCmd.Flags().String("base", "", "Base branch (default: origin/HEAD, else main)")
 	featureCreateCmd.Flags().String("setup", "", "Command that makes a fresh checkout runnable (a dependency install); every item's copies run it")
+	featureCreateCmd.Flags().String("delivery", "", "per-item (default: one draft pull request per item) or single-pr (one for the whole feature); see bts feature delivery")
+	featureDeliveryCmd.Flags().String("answer", "", "The user's words; needed once the plan is confirmed")
 	featureListCmd.Flags().Bool("json", false, "JSON output")
 	featureStatusCmd.Flags().Bool("json", false, "JSON output (derived states, for review pages)")
 	featureStatusCmd.Flags().Bool("orca", false, "With --json: also read the feature's Orca run live as orca_live (this session's hold on it, coordinator mail, workers; 10 s at most); the text output always does")
@@ -62,7 +64,7 @@ func init() {
 	featureItemCmd.AddCommand(featureItemAddCmd, featureItemEditCmd, featureItemRemoveCmd, featureItemSkipCmd, featureItemDeferCmd, featureItemReleaseCmd, featureItemRestoreCmd)
 	featureCmd.AddCommand(featureCreateCmd, featureListCmd, featureStatusCmd, featurePathCmd, featureItemCmd,
 		featureConfirmCmd, featureNextCmd, featureContextCmd, featureHarvestCmd, featureReconcileCmd,
-		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd, featureMaxActiveCmd, featureRenameCmd)
+		featureCloseCmd, featureCancelCmd, featureSetupCmd, featureStackDepthCmd, featureMaxActiveCmd, featureRenameCmd, featureDeliveryCmd)
 	featureRenameCmd.Flags().String("slug", "", "The new slug: lowercase words joined by dashes")
 	featureSetupCmd.Flags().Bool("clear", false, "Remove the feature's setup")
 	featureSetupCmd.Flags().String("teardown", "", "Command run in each of an item's mutation copies after the run, with the mutation undone, e.g. a reset of a database the worktrees share; \"\" clears it")
@@ -130,6 +132,7 @@ var featureCreateCmd = &cobra.Command{
 		base, _ := cmd.Flags().GetString("base")
 		setup, _ := cmd.Flags().GetString("setup")
 		slug, _ := cmd.Flags().GetString("slug")
+		delivery, _ := cmd.Flags().GetString("delivery")
 		repo, err := repoForCreate(repoFlag)
 		if err != nil {
 			return err
@@ -138,7 +141,7 @@ var featureCreateCmd = &cobra.Command{
 			cwd, _ := os.Getwd()
 			base = feature.DefaultBase(cwd)
 		}
-		dir, f, existed, err := feature.Create(feature.CreateOptions{Title: title, Slug: slug, Ticket: ticket, Repo: repo, Base: base, Setup: setup})
+		dir, f, existed, err := feature.Create(feature.CreateOptions{Title: title, Slug: slug, Ticket: ticket, Repo: repo, Base: base, Setup: setup, Delivery: delivery})
 		if err != nil {
 			return err
 		}
@@ -489,6 +492,50 @@ n it prints the limit.`,
 			fmt.Fprintf(os.Stderr, "[bts] %s: max active %d recorded, but not applied: the feature runs on Multica, whose dispatch starts every ready item\n", args[0], n)
 		default:
 			fmt.Fprintf(os.Stderr, "[bts] %s: at most %d items in flight; dispatch queues the rest\n", args[0], n)
+		}
+		return nil
+	},
+}
+
+var featureDeliveryCmd = &cobra.Command{
+	Use:   "delivery <feature> [per-item|single-pr]",
+	Short: "Print or set whether the feature delivers one draft pull request per item or one for the whole feature",
+	Long: `per-item (the default): each item's recipe opens its own draft pull request, stacked on an
+unmerged dependency's branch where the plan allows.  single-pr: the items are worked one
+after another on one branch, and one draft pull request carries the whole feature; splitting
+into items still orders the work and its review (bts #322).
+
+The delivery is a setting, not part of the plan: changing it needs no new confirmation, but
+once the plan is confirmed it needs the user's words (--answer), since the confirmation showed
+the delivery shape.  It changes only while the feature is open and nothing is dispatched or
+has a pull request.  Dispatch and bts feature pr do not run a single-pr feature yet: work its
+items by hand on one branch.  With no mode it prints the mode.`,
+	Args: cobra.RangeArgs(1, 2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		dir, err := feature.Find(args[0])
+		if err != nil {
+			return err
+		}
+		if len(args) == 1 {
+			f, err := feature.Load(dir)
+			if err != nil {
+				return err
+			}
+			fmt.Println(f.DeliveryMode())
+			return nil
+		}
+		answer, _ := cmd.Flags().GetString("answer")
+		if err := feature.SetDelivery(dir, args[1], answer); err != nil {
+			return err
+		}
+		fmt.Fprintf(os.Stderr, "[bts] %s delivers %s\n", args[0], strings.TrimSpace(args[1]))
+		if f, err := feature.Load(dir); err == nil {
+			if d := feature.Delivery(f); d != nil {
+				fmt.Fprintln(os.Stderr, "[bts] the plan now delivers:")
+				for _, l := range d.Lines {
+					fmt.Fprintln(os.Stderr, "  "+l)
+				}
+			}
 		}
 		return nil
 	},

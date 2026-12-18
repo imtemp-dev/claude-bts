@@ -170,7 +170,7 @@ func TestConfirmChecksPinsAndPends(t *testing.T) {
 
 func TestMutateRefusesNewerSchema(t *testing.T) {
 	dir, f := newFeature(t)
-	f.Schema = Schema + 1
+	f.Schema = FeatureSchema + 1
 	if err := state.WriteJSON(filepath.Join(dir, FeatureFile), f); err != nil {
 		t.Fatal(err)
 	}

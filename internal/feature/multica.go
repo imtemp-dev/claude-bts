@@ -164,6 +164,9 @@ func Publish(dir, manager, worker string) (*MulticaLink, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	if f.SinglePR() {
+		return nil, false, singlePRNotYet(f, "publish it to Multica")
+	}
 	if f.Multica != nil && f.Multica.Parent != "" {
 		return f.Multica, true, nil
 	}
@@ -345,6 +348,9 @@ var closedStatuses = map[string]bool{"done": true, "cancelled": true}
 // step.  Pull request states are read before it takes the feature lock; a
 // failure part way saves what it did on Multica before the failure.
 func Dispatch(dir string) ([]Action, error) {
+	if f, err := Load(dir); err == nil && f.SinglePR() {
+		return nil, singlePRNotYet(f, "dispatch it through Multica")
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), multicaBudget)
 	defer cancel()
 	prs := readPRStates(dir)
