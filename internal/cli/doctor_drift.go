@@ -160,6 +160,20 @@ func amendmentsOfFull(root, recipeID string) amendments {
 			}
 		}
 	}
+	// This recipe's own files: its code files and every file its wireframe
+	// plans (a task list does not name a file the wireframe created and a
+	// fix deleted).
+	own := map[string]bool{}
+	for _, f := range engine.CodeFiles(root, recipeID) {
+		own[f] = true
+	}
+	if data, err := os.ReadFile(filepath.Join(state.RecipeDir(root, recipeID), "wireframe.md")); err == nil {
+		for _, k := range engine.ParseWireframeFileTable(string(data)) {
+			if f := filepath.ToSlash(filepath.Clean(strings.TrimSpace(k.Path))); f != "" && f != "." {
+				own[f] = true
+			}
+		}
+	}
 	for _, r := range fixes {
 		if r.Phase != "complete" {
 			if r.Phase != "cancelled" {
@@ -175,10 +189,18 @@ func amendmentsOfFull(root, recipeID string) amendments {
 			a.recorded = append(a.recorded, r)
 			continue
 		}
+		// A fix that answers by its tasks.json answers for this recipe only
+		// when one of its task files is this recipe's: one that named it
+		// and touched none of its files leaves its drift as it was (bts
+		// #312).
+		// It answers only for those of its files that are this recipe's,
+		// and with no hashes to judge them by, for the whole fingerprint
+		// (byTasks): the residual a recorded fix does not have.
 		if ts, terr := state.LoadTaskState(root, r.ID); terr == nil {
 			for _, t := range ts.Tasks {
-				if strings.TrimSpace(t.File) != "" {
-					a.answered[filepath.ToSlash(filepath.Clean(t.File))] = true
+				f := filepath.ToSlash(filepath.Clean(strings.TrimSpace(t.File)))
+				if f != "" && f != "." && own[f] {
+					a.answered[f] = true
 					a.byTasks = true
 				}
 			}
@@ -229,8 +251,11 @@ func fingerprintDrift(root string, r *state.RecipeState, tr *state.TestResults, 
 		}
 		return fmt.Sprintf("the code under %s changed after it completed: its last test run covered %s, the code is now %s", r.ID, shortHash(tr.ImplHash), shortHash(current)), true
 	}
-	// Only recorded fixes, and a recipe fingerprinted by its task files:
-	// anything else is left as before (bts #312).
+	// Only recorded fixes, and a recipe fingerprinted by its task files.  A
+	// fix that answers by its tasks.json and touched one of this recipe's
+	// files has no hashes to judge by, so no verdict is given: that residual
+	// stays (bts #312).  One that touched none of its files never reaches
+	// here (amendmentsOfFull).
 	ts, err := state.LoadTaskState(root, r.ID)
 	if a.byTasks || err != nil {
 		return "", false

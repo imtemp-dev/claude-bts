@@ -44,10 +44,13 @@ bts recipe create --type fix --topic "$ARGUMENTS" --ref <related recipe>
 ```
 When the fix changes the code of a completed recipe (a review after
 completion, a later bug in it), create it with `--amends <that recipe>`
-instead: the completed recipe's documents stay sealed, never edited; this
-recipe's fix-spec states which of its invariants the change retires,
-narrows or restates; and once this recipe completes, its records answer
-for the files it touched, so `bts doctor` stops reporting them as drift.
+instead, repeated once for each completed recipe whose code it changes
+(`--amends r-a --amends r-b`): the completed recipes' documents stay
+sealed, never edited; this recipe's fix-spec states which of their
+invariants the change retires, narrows or restates; and once this recipe
+completes, its records answer for the files it touched, so `bts doctor`
+stops reporting them as drift.  Name only recipes whose files the fix
+changes: a recipe none of whose files it touched keeps its drift warning.
 Use the output as recipe ID for all subsequent commands.
 
 ## Step 1: Diagnose
