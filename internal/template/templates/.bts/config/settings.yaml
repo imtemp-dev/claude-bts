@@ -251,9 +251,13 @@ run:
                                  # {cmd} stands alone, never inside quotes; the record keeps the
                                  # command as given. The wrapper owns the lock: a wrapped command must
                                  # not run the wrapper again, a recorded falsifier or teardown
-                                 # included (bts warns, and does not record such a run that timed
-                                 # out, or failed with no test in its output). It touches
-                                 # $BTS_STARTED_FILE once it holds the lock (a flock wrap from an
+                                 # included, nor call a script or make target that does (bts warns
+                                 # for each wrapped command that names the wrapper itself, and does
+                                 # not record such a falsifier run that timed out, or failed with no
+                                 # test in its output; one reached through a script is not seen):
+                                 # drop the wrapper from recorded commands and the scripts they
+                                 # call. It touches $BTS_STARTED_FILE as its last step before the
+                                 # command, once it holds the lock (a flock wrap from an
                                  # inner shell: flock /tmp/db.lock sh -c 'touch "$BTS_STARTED_FILE";
                                  # exec sh -c "$1"' sh {cmd}), releases the lock when it ends (flock
                                  # does, even killed; a mkdir lock needs trap 'exit 143' TERM beside
@@ -266,7 +270,9 @@ run:
                                  # a mutation printing it reads as killed). A falsifier run that did
                                  # not pass and ended before the wrapper touched the file is not
                                  # recorded, unless its output, less the command, shows its test ran
-                                 # (a runner bts reads counted it, or its id is there). In a mutation's
+                                 # (a runner's summary in its exact line shape, or the test's id; a
+                                 # wrapper's own give-up line does not count). A teardown runs even
+                                 # when bts cannot make the start file. In a mutation's
                                  # copy, a wrapper named by a path relative to the project is the
                                  # copy's file, run there, and the copy holds what git lists, with no
                                  # .git or .bts: the wrapper finds its lock by a path that does not

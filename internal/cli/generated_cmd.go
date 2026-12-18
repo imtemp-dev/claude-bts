@@ -115,9 +115,14 @@ func executeGeneratedCheck(root, recipeID string, timeoutSec int, sink io.Writer
 	g := &state.GeneratedRun{Files: paths}
 	for i, c := range engine.GenerateRowCommands(rows) {
 		fmt.Fprintf(sink, "\n[bts] generator: %s\n", c)
-		run, _, err := runRecordedOpts(root, recipeID, c, timeoutSec, shellOpts{Wrap: wrap, StartSignal: wrap != ""}, fmt.Sprintf("generated-%d.log", i+1), sink)
+		run, sr, err := runRecordedOpts(root, recipeID, c, timeoutSec, shellOpts{Wrap: wrap, StartSignal: wrap != "", SelfWrapFix: generatedSelfWrapFix}, fmt.Sprintf("generated-%d.log", i+1), sink)
 		if err != nil {
 			return nil, err
+		}
+		if !run.Passed() && sr != nil && sr.Wrapper != "" {
+			// Its own wrapper, not the generator, is the likely failure
+			// (bts #335).
+			fmt.Fprintf(sink, "[bts] generator failed: %s\n", selfWrapNote(sr))
 		}
 		g.Runs = append(g.Runs, run)
 		// A later generator usually reads an earlier one's output (types
