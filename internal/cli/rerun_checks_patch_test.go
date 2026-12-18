@@ -60,11 +60,11 @@ func TestMutateRerun_APatchAFirstRunWouldRefuseIsNotRerun(t *testing.T) {
 		t.Errorf("INV-002's rerun is recorded: %+v", ev.Falsifiers["INV-002"].Mutation)
 	}
 	want := "the stored patch " + stored + " is the one its run recorded, but a first run would no longer take it: " +
-		"the patch changes none of the recipe's code files (src/relay.py); break the guard where the code enforces the invariant.  " +
+		"the patch changes none of the recipe's code files or the files it changed since its start (what it changed is unknown here: the recipe has no recorded start) (src/relay.py); break the guard where the code enforces the invariant.  " +
 		"The recipe's code files, or what bts reads as a test, changed since that run.  " +
-		"Break the guard again in a new patch against a code file the recipe lists (its tasks, else its wireframe's File Structure rows), from the project root: " +
+		"Break the guard again in a new patch against a code file the recipe lists (its tasks, else its wireframe's File Structure rows) or changed since its start, from the project root: " +
 		"`bts falsifier mutate " + id + " --inv INV-001 --patch <file> --expect " + inv001TestID + " --setup '" + setup + "' --teardown '" + teardown + "'`; " +
-		"if the guard now lives in a file the recipe does not list, add that file to its tasks first; " +
+		"if the guard now lives in a file the recipe neither lists nor changed, add that file to its tasks first; " +
 		"or record `--not-mutable \"<reason>\"` if no code guard is left"
 	var nr *notRerunError
 	if !errors.As(err, &nr) || nr.reasons["INV-001"] != want {

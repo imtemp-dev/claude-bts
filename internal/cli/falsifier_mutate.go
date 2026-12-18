@@ -629,8 +629,8 @@ func patchNoLongerTaken(root, recipeID, inv, stored string, refused error, expec
 	cmd := mutateCommand(root, recipeID, inv, "<file>", expect, setup, teardown)
 	return fmt.Sprintf("the stored patch %s is the one its run recorded, but a first run would no longer take it: %v.  "+
 		"The recipe's code files, or what bts reads as a test, changed since that run.  "+
-		"Break the guard again in a new patch against a code file the recipe lists (its tasks, else its wireframe's File Structure rows), from the project root: `%s`; "+
-		"if the guard now lives in a file the recipe does not list, add that file to its tasks first; "+
+		"Break the guard again in a new patch against a code file the recipe lists (its tasks, else its wireframe's File Structure rows) or changed since its start, from the project root: `%s`; "+
+		"if the guard now lives in a file the recipe neither lists nor changed, add that file to its tasks first; "+
 		"or record `--not-mutable \"<reason>\"` if no code guard is left",
 		storedPatchPath(root, stored), refused, cmd)
 }
@@ -756,10 +756,48 @@ func checkMutationPatch(root, recipeID string, patch []byte) ([]string, error) {
 			touchesCode = true
 		}
 	}
-	if !touchesCode {
-		return nil, fmt.Errorf("the patch changes none of the recipe's code files (%s); break the guard where the code enforces the invariant", strings.Join(files, ", "))
+	if touchesCode {
+		return files, nil
 	}
-	return files, nil
+	// A file the recipe changed since its start counts too: a review or
+	// interrogate fix adds files its tasks never named, and a fix recipe
+	// names none (bts #150).  A test was refused above.
+	changed, why := recipeChangedFiles(root, recipeID)
+	for _, p := range files {
+		if changed[p] {
+			return files, nil
+		}
+	}
+	return nil, fmt.Errorf("the patch changes none of the recipe's code files or the files it changed since its start%s (%s); break the guard where the code enforces the invariant", why, strings.Join(files, ", "))
+}
+
+// recipeChangedFiles is the set of files the recipe changed since its
+// start: recorded at its completion when complete, else the live diff in
+// this checkout.  A completed recipe with no record has none: a live diff
+// would name later work.  why says, for a refusal, when no diff could be
+// trusted.
+func recipeChangedFiles(root, recipeID string) (map[string]bool, string) {
+	set := map[string]bool{}
+	r, err := state.LoadRecipeState(root, recipeID)
+	if err != nil {
+		return set, ""
+	}
+	var changes []state.FileChange
+	switch {
+	case r.Phase == "complete" && r.ChangesRecordedAt != "":
+		changes = r.ChangedFiles
+	case r.Phase == "complete":
+		return set, ""
+	default:
+		_, changes, err = state.ChangedSinceStart(root, recipeID)
+		if err != nil {
+			return set, fmt.Sprintf(" (what it changed is unknown here: %v)", err)
+		}
+	}
+	for _, c := range changes {
+		set[filepath.ToSlash(filepath.Clean(c.Path))] = true
+	}
+	return set, ""
 }
 
 // looksLikeDiffText reports whether a --patch (falsifier mutate) or
