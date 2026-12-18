@@ -304,7 +304,7 @@ func RecipeChanges(root, recipeID string) ([]FileChange, error) {
 }
 
 // RecordFixChanges records on r the files it changed since its start, for
-// FIX DONE, before r is saved.  With no start that can be trusted it
+// FIX DONE and IMPLEMENT DONE (bts #149), before r is saved.  With no start that can be trusted it
 // records nothing and says why: the recipe completes as before.
 func RecordFixChanges(root string, r *RecipeState) error {
 	r.ChangedFiles, r.ChangesRecordedAt = nil, ""

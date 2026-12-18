@@ -39,8 +39,9 @@ type RecipeState struct {
 	// which ChangedSinceStart reads what the recipe changed (bts #313).
 	StartSHA   string            `json:"start_sha,omitempty"`
 	StartDirty map[string]string `json:"start_dirty,omitempty"`
-	// ChangedFiles are the files a fix recipe changed, recorded at FIX DONE
-	// at ChangesRecordedAt; an empty list with a time recorded none.
+	// ChangedFiles are the files a fix or build recipe changed, recorded at
+	// FIX DONE or IMPLEMENT DONE (bts #149) at ChangesRecordedAt; an empty
+	// list with a time recorded none.
 	ChangedFiles      []FileChange `json:"changed_files,omitempty"`
 	ChangesRecordedAt string       `json:"changes_recorded_at,omitempty"`
 	// OwnerSession is the Claude Code session that works the recipe: the

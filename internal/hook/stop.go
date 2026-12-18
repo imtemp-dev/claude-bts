@@ -872,8 +872,14 @@ func (h *stopHandler) handleImplementDone(root string, recipe *state.RecipeState
 		}
 	}
 
-	// All clear — mark as complete
+	// All clear — mark as complete, with the files the recipe changed (bts
+	// #149): a later item of its feature that changes one of them is
+	// judged against this record, and another item's record answers for
+	// this recipe's files.  With no start to diff from, none are recorded.
 	prevPhase := recipe.Phase
+	if err := state.RecordFixChanges(root, recipe); err != nil {
+		fmt.Fprintf(errW(), "[bts] %s's changed files are not recorded: %v\n", recipe.ID, err)
+	}
 	recipe.Phase = "complete"
 	if err := state.SaveRecipeState(root, recipe); err != nil {
 		return nil, fmt.Errorf("save recipe state: %w", err)
