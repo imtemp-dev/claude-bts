@@ -134,12 +134,20 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// Check for multiple active recipes
+	// Check for multiple active recipes.  One merged in from another
+	// worktree is that worktree's, and cancelling it here is refused (bts
+	// #316): it is named, not counted.
 	activeCount := 0
+	var arrived []string
 	for _, r := range recipes {
-		if r.Phase != "finalize" && r.Phase != "complete" && r.Phase != "cancelled" && r.Phase != "" {
-			activeCount++
+		if !state.InProgress(r.Phase) {
+			continue
 		}
+		if state.Arrived(root, r) {
+			arrived = append(arrived, r.ID)
+			continue
+		}
+		activeCount++
 	}
 
 	totalErrors, totalWarnings := 0, len(clashes)
@@ -147,9 +155,12 @@ func runDoctor(cmd *cobra.Command, args []string) error {
 
 	if activeCount > 1 {
 		fmt.Printf("\n⚠ %d active recipes found (expected 1)\n", activeCount)
-		fmt.Println("  → Cancel inactive recipes with 'bts recipe cancel'")
+		fmt.Println("  → Cancel the ones no longer worked with 'bts recipe cancel <id>'")
 		totalWarnings++
-		quickFixes = append(quickFixes, "bts recipe cancel")
+		quickFixes = append(quickFixes, "bts recipe cancel <id>")
+	}
+	if len(arrived) > 0 {
+		fmt.Printf("\nℹ In progress in another worktree, merged in here and left alone: %s\n", strings.Join(arrived, ", "))
 	}
 
 	for _, recipe := range recipes {

@@ -113,6 +113,29 @@ func unresolvedRecipeReason(marker string, dirErr error, bad []state.UnreadableR
 		engine.MarkerLabel(marker), strings.Join(why, "; "), fix)
 }
 
+// arrivedMarkerReason refuses a completion marker when no recipe of this
+// worktree is open and some that came in from another worktree are, or ""
+// when none did.
+func arrivedMarkerReason(root, marker string) string {
+	arrived := state.RecipesArrived(root)
+	if len(arrived) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(arrived))
+	ways := make([]string, 0, len(arrived))
+	for _, r := range arrived {
+		ids = append(ids, fmt.Sprintf("%s (phase %s)", r.ID, r.Phase))
+		way := state.ArrivedWayOn(root, r)
+		if state.Lost(root, r) { // the way on takes it back
+			way += "; once it is taken back, end the turn with the marker again"
+		}
+		ways = append(ways, fmt.Sprintf("%s: %s.", r.ID, way))
+	}
+	return fmt.Sprintf("The %s marker was not applied: no recipe of this worktree is open, and %s read as merged in from another worktree, "+
+		"so this session completed nothing. Leave the marker out. %s",
+		engine.MarkerLabel(marker), strings.Join(ids, ", "), strings.Join(ways, " "))
+}
+
 // syncFeatureStore syncs every feature-bound recipe whose snapshot is
 // behind.  Never fatal: the store reports, it does not gate.  A recipe
 // whose ended attempt later attempts superseded is refused by every sync,
@@ -132,6 +155,7 @@ func syncFeatureStore(root string) {
 // and returns the raw decision, before the block budget is applied.
 func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error) {
 	h.applied = nil
+	adoptOwnRecipes(root, input.SessionID)
 	recipe, err := state.ActiveRecipeFor(root, input.SessionID)
 	if err != nil || recipe == nil {
 		// No active recipe as far as bts can read.  A recipe.json that
@@ -153,8 +177,19 @@ func (h *stopHandler) decide(root string, input *HookInput) (*HookOutput, error)
 				return blockOutput(why), nil
 			}
 		}
-		// Check for finalized recipe (ready for implementation)
+		// Recipes merged in from another worktree are left alone here, so
+		// a marker meant for one of them would pass as if no recipe were
+		// running: one this session believes it works, its record of this
+		// worktree lost, would look completed (bts #316).
+		// A finalized spec of this worktree still to be implemented is
+		// open work too, and the marker goes on as it did before.
 		finalized, _ := state.GetFinalizedRecipe(root)
+		if marker := firstCompletionMarker(input.MarkerText()); marker != "" && (finalized == nil || !state.Unfinished(finalized)) {
+			if why := arrivedMarkerReason(root, marker); why != "" {
+				return blockOutput(why), nil
+			}
+		}
+		// Check for finalized recipe (ready for implementation)
 		if finalized != nil {
 			if back := engine.DoneWayBack(root, finalized); back != "" {
 				fmt.Fprintf(errW(), "[bts] %s was moved past DONE without its gate: run `%s`, then the DONE marker runs its gate.\n", finalized.ID, back)

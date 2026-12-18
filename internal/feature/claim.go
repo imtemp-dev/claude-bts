@@ -210,6 +210,14 @@ func BeginClaim(req ClaimRequest) (*Claimed, error) {
 	if fin, _ := state.GetFinalizedRecipe(req.Root); fin != nil && terminalPhase(fin.Type) != "finalize" {
 		return nil, fmt.Errorf("this worktree already works recipe %s (finalized, not yet implemented); one item per worktree", fin.ID)
 	}
+	// A recipe that reads as merged in while its item's claim names this
+	// worktree and its attempt is open is most likely this worktree's own,
+	// its record here lost with .bts/local (bts #316).  A copy of an
+	// attempt that ended holds nothing: the item is retried here anew.
+	if r := state.LostRecipe(req.Root); r != nil {
+		return nil, fmt.Errorf("item %s's claim names this worktree for recipe %s (phase %s), which reads as merged in from another worktree; "+
+			"one item per worktree.  %s", r.FeatureItem, r.ID, r.Phase, state.ArrivedWayOn(req.Root, r))
+	}
 
 	c := &Claimed{Dir: dir, Feature: f, Item: *pi, Kind: "build", RecipeType: pi.Type, Express: pi.Express, Confirmation: n}
 	if is.done != nil {

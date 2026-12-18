@@ -25,7 +25,7 @@ func refreshTemplatesBeforeCreate(root string) {
 	if err != nil {
 		return
 	}
-	if active, _ := state.GetActiveRecipe(root); active != nil {
+	if active, _ := state.GetActiveRecipe(root); active != nil || state.LostRecipe(root) != nil {
 		return
 	}
 	current := version.GetTemplateVersion()

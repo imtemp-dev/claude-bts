@@ -50,6 +50,12 @@ type RecipeState struct {
 	// sessions in the project get no gates and are metered as observers.
 	// Empty (every recipe made before this field) means any session.
 	OwnerSession string `json:"owner_session,omitempty"`
+	// Origin is the worktree that works the recipe: its WorktreeID when
+	// `bts recipe create` or `bts recipe claim` ran (origin.go).  A recipe
+	// whose Origin is another worktree's came in with a merge or a rebase
+	// (Arrived), and this worktree leaves it alone (bts #316).  Empty on a
+	// recipe made before this field.
+	Origin string `json:"origin,omitempty"`
 	// Mode is how much fixed process a build recipe runs (feature #132):
 	// "" for the full recipe; ModeExpress for a small change (`bts recipe
 	// create --type build --express`), which skips the architect's runners
@@ -722,9 +728,9 @@ func LastVerifyEntry(root, recipeID string) (*VerifyLogEntry, error) {
 	return &last, nil
 }
 
-// GetActiveRecipe finds the currently active recipe, if any: the first in
-// progress, by directory name.  A hook that knows its session resolves
-// with ActiveRecipeFor instead.
+// GetActiveRecipe finds the currently active recipe, if any: the first of
+// this worktree's in progress, by directory name.  A hook that knows its
+// session resolves with ActiveRecipeFor instead.
 func GetActiveRecipe(root string) (*RecipeState, error) {
 	open, err := RecipesInProgress(root)
 	if err != nil || len(open) == 0 {
@@ -739,10 +745,38 @@ func InProgress(phase string) bool {
 	return phase != "finalize" && phase != "complete" && phase != "cancelled" && phase != ""
 }
 
-// RecipesInProgress lists the readable recipes in progress, by directory
-// name.  Recipes are tracked in git, so one merged in from another
-// worktree's branch is listed here too.
+// RecipesInProgress lists this worktree's readable recipes in progress, by
+// directory name.  Recipes are tracked in git, so one merged in unfinished
+// from another worktree's branch is in the directory too; it is left out
+// (Arrived), and listed by RecipesArrived.
 func RecipesInProgress(root string) ([]*RecipeState, error) {
+	all, err := allInProgress(root)
+	var open []*RecipeState
+	for _, r := range all {
+		if !Arrived(root, r) {
+			open = append(open, r)
+		}
+	}
+	return open, err
+}
+
+// RecipesArrived lists the unfinished recipes that came into this worktree
+// from another one (Arrived).  A finished analyze or design recipe sits in
+// finalize for good and is not listed.
+func RecipesArrived(root string) []*RecipeState {
+	all, _ := ListRecipes(root)
+	var out []*RecipeState
+	for _, r := range all {
+		if Unfinished(r) && Arrived(root, r) {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// allInProgress lists every readable recipe in progress, by directory name,
+// arrived ones included.
+func allInProgress(root string) ([]*RecipeState, error) {
 	entries, err := os.ReadDir(filepath.Join(SpecsPath(root), "recipes"))
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -768,20 +802,26 @@ func RecipesInProgress(root string) ([]*RecipeState, error) {
 // from another worktree sorts by its name, so the first by name may be
 // another session's while this session works its own (bts #294).  An
 // empty sessionID, or a session that owns none in progress, resolves as
-// GetActiveRecipe does.
+// GetActiveRecipe does.  A session's own recipe is its own even when it
+// reads as arrived: a lost .bts/local gives the worktree a new id.
 func ActiveRecipeFor(root, sessionID string) (*RecipeState, error) {
-	open, err := RecipesInProgress(root)
-	if err != nil || len(open) == 0 {
+	all, err := allInProgress(root)
+	if err != nil || len(all) == 0 {
 		return nil, err
 	}
 	if sessionID != "" {
-		for _, r := range open {
+		for _, r := range all {
 			if r.OwnerSession == sessionID {
 				return r, nil
 			}
 		}
 	}
-	return open[0], nil
+	for _, r := range all {
+		if !Arrived(root, r) {
+			return r, nil
+		}
+	}
+	return nil, nil
 }
 
 // UnreadableRecipe is a recipe directory whose recipe.json exists but
@@ -820,7 +860,9 @@ func UnreadableRecipes(root string) []UnreadableRecipe {
 	return out
 }
 
-// GetFinalizedRecipe finds a recipe in "finalize" phase (ready for implementation).
+// GetFinalizedRecipe finds a recipe of this worktree in "finalize" phase
+// (ready for implementation); one that arrived from another worktree is
+// left out, as RecipesInProgress leaves it out.
 func GetFinalizedRecipe(root string) (*RecipeState, error) {
 	recipesDir := filepath.Join(SpecsPath(root), "recipes")
 	entries, err := os.ReadDir(recipesDir)
@@ -839,7 +881,7 @@ func GetFinalizedRecipe(root string) (*RecipeState, error) {
 		if err != nil {
 			continue
 		}
-		if state.Phase == "finalize" {
+		if state.Phase == "finalize" && !Arrived(root, state) {
 			return state, nil
 		}
 	}

@@ -3,17 +3,38 @@ package hook
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/imtemp-dev/claude-bts/internal/feature"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 )
 
+// testStoreSet marks a process whose feature store a TestMain already set.
+const testStoreSet = "BTS_TEST_FEATURE_STORE_SET"
+
 // TestMain clears CLAUDE_PROJECT_DIR, so no test resolves a real project
 // from the environment it happens to run in; the tests that need it set
-// it themselves.
+// it themselves.  It also gives the package a feature store of its own:
+// a recipe bound to a feature id is looked up by id in the store when its
+// recorded directory is gone (feature.Find, behind attemptDir and
+// state.FeatureClaimPath), and a test's made-up "f-001" must never find
+// the user's.  A test that runs the binary again (a re-exec'd child)
+// inherits the store, or the one the test set, and keeps it.
 func TestMain(m *testing.M) {
 	os.Unsetenv(ProjectEnv)
-	os.Exit(m.Run())
+	if os.Getenv(testStoreSet) != "" && strings.TrimSpace(os.Getenv(feature.StoreEnv)) != "" {
+		os.Exit(m.Run())
+	}
+	store, err := os.MkdirTemp("", "bts-hook-test-store-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv(feature.StoreEnv, store)
+	os.Setenv(testStoreSet, "1")
+	code := m.Run()
+	os.RemoveAll(store)
+	os.Exit(code)
 }
 
 // Every hook found its project from the payload's cwd, which follows the

@@ -192,9 +192,11 @@ func itemArgs(args []string) (root, fid, item string, err error) {
 	if err != nil {
 		return "", "", "", err
 	}
+	// A recipe merged in from another worktree is not this worktree's item
+	// (bts #316).
 	var best *state.RecipeState
 	for _, r := range recipes {
-		if r.Feature != "" && (best == nil || r.StartedAt > best.StartedAt) {
+		if r.Feature != "" && !state.Arrived(root, r) && (best == nil || r.StartedAt > best.StartedAt) {
 			best = r
 		}
 	}

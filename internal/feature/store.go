@@ -276,6 +276,13 @@ func SameID(a, b string) bool {
 	return oka && okb && na == nb
 }
 
+// state reads a recipe's item claim and its attempt's end without
+// importing this package; it finds a moved store's feature the way
+// attemptDir does (bts #316).
+func init() {
+	state.SetFeatureDirFinder(Find)
+}
+
 // Find returns the directory of the feature with id ("f-001", "f-1" or
 // "f-001-slug"), from anywhere: features are found by id, never by the
 // repository a command happens to run in.

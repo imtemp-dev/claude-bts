@@ -41,9 +41,11 @@ func FinishMarker(r *state.RecipeState) string {
 // It gates the recipe it is named, not the one the worktree sorts first: a
 // recipe merged in unfinished from another worktree can sort before this
 // session's own (bts #294).  The name settles which recipe; ownership
-// settles whether this session may complete it.  A recipe no session
-// owns, or a finish run with no session, completes only the one recipe in
-// progress here: with more, nothing says which is this session's.
+// settles whether this session may complete it.  One that came in from
+// another worktree is refused unless this session owns it (bts #316).  A
+// recipe no session owns, or a finish run with no session, completes only
+// the one recipe in progress here: with more, nothing says which is this
+// session's.
 func Finish(root, recipeID, sessionID string) (*FinishResult, error) {
 	if recipeID != filepath.Base(recipeID) {
 		return nil, fmt.Errorf("no recipe %q in this worktree; give a recipe id, as `bts recipe status` lists them", recipeID)
@@ -57,6 +59,13 @@ func Finish(root, recipeID, sessionID string) (*FinishResult, error) {
 			}
 		}
 		return nil, fmt.Errorf("no recipe %s in this worktree", recipeID)
+	}
+	// A finished recipe is refused as finished below, from wherever it
+	// came: there is nothing to take over.
+	if r.Phase != "complete" && r.Phase != "cancelled" {
+		if err := state.CheckWorkedHere(root, r, sessionID); err != nil {
+			return nil, err
+		}
 	}
 	if !state.InProgress(r.Phase) {
 		// A finalized spec takes no marker: DONE would run the spec gate

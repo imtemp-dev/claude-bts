@@ -2,6 +2,7 @@ package cli
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/state"
@@ -56,6 +57,9 @@ func executeRecipeMode(root, id, mode, reason string) error {
 	}
 	if r.Phase == "complete" || r.Phase == "cancelled" {
 		return fmt.Errorf("recipe %s is %s; there is nothing left to move", id, r.Phase)
+	}
+	if err := state.CheckWorkedHere(root, r, os.Getenv("CLAUDE_CODE_SESSION_ID")); err != nil {
+		return err
 	}
 	from := "full"
 	switch mode {
