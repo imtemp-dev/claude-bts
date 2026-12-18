@@ -732,7 +732,8 @@ When all steps are done:
   carries a `Resolved [L4|L5]:`, `Diverged:`, or `Still-unknown:` line from Step 5.7.
 - In the completion summary, say for each invariant and each journey the
   highest level it reached (L4 a falsifier or test ran, L5 the app was
-  driven) and name what was deferred.  Nothing in the summary claims more
+  driven) and name what was deferred and each drive kept by the user's
+  word, with the files it was kept for.  Nothing in the summary claims more
   than its run shows.
 - A build recipe (`bts recipe status {id}` shows type `build`): run
   `bts falsifier check {id}`. Every invariant's test, `[carried]` ones
@@ -756,9 +757,13 @@ When all steps are done:
   `interrogate.rescope_files` code files whose code changed), run the scoped round in `bts-interrogate`, After a large
   change; once `interrogate.max_rescope_rounds` scoped rounds are held it
   prints a notice instead, and no round is required.
-- Every recipe: rerun `bts prove run` for any journey driven before the
-  last code change; `bts prove status {id}` must show every journey driven
-  on the current code or deferred (`app_proven`).
+- Every recipe: `bts prove status {id}` must show every journey driven on
+  the current code, kept by the user's word, or deferred (`app_proven`).
+  Rerun `bts prove run` for a journey with no file list driven before the
+  last code change, and for one whose listed files changed since its
+  drive.  An edit outside a journey's list holds it until it is driven
+  again or the user says it need not be (bts-prove, Done).  In the
+  completion summary, name each kept drive with its files.
 - Output `<bts>IMPLEMENT DONE</bts>`
 - Tell the user (plaintext, after the marker):
   > **Implementation complete** — `{id}` done.

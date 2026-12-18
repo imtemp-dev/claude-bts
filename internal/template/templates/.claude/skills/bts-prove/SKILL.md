@@ -55,17 +55,20 @@ bts prove plan {id} --journey <name> --inv INV-018,INV-019
 ```
 
 When a drive is costly (a device, a long flow) and a journey reaches only
-some of the recipe's code files, name them with `--files` before its
-first drive: an edit to another file then leaves its drive standing,
-though the gate still asks the user about it.  Name the files the
-journey's screens render or call on the path it drives, not the files the
-change touched; leave `--files` off when unsure, and every edit counts.
-The list only widens, and a journey already driven without one takes
-none.  The files that guard a prompt-guarded invariant the journey
+some of the recipe's code files, name them with `--files`, best before
+its first drive: an edit to another file then leaves its drive standing,
+though the gate still asks the user about it.  Build the list from the
+journey's entry file on the path it drives and follow its imports among
+the recipe's files, then add the shared files those reach the screen
+through: styles and themes, config, routes, and string or translation
+files.  Do not build it from the files the change touched.  Leave
+`--files` off when unsure, and every edit counts.  The list only widens.
+A journey already driven without one takes a list that counts from its
+next drive.  The files that guard a prompt-guarded invariant the journey
 observes (`--inv`) count as listed without being named.
 
 ```bash
-bts prove plan {id} --journey <name> --files src/screens/Card.tsx,src/api/cards.ts
+bts prove plan {id} --journey <name> --files src/screens/Card.tsx,src/api/cards.ts,src/theme.ts
 ```
 
 ## Step 3: Drive each journey
@@ -159,13 +162,27 @@ what truly cannot run here; drive the rest.
 code change makes a drive stale: rerun its `bts prove run` before
 completion.  For a journey planned with `--files`, only an edit to one of
 them makes it stale; an edit to another file holds the gate for that
-journey, naming the files, until it is driven again or the user says it
-need not be: ask them, naming the journey, the files and what changed in
-each, and record their own words.  A later edit to those files asks
-again.
+journey, naming the files and their state id, until it is driven again
+or the user says it need not be.  On a hold, first check whether a
+listed file reaches a changed one: it imports it, directly or through
+another recipe file, or renders its styles, config, routes or strings.
 
-```bash
-bts prove keep {id} --journey <name> --answer "<the user's words>"
-```
+- If one does, the list was too narrow: widen it with the changed files
+  and drive the journey again.
+
+  ```bash
+  bts prove plan {id} --journey <name> --files <changed files>
+  ```
+
+- If none does, ask the user, naming the journey, the files, what changed
+  in each, and how you know the change does not reach the journey (the
+  imports you followed).  Record their own words with the state id the
+  gate printed for those files.  `keep` refuses an id whose files moved
+  after you asked: ask again about them as they are now.  A later edit
+  asks again, about only the files the earlier word does not cover.
+
+  ```bash
+  bts prove keep {id} --journey <name> --state <state> --answer "<the user's words>"
+  ```
 
 The stop hook checks the same at IMPLEMENT DONE (`app_proven`).
