@@ -73,6 +73,20 @@ const sent = [
 for (const [can, rounds, want] of sent) {
   if (sentUnattended(can, rounds) !== want) { bad++; console.log('sentUnattended(' + can + ', ' + JSON.stringify(rounds) + ') != ' + want); }
 }
+// bts #208: the server's verdict decides when it sends one.  A round left
+// picked by a session that stopped no longer silences the warning.
+const verdict = [
+  ['no_session', [{ status: 'picked' }], 'none', true],
+  ['available', [{ status: 'picked' }], 'working', false],
+  ['available', [], 'waiting', false],
+  ['off', [], 'none', false],
+];
+for (const [can, rounds, attention, want] of verdict) {
+  if (sentUnattended(can, rounds, attention) !== want) { bad++; console.log('sentUnattended(' + can + ', ' + JSON.stringify(rounds) + ', ' + attention + ') != ' + want); }
+}
+globalThis.ago = () => '3 min';
+if (!takenLabel({ round: 1, picked: 't' }, new Set([1])).includes('the session that took it has stopped')) { bad++; console.log('a stalled round does not say its session stopped'); }
+if (takenLabel({ round: 1, picked: 't' }, new Set([2])) !== 'Claude is working on it, picked up 3 min ago') { bad++; console.log('a round being answered says so'); }
 // A note marked sent on a local page whose round was never written was not
 // sent; it goes out again with the next send.
 const have = new Map([['r-1', { status: 'submitted' }]]);

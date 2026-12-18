@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/imtemp-dev/claude-bts/internal/metrics"
+	"github.com/imtemp-dev/claude-bts/internal/review"
 	"github.com/imtemp-dev/claude-bts/internal/state"
 	"github.com/imtemp-dev/claude-bts/pkg/version"
 )
@@ -124,15 +125,33 @@ func renderRecipeSegment(root string) string {
 // blockedMarker prefixes the phase when the recipe is waiting on a user
 // decision. Without it "blocked on a person" and "working" render
 // identically, which is the confusion the decision ledger exists to end.
+// A round the user sent from the review page that nothing takes is marked
+// too (reviewMarker).
 func blockedMarker(root, recipeID string) string {
 	if recipeID == "" {
 		return ""
 	}
+	mark := reviewMarker(root, recipeID)
 	open, err := state.OpenDecisions(root, recipeID)
 	if err != nil || len(open) == 0 {
+		return mark
+	}
+	return fmt.Sprintf("⛔%d ", len(open)) + mark
+}
+
+// reviewMarker is "✉N " when N rounds the user sent from the recipe's
+// local review page sit with nothing to take them (review.Attend, bts
+// #208), else "".  A recipe whose page wrote no rounds costs one stat.
+func reviewMarker(root, recipeID string) string {
+	sub := review.RecipeSubject(root, recipeID)
+	if _, err := os.Stat(filepath.Join(review.DataPath(sub), "rounds")); err != nil {
 		return ""
 	}
-	return fmt.Sprintf("⛔%d ", len(open))
+	a, err := review.Attend(sub)
+	if err != nil || a.Unattended() == 0 {
+		return ""
+	}
+	return fmt.Sprintf("✉%d ", a.Unattended())
 }
 
 // workStateRecipeLive reports whether the work state's recipe still exists

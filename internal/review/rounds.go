@@ -249,6 +249,8 @@ func Import(sub Subject, dir string, only int) ([]*Round, error) {
 			if err := MergeDoc(sub, "rounds", d.ID, map[string]interface{}{"status": "picked", "picked": now()}); err != nil {
 				return nil, err
 			}
+			// Whose turn answers it, for Attend (bts #208).
+			MarkTaken(sub)
 		}
 		if n > s.LastRound {
 			s.LastRound = n

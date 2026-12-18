@@ -66,10 +66,15 @@ func ProjectReviews(root string, resolve func(root, key string) (review.Subject,
 			}
 			if resolve != nil {
 				if sub, err := resolve(root, key); err == nil {
-					if rounds, _ := review.SubmittedRounds(sub); len(rounds) > 0 {
+					// The page's own verdict (review.Attend, bts #208).
+					a, _ := review.Attend(sub)
+					switch {
+					case a.Unattended() > 0:
 						e.Note = "a round waits for a session"
-					} else if review.SessionWaiting(sub) {
+					case a.Next() == review.NextWaiting:
 						e.Note = "a session is waiting"
+					case a.Next() == review.NextWorking:
+						e.Note = "a session is working on a round"
 					}
 				}
 			}
