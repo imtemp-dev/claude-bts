@@ -39,10 +39,25 @@ func followPointer(dir string) string {
 // FindRoot searches for .bts/ directory starting from cwd upward.  A
 // directory with no .bts/ but a PointerFile resolves to the project the
 // pointer names.
+//
+// The walk never leaves the git repository it starts in: it stops after a
+// directory that holds .git (a repository's top level, or a worktree's),
+// and it never resolves to the home directory, whose .bts/ is bts's own
+// user store (features, pages), not a project.  A fresh worktree with bts
+// git-excluded has no .bts/ until `bts init`; before, the walk went on up
+// to ~/.bts, and `bts recipe create` made the recipe there and claimed the
+// feature item for the home directory (bts #321).
 // Automatically migrates old .bts/state/ layout to specs/ + local/ if needed.
 func FindRoot(cwd string) (string, error) {
+	home, _ := os.UserHomeDir()
+	if home != "" {
+		home = filepath.Clean(home)
+	}
 	dir := cwd
 	for i := 0; i < 10; i++ {
+		if home != "" && filepath.Clean(dir) == home {
+			break
+		}
 		// Check for .bts/ (current) or .forge/ (legacy)
 		btsDir := filepath.Join(dir, ".bts")
 		forgeDir := filepath.Join(dir, ".forge")
@@ -66,6 +81,9 @@ func FindRoot(cwd string) (string, error) {
 			}
 		}
 
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return "", fmt.Errorf(".bts/ not found from %s up to its repository's top level %s: run `bts init` there (`bts init --exclude` keeps it out of git)", cwd, dir)
+		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
 			break
