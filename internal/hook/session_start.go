@@ -36,16 +36,51 @@ func (h *sessionStartHandler) Handle(input *HookInput) (*HookOutput, error) {
 	if rerr != nil {
 		return out, nil
 	}
-	if hint := featureCoordinatorHint(root, source); hint != "" {
+	for _, line := range []string{featureCoordinatorHint(root, source), arrivedNotice(root)} {
+		if line == "" {
+			continue
+		}
 		if out.HookSpecificOutput == nil {
 			out.HookSpecificOutput = &HookSpecificOutput{HookEventName: "SessionStart"}
 		}
 		if out.HookSpecificOutput.AdditionalContext != "" {
 			out.HookSpecificOutput.AdditionalContext += "\n"
 		}
-		out.HookSpecificOutput.AdditionalContext += hint
+		out.HookSpecificOutput.AdditionalContext += line
 	}
 	return out, nil
+}
+
+// adoptOwnRecipes records this worktree on the recipes the session owns
+// that read as merged in (state.AdoptOwnRecipes), and says so.
+func adoptOwnRecipes(root, sessionID string) {
+	if ids := state.AdoptOwnRecipes(root, sessionID); len(ids) > 0 {
+		fmt.Fprintf(errW(), "[bts] %s recorded as this worktree's again: this session owns it, and the worktree's id in .bts/local was lost\n", strings.Join(ids, ", "))
+	}
+}
+
+// arrivedNotice names each unfinished recipe that came into this worktree
+// from another one, which its hooks and commands leave alone (bts #316),
+// or "", with its way on (state.ArrivedWayOn).  Taking it over is offered
+// only for a lost recipe of this worktree, a finalized spec, or when its
+// own worktree is gone: an item worker that took over its base branch's
+// recipe would carry the takeover back with its pull request.
+func arrivedNotice(root string) string {
+	var lines []string
+	for _, r := range state.RecipesArrived(root) {
+		if state.Lost(root, r) {
+			lines = append(lines, fmt.Sprintf("[bts] Recipe %s (phase %s) reads as merged in from another worktree, so this worktree's hooks and commands leave it alone. %s.",
+				r.ID, r.Phase, state.ArrivedWayOn(root, r)))
+			continue
+		}
+		where := ""
+		if c := state.FeatureClaimOf(r); c.Branch != "" {
+			where = fmt.Sprintf(" (item %s, branch %s)", r.FeatureItem, c.Branch)
+		}
+		lines = append(lines, fmt.Sprintf("[bts] Recipe %s (phase %s)%s came into this worktree from another one with a merge or a rebase, so this worktree's hooks and commands leave it alone, "+
+			"and this session does not work it. %s.", r.ID, r.Phase, where, state.ArrivedWayOn(root, r)))
+	}
+	return strings.Join(lines, "\n")
 }
 
 // handle builds the session's context, and sets *sourceOut to how the
@@ -55,6 +90,10 @@ func (h *sessionStartHandler) handle(input *HookInput, sourceOut *string) (*Hook
 	if err != nil {
 		return &HookOutput{}, nil
 	}
+	// A recipe this session owns is worked here even when it reads as
+	// merged in (a lost .bts/local): recorded again before anything below
+	// leaves it alone (bts #316).
+	adoptOwnRecipes(root, input.SessionID)
 
 	// A subagent's compaction (a fork, an adversary) gets no recipe resume
 	// context: its task is the one it was given, and the orchestrator's
@@ -413,7 +452,13 @@ func buildNonRecipeCompactMsg(root string, templatesUpdated bool) string {
 // boundary.
 func autoUpdateTemplates(root string) (updated bool, held string) {
 	current := version.GetTemplateVersion()
-	if active, _ := state.GetActiveRecipe(root); active != nil {
+	active, _ := state.GetActiveRecipe(root)
+	if active == nil {
+		// A recipe of this worktree whose record here was lost still runs
+		// on these templates (bts #316).
+		active = state.LostRecipe(root)
+	}
+	if active != nil {
 		res := template.CleanupOnly(root)
 		reportTemplateResult(res, nil)
 		if res.OldVersion != current {

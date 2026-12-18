@@ -78,13 +78,15 @@ one's.`,
 		}
 
 		if recipe == nil {
-			fmt.Println("No active recipe.")
+			fmt.Println("No active recipe." + arrivedNote(root))
 			return nil
 		}
 
 		// A recipe named by id may be one no hook reads as active.
 		label := "Active recipe"
 		switch {
+		case state.Unfinished(recipe) && state.Arrived(root, recipe):
+			label = "Recipe (merged in from another worktree, which works it; this worktree leaves it alone)"
 		case recipe.Phase == "finalize" && engine.DoneMovedPast(root, recipe) != "":
 			label = "Recipe (in finalize, moved past DONE without its gate)"
 		case recipe.Phase == "finalize":
@@ -216,6 +218,12 @@ var recipeLogCmd = &cobra.Command{
 				return fmt.Errorf("load recipe: %w", err)
 			}
 
+			// A recipe merged in from another worktree moves there: a
+			// phase set here would reach its branch and feature item.
+			if err := state.CheckWorkedHere(root, recipe, os.Getenv("CLAUDE_CODE_SESSION_ID")); err != nil {
+				cmd.SilenceUsage = true
+				return err
+			}
 			if err := checkNotSuperseded(root, recipe, phase); err != nil {
 				cmd.SilenceUsage = true
 				return err
@@ -1181,6 +1189,12 @@ func executeRecipeCreateList(root, recipeType, topic string, amendsList []string
 	if err := state.StampRecipeStart(root, recipe); err != nil {
 		fmt.Fprintf(os.Stderr, "[bts] warning: recording the recipe's start: %v (what it changes will not be recorded)\n", err)
 	}
+	// The worktree that works it, so a worktree it is later merged into
+	// leaves it alone (bts #316).  A failure records none, which reads as
+	// this worktree's everywhere, as before.
+	if err := state.StampOrigin(root, recipe); err != nil {
+		fmt.Fprintf(os.Stderr, "[bts] warning: recording the recipe's worktree: %v (a worktree it is merged into will take it for its own)\n", err)
+	}
 	// Inside a Multica run, the recipe belongs to the run's issue; set before
 	// the first phase change so that change already reaches the issue.
 	if tc := multica.FindTaskContext(root); tc != nil && tc.IssueID != "" {
@@ -1232,41 +1246,30 @@ func executeRecipeCreateList(root, recipeType, topic string, amendsList []string
 }
 
 var recipeCancelCmd = &cobra.Command{
-	Use:   "cancel",
-	Short: "Cancel the active recipe",
+	Use:   "cancel [recipe-id]",
+	Short: "Cancel a recipe of this worktree: the one named, or this session's",
+	Long: `Cancel a recipe this worktree works: the one named, or with no id the
+one recipe in progress that this session owns (CLAUDE_CODE_SESSION_ID), or
+the only recipe in progress here.
+
+Refused: a recipe already complete or cancelled; one that came into this
+worktree from another with a merge or a rebase (the cancel would reach its
+branch and its feature item), unless this worktree takes it over first with
+` + "`bts recipe claim <id>`" + `; one another Claude Code session owns, when this run
+has a session id; and, with no id, more than one recipe in progress here and
+none of them this session's.`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		cwd, _ := os.Getwd()
-		root, err := state.FindRoot(cwd)
+		root, err := projectRoot()
 		if err != nil {
-			return fmt.Errorf("not a bts project: %w", err)
+			return err
 		}
-
-		recipe, err := state.GetActiveRecipe(root)
-		if err != nil || recipe == nil {
-			fmt.Println("No active recipe to cancel.")
-			return nil
+		id := ""
+		if len(args) == 1 {
+			id = args[0]
 		}
-
-		previousPhase := recipe.Phase
-		recipe.Phase = "cancelled"
-		if err := state.SaveRecipeState(root, recipe); err != nil {
-			return fmt.Errorf("save: %w", err)
-		}
-		// Through the phase log, so the observers see it: a feature-bound
-		// recipe's cancellation reaches the feature store, and its item
-		// can be claimed again.  The metric matches every other path.
-		_ = metrics.Append(root, &metrics.MetricsEvent{
-			Kind:          metrics.KindPhaseChange,
-			RecipeID:      recipe.ID,
-			Phase:         "cancelled",
-			PreviousPhase: previousPhase,
-		})
-		if err := state.LogPhaseChangeVia(root, recipe.ID, previousPhase, "cancelled", state.PhaseViaCLI); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: append changelog: %v\n", err)
-		}
-
-		fmt.Printf("Recipe %s cancelled.\n", recipe.ID)
-		return nil
+		cmd.SilenceUsage = true // a refusal says what to do
+		return executeRecipeCancel(root, id, os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Stdout)
 	},
 }
 
@@ -2064,6 +2067,13 @@ func reconcileRecipe(root, recipeID string, opts reconcileOpts) (*reconcilePlan,
 	recipe, err := state.LoadRecipeState(root, recipeID)
 	if err != nil {
 		return nil, fmt.Errorf("load recipe: %w", err)
+	}
+	// A recipe merged in from another worktree is finalized there (bts
+	// #316); a dry run writes nothing.
+	if !opts.dryRun {
+		if err := state.CheckWorkedHere(root, recipe, os.Getenv("CLAUDE_CODE_SESSION_ID")); err != nil {
+			return nil, err
+		}
 	}
 
 	// Already-final short-circuit. Force cannot re-finalize (nothing

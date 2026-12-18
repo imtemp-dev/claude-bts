@@ -174,6 +174,13 @@ type SupersededError struct{ Text string }
 
 func (e *SupersededError) Error() string { return e.Text }
 
+// ArrivedError is Sync's refusal of a recipe that came into this worktree
+// from another one (state.Arrived).  A retry is refused the same way, so a
+// warning gives the refusal's own way on and no retry (bts #316).
+type ArrivedError struct{ Text string }
+
+func (e *ArrivedError) Error() string { return e.Text }
+
 // supersededText is Superseded for the attempt at ad with its snapshot's
 // manifest old.
 func supersededText(ad string, old *Manifest, r *state.RecipeState) string {
@@ -259,8 +266,9 @@ func recoverSnapshot(ad string) {
 // Sync copies a feature-bound recipe into its attempt in the store: the
 // whole recipe directory and its metrics, staged and swapped in as
 // snapshot/, with manifest.json.  It is idempotent, does nothing for a
-// recipe bound to no feature, and leaves a finished attempt's snapshot as
-// it was.  It runs on every phase change, at session start for a snapshot
+// recipe bound to no feature, refuses one that came in from another
+// worktree (state.Arrived), and leaves a finished attempt's snapshot as it
+// was.  It runs on every phase change, at session start for a snapshot
 // that is behind, and by hand (bts feature harvest).
 func Sync(root, recipeID string) error {
 	r, err := state.LoadRecipeState(root, recipeID)
@@ -269,6 +277,14 @@ func Sync(root, recipeID string) error {
 	}
 	if r.Feature == "" || r.FeatureDir == "" {
 		return nil
+	}
+	// A recipe that came in from another worktree is that worktree's to
+	// report: a sync from here rewrote the attempt's branch and head with
+	// this worktree's, and a cancel here reopened an item still worked
+	// there (bts #316).
+	if state.Arrived(root, r) {
+		return &ArrivedError{Text: fmt.Sprintf("recipe %s came into this worktree from another one, which reports it to the feature store; nothing was synced.  %s",
+			recipeID, state.ArrivedWayOn(root, r))}
 	}
 	ad, ok := attemptDir(r)
 	if !ok {
@@ -281,8 +297,11 @@ func Sync(root, recipeID string) error {
 	if err := state.ReadJSON(filepath.Join(ad, ClaimFile), &c); err != nil {
 		return fmt.Errorf("attempt %s has no claim: %w", ad, err)
 	}
-	if c.RecipeID != recipeID {
-		return fmt.Errorf("attempt %s belongs to recipe %s, not %s", ad, c.RecipeID, recipeID)
+	// By the full ids: attemptDir finds a moved store's feature by its
+	// number, and a recipe from another store may share that number, and
+	// even its own id, with an unrelated feature here (bts #316).
+	if c.RecipeID != recipeID || c.Feature != r.Feature {
+		return fmt.Errorf("attempt %s belongs to recipe %s of feature %s, not %s of %s", ad, c.RecipeID, c.Feature, recipeID, r.Feature)
 	}
 	if c.Schema > Schema {
 		return fmt.Errorf("attempt %s was written by a newer bts (schema %d); upgrade bts", ad, c.Schema)
@@ -382,9 +401,10 @@ func copyFile(src, dst string) error {
 // Behind reports whether a feature-bound recipe's snapshot in the store is
 // missing or older than the recipe in the worktree: its documents changed,
 // or the worktree's head moved since the snapshot.  A finished attempt is
-// never behind, and neither is a finished recipe whose attempt is gone.
+// never behind, and neither is a finished recipe whose attempt is gone, nor
+// one that came in from another worktree, which Sync leaves to that one.
 func Behind(root string, r *state.RecipeState) bool {
-	if r.Feature == "" || r.FeatureDir == "" {
+	if r.Feature == "" || r.FeatureDir == "" || state.Arrived(root, r) {
 		return false
 	}
 	ad, ok := attemptDir(r)
@@ -454,7 +474,8 @@ func OnPhaseChange(root, recipeID, from, to string) {
 	}
 	if err := Sync(root, recipeID); err != nil {
 		var se *SupersededError
-		if errors.As(err, &se) {
+		var ae *ArrivedError
+		if errors.As(err, &se) || errors.As(err, &ae) {
 			fmt.Fprintf(os.Stderr, "[bts] warning: feature store not updated for %s (%s → %s): %v\n", recipeID, from, to, err)
 			return
 		}
