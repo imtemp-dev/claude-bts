@@ -107,7 +107,13 @@ type orcaStart struct {
 func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[string]bool) []orcaStart {
 	var starts []orcaStart
 	held := inFlight(f, s)
-	free := f.MaxActive - len(held)
+	// A one-pull-request feature works its items one at a time on one
+	// branch (bts #322), whatever max_active says.
+	limit := f.MaxActive
+	if f.SinglePR() {
+		limit = 1
+	}
+	free := limit - len(held)
 	var starting []string // what this pass starts, holding slots after it
 	slots := func() string {
 		var parts []string
@@ -116,6 +122,9 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 		}
 		if len(starting) > 0 {
 			parts = append(parts, "starting: "+strings.Join(starting, ", "))
+		}
+		if f.SinglePR() {
+			return fmt.Sprintf("queued: the feature delivers as one pull request, so its items go one at a time (%s)", strings.Join(parts, "; "))
 		}
 		return fmt.Sprintf("queued: %d of %d slots in use (%s)", f.MaxActive-free, f.MaxActive, strings.Join(parts, "; "))
 	}
@@ -130,6 +139,10 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 		}
 		var c orcaStart
 		switch {
+		case oi == nil && f.SinglePR():
+			// Nothing stacks: every item is on the feature's branch from
+			// the base branch.
+			c = orcaStart{p: p, verb: "started", base: f.BaseBranch}
 		case oi == nil:
 			base, baseItem, wait := chooseBase(dir, f, p, s)
 			c = orcaStart{p: p, verb: "started", base: base, baseItem: baseItem, wait: wait}
@@ -176,7 +189,7 @@ func orcaStarts(dir string, f *Feature, s *Status, plan []PlanItem, ready map[st
 		default:
 			continue
 		}
-		if c.wait == "" && f.MaxActive > 0 {
+		if c.wait == "" && limit > 0 {
 			if free <= 0 {
 				c.queued = slots()
 			} else {

@@ -107,13 +107,14 @@ func (f *Feature) DeliveryMode() string {
 	return DeliveryPerItem
 }
 
-// singlePRNotYet refuses what this build cannot yet do for a feature that
-// delivers as one pull request.
-func singlePRNotYet(f *Feature, what string) error {
-	return fmt.Errorf("feature %s delivers as one pull request (bts feature delivery), and this bts cannot %s yet (bts #322): "+
-		"run its items by hand in one worktree and branch, in plan order, and open the pull request with gh; "+
+// singlePROnMultica refuses Multica for a feature that delivers as one
+// pull request: its dispatch stacks items on branches of their own.  Orca
+// dispatch runs it, as does working its items by hand (bts #322).
+func singlePROnMultica(f *Feature, what string) error {
+	return fmt.Errorf("feature %s delivers as one pull request (bts feature delivery), and Multica cannot %s (bts #322): "+
+		"dispatch it through Orca (bts feature dispatch %s --via orca), or work its items by hand in one worktree, in plan order, and open its pull request with bts feature pr %s; "+
 		"or deliver one pull request per item with `bts feature delivery %s %s --answer \"<the user's words>\"`",
-		f.ID, what, f.ID, DeliveryPerItem)
+		f.ID, what, f.ID, f.ID, f.ID, DeliveryPerItem)
 }
 
 // Item is one planned piece of the feature, worked as one recipe.
@@ -469,6 +470,11 @@ func SetDelivery(dir, mode, answer string) error {
 		for i := range f.Items {
 			if pr, _ := itemPR(dir, &f.Items[i]); pr != nil {
 				return "", fmt.Errorf("item %s of %s already has a pull request (%s); its delivery no longer changes", f.Items[i].ID, f.ID, pr.URL)
+			}
+			// Work begun under one mode is on branches the other cannot
+			// deliver: one per item, or one shared (bts #322).
+			if maxAttempt(dir, f.Items[i].ID) > 0 {
+				return "", fmt.Errorf("item %s of %s was already started; its delivery no longer changes", f.Items[i].ID, f.ID)
 			}
 		}
 		if mode == DeliveryPerItem {

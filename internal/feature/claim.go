@@ -211,6 +211,12 @@ func BeginClaim(req ClaimRequest) (*Claimed, error) {
 		return nil, fmt.Errorf("this worktree already works recipe %s (finalized, not yet implemented); one item per worktree", fin.ID)
 	}
 
+	if f.SinglePR() {
+		if err := singlePRClaim(dir, f, s, pi.ID, req.Root); err != nil {
+			return nil, err
+		}
+	}
+
 	c := &Claimed{Dir: dir, Feature: f, Item: *pi, Kind: "build", RecipeType: pi.Type, Express: pi.Express, Confirmation: n}
 	if is.done != nil {
 		if req.Type != "fix" {
@@ -300,6 +306,9 @@ func (c *Claimed) Write(root, recipeID, multicaIssue string) error {
 		Kind: c.Kind, Amends: c.Amends, RecipeID: recipeID, RecipeType: c.RecipeType, Confirmation: c.Confirmation,
 		Worktree: root, StartSHA: headSHA(root), Branch: branch(root), MulticaIssue: multicaIssue,
 		BtsVersion: version.GetVersion(), ClaimedAt: now(),
+	}
+	if c.Feature.SinglePR() {
+		cl.Delivery = DeliverySinglePR
 	}
 	return state.WriteJSON(filepath.Join(c.AttemptDir, ClaimFile), cl)
 }

@@ -219,6 +219,10 @@ type WorkerSpec struct {
 	// has no Git worktree for new-child to nest under, while a caller in a
 	// Git worktree keeps the start Orca derives from that worktree.
 	Repo string
+	// Worktree, when set, is an existing worktree the worker starts in
+	// (path:<dir>), in place of a new child: Orca refuses the creation
+	// options there, so Name, Base and Repo are not passed.
+	Worktree string
 }
 
 // Worker is what worker-start reported.
@@ -237,10 +241,15 @@ type Worker struct {
 // coordinator's own Orca terminal: Orca binds the Run, and the worker's
 // questions and reports, to the session that started it.
 func WorkerStart(ctx context.Context, dir string, w WorkerSpec) (*Worker, error) {
-	args := []string{"orchestration", "worker-start", "--spec-file", w.SpecFile, "--worktree", "new-child",
-		"--name", w.Name, "--agent", w.Agent}
-	if w.Base != "" {
-		args = append(args, "--base-branch", w.Base)
+	args := []string{"orchestration", "worker-start", "--spec-file", w.SpecFile}
+	if w.Worktree != "" {
+		args = append(args, "--worktree", w.Worktree, "--agent", w.Agent)
+		w.Repo = ""
+	} else {
+		args = append(args, "--worktree", "new-child", "--name", w.Name, "--agent", w.Agent)
+		if w.Base != "" {
+			args = append(args, "--base-branch", w.Base)
+		}
 	}
 	if w.Title != "" {
 		args = append(args, "--task-title", w.Title)

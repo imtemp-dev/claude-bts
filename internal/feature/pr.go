@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -46,6 +47,13 @@ type PRRecord struct {
 	// this one follows it up; its Merged is that merge (bts #305).
 	FollowUpOf *PRRecord    `json:"follow_up_of,omitempty"`
 	Merged     *MergeRecord `json:"merged,omitempty"`
+	// Items, Pushed and Fork are a one-pull-request feature's record
+	// (FeaturePRFile, bts #322): the items it delivers, in plan order;
+	// every head bts pushed to it, oldest first; and where the feature's
+	// commits begin on its branch.
+	Items  []string `json:"items,omitempty"`
+	Pushed []string `json:"pushed,omitempty"`
+	Fork   string   `json:"fork,omitempty"`
 	// BodyEdited says this push also updated the open pull request's body
 	// with what --closes and --body-append named; GitHubBase is the open
 	// pull request's base on GitHub when it was read (neither is stored).
@@ -296,9 +304,22 @@ func latestRestack(ad string) *RestackRecord {
 	return &list[len(list)-1]
 }
 
-// itemPR returns the newest pull request any attempt of the item opened.
+// itemPR returns the newest pull request any attempt of the item opened,
+// or, for an item a one-pull-request feature's pull request delivers, that
+// one, with the item's newest done attempt (bts #322).
 func itemPR(dir string, it *Item) (*PRRecord, *Attempt) {
 	atts := Attempts(dir, it)
+	if p := readFeaturePR(dir); p != nil && p.URL != "" && slices.Contains(p.Items, it.ID) {
+		for i := len(atts) - 1; i >= 0; i-- {
+			if atts[i].Done() {
+				return p, atts[i]
+			}
+		}
+		if len(atts) > 0 {
+			return p, atts[len(atts)-1]
+		}
+		return p, nil
+	}
 	for i := len(atts) - 1; i >= 0; i-- {
 		if p := readPR(atts[i].Dir); p != nil {
 			return p, atts[i]
@@ -450,18 +471,34 @@ func (pc *prContext) baseFor() string {
 // and a reviewer of the pull request cannot open them (trial problem
 // #158).  It names no local path: other people read it.
 func prBody(pc *prContext, issueKey string) string {
-	rdir := state.RecipeDir(pc.root, pc.r.ID)
 	var b strings.Builder
 	fmt.Fprintf(&b, "Item %s of bts feature %s: %s.\n\n", pc.plan.ID, pc.f.ID, pc.plan.Title)
+	b.WriteString(recipeText(pc.root, pc.r, "the item's recipe"))
+	b.WriteString("Draft opened by bts when the item's recipe completed; not ready for review.")
+	if issueKey != "" {
+		fmt.Fprintf(&b, "  Tracked as %s.", issueKey)
+	}
+	b.WriteString("\n")
+	return b.String()
+}
+
+// recipeText is what a pull request body says of one recipe: the first
+// paragraph of its final.md (with the invariants and the tests that hold
+// them) or fix-spec.md, the checks bts recorded, and which of the cited
+// documents are bts records of the recipe whose names (e.g. "the item's
+// recipe").  Each part ends with a blank line.
+func recipeText(root string, r *state.RecipeState, whose string) string {
+	rdir := state.RecipeDir(root, r.ID)
+	var b strings.Builder
 	if text := firstParagraph(filepath.Join(rdir, "final.md")); text != "" {
 		b.WriteString(text + "\n\n")
-		if table := invariantTable(pc.root, pc.r.ID, rdir); table != "" {
+		if table := invariantTable(root, r.ID, rdir); table != "" {
 			b.WriteString("Invariants and the tests that hold them:\n\n" + table + "\n\n")
 		}
 	} else if text := firstParagraph(filepath.Join(rdir, "fix-spec.md")); text != "" {
 		b.WriteString(text + "\n\n")
 	}
-	if checks := recordedChecks(pc.root, pc.r); len(checks) > 0 {
+	if checks := recordedChecks(root, r); len(checks) > 0 {
 		b.WriteString("Checks bts recorded:\n\n" + strings.Join(checks, "\n") + "\n\n")
 	}
 	if cited := citedRecords(b.String(), rdir); len(cited) > 0 {
@@ -469,14 +506,9 @@ func prBody(pc *prContext, issueKey string) string {
 		if len(cited) > 1 {
 			verb = "are bts records"
 		}
-		fmt.Fprintf(&b, "%s %s of the item's recipe, kept outside the repository (in the worker's worktree and the bts feature store); not part of this pull request.\n\n",
-			joinNames(cited), verb)
+		fmt.Fprintf(&b, "%s %s of %s, kept outside the repository (in the worker's worktree and the bts feature store); not part of this pull request.\n\n",
+			joinNames(cited), verb, whose)
 	}
-	b.WriteString("Draft opened by bts when the item's recipe completed; not ready for review.")
-	if issueKey != "" {
-		fmt.Fprintf(&b, "  Tracked as %s.", issueKey)
-	}
-	b.WriteString("\n")
 	return b.String()
 }
 
@@ -853,7 +885,7 @@ func OpenDraftPRWith(root, featureID, item string, o PROptions) (*PRRecord, bool
 		return nil, false, err
 	}
 	if pc.f.SinglePR() {
-		return nil, false, singlePRNotYet(pc.f, "open its one pull request")
+		return nil, false, fmt.Errorf("feature %s delivers as one pull request, so item %s has none of its own: once every item is done, skipped or deferred, bts feature pr %s (the feature alone) opens the feature's", pc.f.ID, item, pc.f.ID)
 	}
 	if pc.r.Phase != terminalPhase(pc.r.Type) {
 		return nil, false, fmt.Errorf("%s is in phase %s: the pull request opens once the recipe completes", pc.r.ID, pc.r.Phase)
@@ -1494,7 +1526,7 @@ func Restack(root, featureID, item string) (*RestackRecord, error) {
 		return nil, err
 	}
 	if pc.f.SinglePR() {
-		return nil, singlePRNotYet(pc.f, "restack its items")
+		return nil, fmt.Errorf("feature %s delivers as one pull request, whose items are never stacked: nothing to restack.  To bring its branch up to date with %s, rebase it there and run bts feature pr %s", pc.f.ID, pc.f.BaseBranch, pc.f.ID)
 	}
 	it := pc.f.Item(item)
 	if it == nil {

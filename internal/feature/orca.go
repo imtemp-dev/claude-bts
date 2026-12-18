@@ -92,7 +92,7 @@ func writeOrcaBrief(dir string, f *Feature, p PlanItem, base, baseItem string) (
 	var b bytes.Buffer
 	if err := orcaBriefTmpl.Execute(&b, map[string]any{
 		"Feature": f.ID, "Item": p.ID, "Title": p.Title, "Type": p.Type, "Express": p.Express,
-		"Base": base, "BaseItem": baseItem,
+		"Base": base, "BaseItem": baseItem, "SinglePR": f.SinglePR(),
 	}); err != nil {
 		return "", err
 	}
@@ -125,10 +125,14 @@ const orcaBudget = 10 * time.Minute
 // item under it reached the base, and says when every item is settled with
 // its draft pull request.  Running it again changes nothing already in
 // step.  A feature dispatched to Multica is refused.
+//
+// A feature that delivers as one pull request (bts #322) runs one item at
+// a time, in start order, all in one worktree: the first worker starts in
+// a new child worktree on the base branch, and each later one in the
+// worktree of the feature's newest claim.  Nothing is stacked or
+// restacked, and the workers' brief has the last item open the feature's
+// pull request.
 func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
-	if f, err := Load(dir); err == nil && f.SinglePR() {
-		return nil, singlePRNotYet(f, "dispatch it through Orca")
-	}
 	if o.Agent == "" {
 		o.Agent = "claude"
 	}
@@ -239,6 +243,15 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if baseItem != "" {
 				what += " (stacked on " + baseItem + ")"
 			}
+			// A one-pull-request feature's later items start in the
+			// worktree that holds the earlier ones' work.
+			shared := ""
+			if f.SinglePR() {
+				shared = singlePRWorktree(dir, f)
+				if shared != "" {
+					what = verb + " in " + shared + ", on the feature's branch"
+				}
+			}
 			if o.DryRun {
 				actions = append(actions, Action{Item: p.ID, What: "would be " + what})
 				return nil
@@ -250,11 +263,15 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 			if err != nil {
 				return err
 			}
-			w, err := orca.WorkerStart(ctx, o.Dir, orca.WorkerSpec{
+			spec := orca.WorkerSpec{
 				SpecFile: brief, Title: fmt.Sprintf("%s %s: %s", f.ID, p.ID, p.Title),
 				Name: orcaWorktreeName(f, p.ID), Base: base, Agent: o.Agent, Model: o.Model, Run: link.Run,
 				Repo: repo,
-			})
+			}
+			if shared != "" {
+				spec.Worktree = "path:" + shared
+			}
+			w, err := orca.WorkerStart(ctx, o.Dir, spec)
 			if err != nil {
 				if repo == "" && strings.Contains(err.Error(), "--repo") {
 					err = fmt.Errorf("%w (run the dispatch from inside a checkout of %s, which bts names to Orca as the worker's repository)", err, f.Repo.Key)
@@ -376,8 +393,28 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		// Every item settled, each done one with its draft pull request:
 		// the feature is ready for the user's review.
 		allPRs := true
+		if f.SinglePR() {
+			// One pull request: the feature's, opened by the last item's
+			// worker (its brief says so), else by hand in its worktree.
+			if s.State == FeatureReady {
+				if rec := readFeaturePR(dir); rec == nil || rec.URL == "" {
+					where := ""
+					if wt := singlePRWorktree(dir, f); wt != "" {
+						where = " in " + wt
+					}
+					actions = append(actions, Action{Note: true,
+						What: fmt.Sprintf("every item is settled without the feature's pull request: run bts feature pr %s%s, or ask the last item's worker to", f.ID, where)})
+				} else if rd, ok := prs[firstDelivered(rec)]; ok && rd.URL == rec.URL && rd.Err == nil && rd.State != nil && rd.State.State == "CLOSED" {
+					actions = append(actions, Action{Note: true,
+						What: fmt.Sprintf("the feature's pull request %s was closed without merging: reopen it, or settle the feature with the user", rec.URL)})
+				} else {
+					actions = append(actions, Action{Note: true, What: "every item is settled with the feature's draft pull request " + rec.URL + ": the feature is ready for the user's review"})
+				}
+			}
+			allPRs = false // said above
+		}
 		for _, is := range s.Items {
-			if is.State != StateDone {
+			if is.State != StateDone || f.SinglePR() {
 				continue
 			}
 			pr, _ := itemPR(dir, f.Item(is.ID))
@@ -407,6 +444,29 @@ func DispatchOrca(dir string, o OrcaDispatchOptions) ([]Action, error) {
 		return detail, nil
 	})
 	return actions, err
+}
+
+// singlePRWorktree is the worktree a one-pull-request feature's items are
+// worked in: that of its newest claim, or "" before any.
+func singlePRWorktree(dir string, f *Feature) string {
+	wt, at := "", ""
+	for i := range f.Items {
+		for _, a := range Attempts(dir, &f.Items[i]) {
+			if a.Claim != nil && a.Claim.Worktree != "" && a.Claim.ClaimedAt >= at {
+				wt, at = a.Claim.Worktree, a.Claim.ClaimedAt
+			}
+		}
+	}
+	return wt
+}
+
+// firstDelivered is the first item a feature's pull request delivers,
+// under which readPRStates keys its state, or "".
+func firstDelivered(rec *PRRecord) string {
+	if rec == nil || len(rec.Items) == 0 {
+		return ""
+	}
+	return rec.Items[0]
 }
 
 // orcaHome is the coordinator's home: the bts project that holds dir, or

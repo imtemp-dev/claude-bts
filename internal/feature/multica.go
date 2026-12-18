@@ -165,7 +165,7 @@ func Publish(dir, manager, worker string) (*MulticaLink, bool, error) {
 		return nil, false, err
 	}
 	if f.SinglePR() {
-		return nil, false, singlePRNotYet(f, "publish it to Multica")
+		return nil, false, singlePROnMultica(f, "run it")
 	}
 	if f.Multica != nil && f.Multica.Parent != "" {
 		return f.Multica, true, nil
@@ -322,6 +322,9 @@ func readPRStates(dir string) map[string]prRead {
 			}
 		}
 	}
+	// A one-pull-request feature's items share one pull request: it is
+	// read once (bts #322).
+	read := map[string]prRead{}
 	for _, id := range ids {
 		it := f.Item(id)
 		if b := branchOf(f, id); it == nil || (b != nil && b.Merged != nil) {
@@ -331,8 +334,13 @@ func readPRStates(dir string) map[string]prRead {
 		if pr == nil {
 			continue
 		}
-		st, err := prState(pr.URL)
-		out[id] = prRead{URL: pr.URL, State: st, Err: err}
+		rd, ok := read[pr.URL]
+		if !ok {
+			st, err := prState(pr.URL)
+			rd = prRead{URL: pr.URL, State: st, Err: err}
+			read[pr.URL] = rd
+		}
+		out[id] = rd
 	}
 	return out
 }
@@ -349,7 +357,7 @@ var closedStatuses = map[string]bool{"done": true, "cancelled": true}
 // failure part way saves what it did on Multica before the failure.
 func Dispatch(dir string) ([]Action, error) {
 	if f, err := Load(dir); err == nil && f.SinglePR() {
-		return nil, singlePRNotYet(f, "dispatch it through Multica")
+		return nil, singlePROnMultica(f, "run it")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), multicaBudget)
 	defer cancel()

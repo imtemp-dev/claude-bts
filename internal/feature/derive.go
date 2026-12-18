@@ -36,6 +36,10 @@ type Claim struct {
 	MulticaIssue string `json:"multica_issue,omitempty"`
 	BtsVersion   string `json:"bts_version"`
 	ClaimedAt    string `json:"claimed_at"`
+	// Delivery is the feature's delivery mode when the claim was taken,
+	// set for a one-pull-request feature (bts #322): claims are taken
+	// outside the feature's lock.
+	Delivery string `json:"delivery,omitempty"`
 }
 
 // Manifest is snapshot/manifest.json, rewritten on every sync.
@@ -360,7 +364,10 @@ func Derive(dir string, f *Feature) (*Status, error) {
 		}
 		is.Latest, is.DoneAttempt = ref(is.latest), ref(is.done)
 		if p, a := itemPR(dir, it); p != nil {
-			is.PR = &ItemPRRef{URL: p.URL, Branch: p.Branch, Base: p.Base, Attempt: a.N}
+			is.PR = &ItemPRRef{URL: p.URL, Branch: p.Branch, Base: p.Base}
+			if a != nil {
+				is.PR.Attempt = a.N
+			}
 		}
 		switch {
 		case it.Decision != nil && it.Decision.Kind == "skip":
