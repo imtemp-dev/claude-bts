@@ -44,6 +44,33 @@ func drive(t *testing.T, root, id, journey string) {
 	}
 }
 
+// stateNow is the state id the gate prints for the journey's files asked
+// about now, or "" when it asks about none.
+func stateNow(t *testing.T, root, id, journey string) string {
+	t.Helper()
+	rec, _ := state.LoadProveRecord(root, id)
+	hash, _ := engine.CodeHash(root, id)
+	if rec == nil || rec.Journeys[journey] == nil {
+		return ""
+	}
+	fr := engine.JourneyStale(root, id, rec.Journeys[journey], hash)
+	if len(fr.Kept) == 0 {
+		return ""
+	}
+	return engine.KeepStateID(root, fr.Kept)
+}
+
+// keepNow keeps the journey with the state the gate shows now, as an
+// agent that asked the user about the files as they are does.
+func keepNow(t *testing.T, root, id, journey, answer string) ([]string, error) {
+	t.Helper()
+	s := stateNow(t, root, id, journey)
+	if s == "" {
+		s = "none"
+	}
+	return executeProveKeep(root, id, journey, s, answer)
+}
+
 func gate(t *testing.T, root, id string) string {
 	t.Helper()
 	rec, _ := state.LoadProveRecord(root, id)
@@ -75,7 +102,7 @@ func TestProveFiles_OnlyAListedFileMakesItStale(t *testing.T) {
 		t.Errorf("a does not depend on src/b.js and is not stale: %q", got)
 	}
 	// a's list left src/b.js out: the gate asks for the user's word on it.
-	if !strings.Contains(got, "files outside its list changed after a (src/b.js) was driven") {
+	if !strings.Contains(got, "files outside its list changed after a (src/b.js; state "+stateNow(t, root, id, "a")+") was driven") {
 		t.Errorf("a's drive is held for the user's word: %q", got)
 	}
 }
@@ -88,14 +115,14 @@ func TestProveFiles_TheUsersWordKeepsADrive(t *testing.T) {
 		t.Fatal(err)
 	}
 	drive(t, root, id, "a")
-	if _, err := executeProveKeep(root, id, "a", "it does"); err == nil || !strings.Contains(err.Error(), "needs no word") {
+	if _, err := keepNow(t, root, id, "a","it does"); err == nil || !strings.Contains(err.Error(), "needs no word") {
 		t.Errorf("nothing outside the list changed: no word to record: %v", err)
 	}
 	writeGraphFile(t, root, "src/b.js", "b v2\n")
-	if _, err := executeProveKeep(root, id, "a", ""); err == nil {
+	if _, err := keepNow(t, root, id, "a",""); err == nil {
 		t.Error("the user's words are required")
 	}
-	files, err := executeProveKeep(root, id, "a", "Yes, the alignment fix does not reach the a screen.")
+	files, err := keepNow(t, root, id, "a","Yes, the alignment fix does not reach the a screen.")
 	if err != nil || strings.Join(files, ",") != "src/b.js" {
 		t.Fatalf("kept for src/b.js: %v %v", files, err)
 	}
@@ -106,14 +133,14 @@ func TestProveFiles_TheUsersWordKeepsADrive(t *testing.T) {
 		t.Error("--resume skips a drive the gate accepts")
 	}
 	writeGraphFile(t, root, "src/b.js", "b v3\n")
-	if got := gate(t, root, id); !strings.Contains(got, "files outside its list changed after a (src/b.js)") {
+	if got := gate(t, root, id); !strings.Contains(got, "files outside its list changed after a (src/b.js;") {
 		t.Errorf("a later edit asks again: %q", got)
 	}
 	writeGraphFile(t, root, "src/a.js", "a v2\n")
 	if got := gate(t, root, id); !strings.Contains(got, "the code changed after a (src/a.js) was driven") {
 		t.Errorf("an edit to a listed file makes it stale: %q", got)
 	}
-	if _, err := executeProveKeep(root, id, "a", "keep it"); err == nil || !strings.Contains(err.Error(), "stale") {
+	if _, err := keepNow(t, root, id, "a","keep it"); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Errorf("a stale drive is not kept by a word: %v", err)
 	}
 	drive(t, root, id, "a")
@@ -154,7 +181,7 @@ func TestProveFiles_AFileAddedAfterTheDrive(t *testing.T) {
 	}
 	drive(t, root, id, "a")
 	writeGraphFile(t, root, "src/b.js", "b v2\n")
-	if _, err := executeProveKeep(root, id, "a", "the b change does not reach a"); err != nil {
+	if _, err := keepNow(t, root, id, "a","the b change does not reach a"); err != nil {
 		t.Fatal(err)
 	}
 	writeGraphFile(t, root, "src/c.js", "c v1\n")
@@ -180,7 +207,7 @@ func TestProveFiles_ResumeAndANewDrive(t *testing.T) {
 	if l := proveAlready(root, id, "a", passDrive, nil, ".verify/verdict.json"); l != "" {
 		t.Errorf("--resume does not skip a drive held for the user's word: %q", l)
 	}
-	if _, err := executeProveKeep(root, id, "a", "fine"); err != nil {
+	if _, err := keepNow(t, root, id, "a","fine"); err != nil {
 		t.Fatal(err)
 	}
 	drive(t, root, id, "a")
@@ -196,18 +223,18 @@ func TestProveFiles_KeepIsTheUsersWord(t *testing.T) {
 	if _, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := executeProveKeep(root, id, "a", "ok"); err == nil || !strings.Contains(err.Error(), "no passing drive") {
+	if _, err := keepNow(t, root, id, "a","ok"); err == nil || !strings.Contains(err.Error(), "no passing drive") {
 		t.Errorf("an undriven journey has nothing to keep: %v", err)
 	}
 	drive(t, root, id, "a")
 	writeGraphFile(t, root, "src/b.js", "b v2\n")
-	if _, err := executeProveKeep(root, id, "a", "Decided within confirmation 2: no need"); err == nil || !strings.Contains(err.Error(), "the user's word") {
+	if _, err := keepNow(t, root, id, "a","Decided within confirmation 2: no need"); err == nil || !strings.Contains(err.Error(), "the user's word") {
 		t.Errorf("the coordinator's mark is refused: %v", err)
 	}
-	if _, err := executeProveKeep(root, id, "a", "The user's answer:"); err == nil || !strings.Contains(err.Error(), "no words after it") {
+	if _, err := keepNow(t, root, id, "a","The user's answer:"); err == nil || !strings.Contains(err.Error(), "no words after it") {
 		t.Errorf("a user mark with no words is refused: %v", err)
 	}
-	if _, err := executeProveKeep(root, id, "a", "The user's answer: yes, keep it"); err != nil {
+	if _, err := keepNow(t, root, id, "a","The user's answer: yes, keep it"); err != nil {
 		t.Errorf("the user's relayed words are taken: %v", err)
 	}
 }
@@ -230,7 +257,7 @@ func TestProveFiles_PromptGuardFilesCountAsListed(t *testing.T) {
 	if got := gate(t, root, id); !strings.Contains(got, "the code changed after a (skills/x/SKILL.md) was driven") {
 		t.Errorf("an edit to the guard is stale, not kept: %q", got)
 	}
-	if _, err := executeProveKeep(root, id, "a", "fine"); err == nil || !strings.Contains(err.Error(), "stale") {
+	if _, err := keepNow(t, root, id, "a","fine"); err == nil || !strings.Contains(err.Error(), "stale") {
 		t.Errorf("no word keeps a drive past its guard: %v", err)
 	}
 }
@@ -245,13 +272,6 @@ func TestProveFiles_PlanRefusals(t *testing.T) {
 	if _, err := executeProvePlanWith(root, id, nil, "", "", nil, []string{"src/a.js"}); err == nil {
 		t.Error("--files needs a journey")
 	}
-	if _, err := executeProvePlan(root, id, []string{"b"}, "", ""); err != nil {
-		t.Fatal(err)
-	}
-	drive(t, root, id, "b")
-	if _, err := executeProvePlanWith(root, id, []string{"b"}, "", "", nil, []string{"src/b.js"}); err == nil || !strings.Contains(err.Error(), "driven with no file list") {
-		t.Errorf("a list cannot narrow a drive already made: %v", err)
-	}
 	if _, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"}); err != nil {
 		t.Fatal(err)
 	}
@@ -263,5 +283,128 @@ func TestProveFiles_PlanRefusals(t *testing.T) {
 	fix, _ := executeRecipeCreate(root, "fix", "a bug", "", "", false)
 	if _, err := executeProvePlanWith(root, fix, []string{"x"}, "", "", nil, []string{"src/a.js"}); err == nil || !strings.Contains(err.Error(), "whole project") {
 		t.Errorf("a fix recipe takes no list: %v", err)
+	}
+}
+
+// bts #331: a journey driven once with no list, its drive failed or
+// stale, takes a list; that drive saw none, so the journey is judged with
+// none until it is driven again.
+func TestProveFiles_AListOnADrivenJourneyCountsFromItsNextDrive(t *testing.T) {
+	root, id := filesProject(t)
+	if _, err := executeProvePlan(root, id, []string{"a"}, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	drive(t, root, id, "a")
+	rec, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"})
+	if err != nil {
+		t.Fatalf("a driven journey takes a list: %v", err)
+	}
+	if j := rec.Journeys["a"]; !j.FilesPending || strings.Join(j.Files, ",") != "src/a.js" {
+		t.Errorf("the list waits for the next drive: %+v", j)
+	}
+	writeGraphFile(t, root, "src/b.js", "b v2\n")
+	if got := gate(t, root, id); !strings.Contains(got, "the code changed after a (src/b.js) was driven") {
+		t.Errorf("judged with no list until driven again: %q", got)
+	}
+	if _, err := keepNow(t, root, id, "a", "fine"); err == nil || !strings.Contains(err.Error(), "next drive") {
+		t.Errorf("no word keeps a drive its list did not shape: %v", err)
+	}
+	drive(t, root, id, "a")
+	rec, _ = state.LoadProveRecord(root, id)
+	if rec.Journeys["a"].FilesPending {
+		t.Error("the next drive puts the list in force")
+	}
+	writeGraphFile(t, root, "src/b.js", "b v3\n")
+	if got := gate(t, root, id); !strings.Contains(got, "files outside its list changed after a (src/b.js;") {
+		t.Errorf("from its next drive the list holds: %q", got)
+	}
+}
+
+// bts #330: keep reads the marks decisions read, refusing an answer that
+// names a confirmation or carries a scope or spec mark.
+func TestProveFiles_KeepReadsTheDecisionMarks(t *testing.T) {
+	root, id := filesProject(t)
+	if _, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"}); err != nil {
+		t.Fatal(err)
+	}
+	drive(t, root, id, "a")
+	writeGraphFile(t, root, "src/b.js", "b v2\n")
+	for _, answer := range []string{
+		"Decided (within confirmation 2): no need to drive it again",
+		"Spec confirmed by the user: looks good",
+		"Scope confirmed by the user: fine",
+	} {
+		if _, err := keepNow(t, root, id, "a", answer); err == nil {
+			t.Errorf("%q is not the user's word on a drive", answer)
+		}
+	}
+	rec, _ := state.LoadProveRecord(root, id)
+	if rec.Journeys["a"].Kept != nil {
+		t.Error("nothing was recorded")
+	}
+}
+
+// bts #330: the gate names the state of the files it asks about; keep
+// refuses that id once they moved, so an answer is never stretched over
+// an edit made after the user was asked.
+func TestProveFiles_KeepRefusesFilesThatMovedAfterTheAsk(t *testing.T) {
+	root, id := filesProject(t)
+	if _, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"}); err != nil {
+		t.Fatal(err)
+	}
+	drive(t, root, id, "a")
+	writeGraphFile(t, root, "src/b.js", "b v2\n")
+	asked := stateNow(t, root, id, "a")
+	got := gate(t, root, id)
+	if !strings.Contains(got, "state "+asked) || !strings.Contains(got, "--state <state>") {
+		t.Errorf("the gate prints the state and the keep command takes it: %q", got)
+	}
+	// bts #332: the hold names the widen path before the user's word.
+	if !strings.Contains(got, "bts prove plan "+id+" --journey <name> --files <changed files>") {
+		t.Errorf("the gate names the widen command: %q", got)
+	}
+	if _, err := executeProveKeep(root, id, "a", "", "fine"); err == nil || !strings.Contains(err.Error(), "--state") {
+		t.Errorf("--state is required: %v", err)
+	}
+	writeGraphFile(t, root, "src/b.js", "b v3\n")
+	if _, err := executeProveKeep(root, id, "a", asked, "the b change does not reach a"); err == nil || !strings.Contains(err.Error(), "moved after the user was asked") {
+		t.Errorf("an answer for v2 does not keep v3: %v", err)
+	}
+	if _, err := executeProveKeep(root, id, "a", stateNow(t, root, id, "a"), "the b change does not reach a"); err != nil {
+		t.Errorf("asked again about the files as they are: %v", err)
+	}
+}
+
+// bts #330: a second edit after a keep asks only about what the earlier
+// word does not cover, and the new word keeps both.
+func TestProveFiles_TheReAskNamesOnlyWhatIsNotKept(t *testing.T) {
+	root, id := filesProject(t)
+	writeGraphFile(t, root, "src/c.js", "c v1\n")
+	tasks := `{"recipe_id": "` + id + `", "tasks": [{"id": "t1", "file": "src/a.js"}, {"id": "t2", "file": "src/b.js"}, {"id": "t3", "file": "src/c.js"}]}`
+	_ = os.WriteFile(filepath.Join(state.RecipeDir(root, id), "tasks.json"), []byte(tasks), 0644)
+	if _, err := executeProvePlanWith(root, id, []string{"a"}, "", "", nil, []string{"src/a.js"}); err != nil {
+		t.Fatal(err)
+	}
+	drive(t, root, id, "a")
+	writeGraphFile(t, root, "src/b.js", "b v2\n")
+	if _, err := keepNow(t, root, id, "a", "b does not reach a"); err != nil {
+		t.Fatal(err)
+	}
+	writeGraphFile(t, root, "src/c.js", "c v2\n")
+	got := gate(t, root, id)
+	if !strings.Contains(got, "after a (src/c.js;") || strings.Contains(got, "src/b.js") {
+		t.Errorf("the re-ask names only src/c.js: %q", got)
+	}
+	files, err := keepNow(t, root, id, "a", "c does not reach a either")
+	if err != nil || strings.Join(files, ",") != "src/c.js" {
+		t.Fatalf("kept for src/c.js: %v %v", files, err)
+	}
+	if got := gate(t, root, id); got != "" {
+		t.Errorf("both words keep the drive: %q", got)
+	}
+	rec, _ := state.LoadProveRecord(root, id)
+	k := rec.Journeys["a"].Kept
+	if len(k.Files) != 2 || len(k.Earlier) != 1 || k.Earlier[0].Answer != "b does not reach a" {
+		t.Errorf("the new word carries the earlier one's files and keeps it: %+v", k)
 	}
 }

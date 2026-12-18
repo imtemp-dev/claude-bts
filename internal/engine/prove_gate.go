@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"path/filepath"
 	"sort"
@@ -99,7 +101,7 @@ func CheckAppProven(rec *state.ProveRecord, currentHash, recipeID string) string
 type JourneyFreshness struct {
 	Stale   bool
 	Changed []string // the files that changed, when the drive kept them
-	Kept    []string // changed files its list leaves out, not yet kept by the user
+	Kept    []string // changed files its list leaves out, not yet kept by the user, sorted
 }
 
 // JourneyStale judges a driven journey against the code hash now.  An
@@ -107,8 +109,9 @@ type JourneyFreshness struct {
 // drive kept no per-file record (one from before, or root ""), is stale
 // on any change, as before.  With a list, it is stale when a listed file
 // changed (a listed file the drive did not record counts as changed);
-// otherwise the changed files outside the list make it Kept, unless the
-// user's recorded word covers each of them in its state now.  A change
+// otherwise the changed files outside the list that the user's recorded
+// word does not cover in their state now make it Kept.  A list put on
+// after its drive counts from the next one.  A change
 // the stored files do not show (the code's file list itself changed)
 // makes it stale.
 func JourneyStale(root, recipeID string, j *state.Journey, currentHash string) JourneyFreshness {
@@ -130,7 +133,9 @@ func JourneyStale(root, recipeID string, j *state.Journey, currentHash string) J
 	if len(added) > 0 {
 		return JourneyFreshness{Stale: true, Changed: append(changed, added...)}
 	}
-	if len(j.Files) == 0 || len(changed) == 0 {
+	// A list put on after the drive did not shape it, so it counts from
+	// the next drive (bts #331).
+	if len(j.Files) == 0 || j.FilesPending || len(changed) == 0 {
 		return JourneyFreshness{Stale: true, Changed: changed}
 	}
 	// The files that guard a prompt-guarded invariant the journey observes
@@ -153,10 +158,34 @@ func JourneyStale(root, recipeID string, j *state.Journey, currentHash string) J
 		sort.Strings(listedChanged)
 		return JourneyFreshness{Stale: true, Changed: listedChanged}
 	}
-	if j.Kept != nil && keptCovers(root, j.Kept, outside) {
+	// The user's earlier word answers the files it covers in their state
+	// now; only the rest is asked about again (bts #330).
+	var open []string
+	for _, f := range outside {
+		if j.Kept == nil || !keptCovers(root, j.Kept, []string{f}) {
+			open = append(open, f)
+		}
+	}
+	if len(open) == 0 {
 		return JourneyFreshness{}
 	}
-	return JourneyFreshness{Kept: outside}
+	sort.Strings(open)
+	return JourneyFreshness{Kept: open}
+}
+
+// KeepStateID is a short id for the state of the files a kept journey's
+// question names: `bts prove keep` takes it back and refuses when the
+// files moved after the user was asked (bts #330).  A file that cannot be
+// read counts by its name alone.
+func KeepStateID(root string, files []string) string {
+	sorted := append([]string{}, files...)
+	sort.Strings(sorted)
+	h := sha256.New()
+	for _, f := range sorted {
+		fh, _ := state.FileHashAt(root, f)
+		fmt.Fprintf(h, "%s\x00%s\n", f, fh)
+	}
+	return hex.EncodeToString(h.Sum(nil))[:8]
 }
 
 // promptGuardFiles are the files the mutations of the prompt-guarded
@@ -240,7 +269,7 @@ func CheckAppProvenAt(root string, rec *state.ProveRecord, currentHash, recipeID
 			case fr.Stale:
 				stale = append(stale, n)
 			case len(fr.Kept) > 0:
-				kept = append(kept, fmt.Sprintf("%s (%s)", n, strings.Join(fr.Kept, ", ")))
+				kept = append(kept, fmt.Sprintf("%s (%s; state %s)", n, strings.Join(fr.Kept, ", "), KeepStateID(root, fr.Kept)))
 			}
 		}
 	}
@@ -262,8 +291,11 @@ func CheckAppProvenAt(root string, rec *state.ProveRecord, currentHash, recipeID
 		parts = append(parts, fmt.Sprintf("the code changed after %s was driven", strings.Join(stale, ", ")))
 	}
 	if len(kept) > 0 {
-		parts = append(parts, fmt.Sprintf("files outside its list changed after %s was driven: drive it again, or, when the user says it need not be, "+
-			"record their words with `bts prove keep %s --journey <name> --answer \"<their words>\"`", strings.Join(kept, "; "), recipeID))
+		parts = append(parts, fmt.Sprintf("files outside its list changed after %s was driven: when a listed file reaches a changed one "+
+			"(imports it, or shares its style, config, route or strings), widen the list with `bts prove plan %s --journey <name> --files <changed files>` and drive it again; "+
+			"otherwise drive it again, or tell the user how you know the change does not reach it and, when they say it need not be driven, "+
+			"record their words with `bts prove keep %s --journey <name> --state <state> --answer \"<their words>\"`",
+			strings.Join(kept, "; "), recipeID, recipeID))
 	}
 	if len(parts) == 0 {
 		return ""

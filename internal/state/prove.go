@@ -44,6 +44,10 @@ type Journey struct {
 	// covers: an edit to another file does not make its drive stale
 	// (bts #271).  None: any edit does.
 	Files []string `json:"files,omitempty"`
+	// FilesPending marks a list put on a journey already driven without
+	// one: that drive saw no list, so the journey is judged with none
+	// until it is driven again (bts #331).
+	FilesPending bool `json:"files_pending,omitempty"`
 	// RunFiles are the files behind the last drive's code hash, by content
 	// hash, from the same read.
 	RunFiles map[string]string `json:"run_files,omitempty"`
@@ -59,6 +63,9 @@ type KeptDrive struct {
 	Answer string            `json:"answer"`
 	At     string            `json:"at"`
 	Files  map[string]string `json:"files"`
+	// Earlier are the words this one adds to: each covered files it still
+	// covers, whose state Files carries on (bts #330).
+	Earlier []KeptDrive `json:"earlier,omitempty"`
 }
 
 // Passed reports whether the journey's last drive exited 0, left every

@@ -32,6 +32,7 @@ func init() {
 	proveCmd.AddCommand(provePlanCmd, proveRunCmd, proveDeferCmd, proveStatusCmd, proveKeepCmd)
 	proveKeepCmd.Flags().String("journey", "", "The journey whose drive the user says need not run again (required)")
 	proveKeepCmd.Flags().String("answer", "", "The user's own words (required)")
+	proveKeepCmd.Flags().String("state", "", "The state id the gate printed beside the files the user was asked about (required): keep refuses when they moved since")
 	// A journey's name is a sentence and may hold commas, so --journey and
 	// --drop take each value whole (bts #51).
 	provePlanCmd.Flags().StringArray("journey", nil, "A user journey this change touches, its name taken whole (repeat the flag for each journey)")
@@ -39,7 +40,7 @@ func init() {
 	provePlanCmd.Flags().String("feature", "", "The feature-map file the journeys come from")
 	provePlanCmd.Flags().String("no-surface", "", "Record that the change has no user-facing surface, with the reason")
 	provePlanCmd.Flags().StringSlice("inv", nil, "Invariants the named journeys' runs observe (repeatable or comma-separated); an invariant guarded by prompt text must be named on a journey")
-	provePlanCmd.Flags().StringSlice("files", nil, "The recipe's code files the named journeys depend on (repeatable or comma-separated), set before they are driven: an edit to another file does not make their drive stale, though the gate asks for the user's word on it.  A list only widens")
+	provePlanCmd.Flags().StringSlice("files", nil, "The recipe's code files the named journeys depend on (repeatable or comma-separated): an edit to another file does not make their drive stale, though the gate asks for the user's word on it.  A list put on a journey driven without one counts from its next drive.  A list only widens")
 	proveRunCmd.Flags().String("journey", "", "Planned journey (required)")
 	proveRunCmd.Flags().String("cmd", "", "Drive command: launches the app, drives the journey, checks the end state, cleans up; exits non-zero on failure (required)")
 	proveRunCmd.Flags().StringSlice("evidence", nil, "File the drive must leave behind, relative to the project root (repeatable)")
@@ -149,7 +150,8 @@ var proveKeepCmd = &cobra.Command{
 		}
 		journey, _ := cmd.Flags().GetString("journey")
 		answer, _ := cmd.Flags().GetString("answer")
-		files, err := executeProveKeep(root, args[0], journey, answer)
+		stateID, _ := cmd.Flags().GetString("state")
+		files, err := executeProveKeep(root, args[0], journey, stateID, answer)
 		if err != nil {
 			return err
 		}
@@ -161,20 +163,27 @@ var proveKeepCmd = &cobra.Command{
 // executeProveKeep records the user's word that a journey's drive need not
 // run again for the changed files its list leaves out, with those files'
 // state now (bts #271).  It refuses a journey that nothing keeps: no list,
-// or no file outside it changed.
-func executeProveKeep(root, recipeID, journey, answer string) ([]string, error) {
+// or no file outside it changed that an earlier word does not cover.
+// stateID is the id the gate printed for the files the user was asked
+// about: when they moved since, the answer was for other files (bts #330).
+func executeProveKeep(root, recipeID, journey, stateID, answer string) ([]string, error) {
 	if strings.TrimSpace(answer) == "" {
 		return nil, errors.New("--answer is required: the user's own words that this drive need not run again")
 	}
+	if strings.TrimSpace(stateID) == "" {
+		return nil, errors.New("--state is required: the state id the gate printed beside the files the user was asked about")
+	}
 	// The user's word, not the coordinator's: a drive kept from running
-	// again is the user's call (the marks of bts #282).
-	if m := parseMark(answer); m != nil {
-		switch {
-		case m.who == "manager":
-			return nil, fmt.Errorf("the answer is marked as the coordinator's (%q), but whether a drive need not run again is the user's word: ask the user.  Nothing was recorded", markText(m))
-		case m.rest == "":
-			return nil, fmt.Errorf("the answer is the user's mark %q with no words after it.  Nothing was recorded; the user's own words go after the mark", markText(m))
-		}
+	// again is the user's call, read with the marks decisions use (bts
+	// #282, #330).
+	if m := parseMark(answer); m != nil && m.who == "manager" {
+		return nil, fmt.Errorf("the answer is marked as the coordinator's (%q), but whether a drive need not run again is the user's word: ask the user.  Nothing was recorded", markText(m))
+	}
+	if n := nearMiss(answer); n != "" {
+		return nil, fmt.Errorf("the answer names confirmation %s, so it is the coordinator's, but whether a drive need not run again is the user's word: ask the user.  Nothing was recorded", n)
+	}
+	if _, err := checkMark(answer, "user", "decided", -1); err != nil {
+		return nil, err
 	}
 	hash, err := engine.CodeHash(root, recipeID)
 	if err != nil {
@@ -189,15 +198,32 @@ func executeProveKeep(root, recipeID, journey, answer string) ([]string, error) 
 		if j.Deferred != nil || !j.Passed() {
 			return fmt.Errorf("%s has no passing drive to keep: drive it (or it stays deferred)", journey)
 		}
-		j.Kept = nil // judged without an earlier word
+		// Judged with the earlier word: it answers the files it covers as
+		// they are, so this word is only for the rest (bts #330).
 		fr := engine.JourneyStale(root, recipeID, j, hash)
 		switch {
+		case fr.Stale && j.FilesPending:
+			return fmt.Errorf("%s's file list counts from its next drive, so the change (%s) makes it stale: drive it again", journey, strings.Join(fr.Changed, ", "))
 		case fr.Stale:
-			return fmt.Errorf("%s's drive is stale (%s): a file it depends on changed, so it is driven again", journey, strings.Join(fr.Changed, ", "))
+			return fmt.Errorf("%s's drive is stale (%s): a file it depends on changed, or one it did not see was added, so it is driven again", journey, strings.Join(fr.Changed, ", "))
 		case len(fr.Kept) == 0:
-			return fmt.Errorf("%s needs no word: nothing outside its file list changed since it was driven", journey)
+			return fmt.Errorf("%s needs no word: nothing outside its file list changed since it was driven, or the user's earlier word covers it", journey)
+		}
+		if now := engine.KeepStateID(root, fr.Kept); now != strings.TrimSpace(stateID) {
+			return fmt.Errorf("the files outside %s's list are now %s in state %s, not %s: they moved after the user was asked, so the answer was for other files.  Nothing was recorded; ask the user again about these files as they are now",
+				journey, strings.Join(fr.Kept, ", "), now, strings.TrimSpace(stateID))
 		}
 		states := map[string]string{}
+		var earlier []state.KeptDrive
+		if old := j.Kept; old != nil {
+			// The earlier word's files it still covers stay covered.
+			for f, h := range old.Files {
+				if cur, herr := state.FileHashAt(root, f); herr == nil && cur == h {
+					states[f] = h
+				}
+			}
+			earlier = append(append(earlier, old.Earlier...), state.KeptDrive{Answer: old.Answer, At: old.At, Files: old.Files})
+		}
 		for _, f := range fr.Kept {
 			h, herr := state.FileHashAt(root, f)
 			if herr != nil {
@@ -205,7 +231,7 @@ func executeProveKeep(root, recipeID, journey, answer string) ([]string, error) 
 			}
 			states[f] = h
 		}
-		j.Kept = &state.KeptDrive{Answer: strings.TrimSpace(answer), At: time.Now().UTC().Format(time.RFC3339), Files: states}
+		j.Kept = &state.KeptDrive{Answer: strings.TrimSpace(answer), At: time.Now().UTC().Format(time.RFC3339), Files: states, Earlier: earlier}
 		kept = fr.Kept
 		return nil
 	})
@@ -326,14 +352,6 @@ func executeProvePlanWith(root, recipeID string, journeys []string, feature, noS
 		if files, err = planFiles(root, recipeID, files); err != nil {
 			return nil, err
 		}
-		for _, name := range journeys {
-			// A list put on a drive already made would narrow it after the
-			// fact, so only a journey not yet driven, or one with a list,
-			// takes one.
-			if j := rec.Journeys[strings.TrimSpace(name)]; j != nil && j.Run != nil && len(j.Files) == 0 {
-				return nil, fmt.Errorf("--files: %s was driven with no file list; a list goes on before the first drive (drop and plan it again only if it was planned by mistake)", name)
-			}
-		}
 	}
 	switch {
 	case noSurface != "" && len(journeys) > 0:
@@ -358,6 +376,11 @@ func executeProvePlanWith(root, recipeID string, journeys []string, feature, noS
 				rec.Journeys[name].Feature = feature
 			}
 			rec.Journeys[name].Invariants = mergeInvariants(rec.Journeys[name].Invariants, invs)
+			// A list put on a drive already made without one would narrow
+			// it after the fact: it counts from the next drive (bts #331).
+			if j := rec.Journeys[name]; len(files) > 0 && j.Run != nil && len(j.Files) == 0 {
+				j.FilesPending = true
+			}
 			// A list only widens: narrowing it would hide a change the
 			// drive was planned to cover.
 			rec.Journeys[name].Files = unionSorted(rec.Journeys[name].Files, files)
@@ -636,7 +659,7 @@ func executeProveRunWait(root, recipeID, journey, cmdStr string, evidence []stri
 		j.Run, j.Evidence, j.EvidenceMissing, j.Deferred = run, evidence, missing, nil
 		// The files behind this drive's code hash; a new drive answers any
 		// earlier word that a drive need not run again (bts #271).
-		j.RunFiles, j.Kept = sr.CodeFiles, nil
+		j.RunFiles, j.Kept, j.FilesPending = sr.CodeFiles, nil, false
 		return nil
 	})
 	if err != nil {
@@ -779,7 +802,11 @@ func printProveStatus(rec *state.ProveRecord) {
 			status += " [observes " + strings.Join(j.Invariants, ", ") + "]"
 		}
 		if len(j.Files) > 0 {
-			status += " [depends on " + strings.Join(j.Files, ", ") + "]"
+			status += " [depends on " + strings.Join(j.Files, ", ")
+			if j.FilesPending {
+				status += ", from its next drive"
+			}
+			status += "]"
 		}
 		if j.Kept != nil {
 			var kept []string
